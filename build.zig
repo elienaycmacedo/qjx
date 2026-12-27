@@ -9,7 +9,7 @@ const std = @import("std");
 
 const engine = [_][]const u8{ "quickjs.c", "libregexp.c", "libunicode.c", "dtoa.c", "quicktemporal.c" };
 const cli = [_][]const u8{ "qjx/cli/qjs.c", "qjx/cli/libc.c", "qjx/cli/test262.c" };
-const plain = [_][]const u8{ "-O2", "-w", "-UNDEBUG", "-fno-function-sections", "-fno-data-sections" };
+const plain = [_][]const u8{ "-O2", "-w", "-fno-function-sections", "-fno-data-sections" };
 const c_common = plain ++ [_][]const u8{"-std=gnu11"};
 const c_windows = c_common ++ [_][]const u8{ "-D_CRT_SECURE_NO_WARNINGS", "-DWIN32_LEAN_AND_MEAN", "-D_WIN32_WINNT=0x0A00", "-D_NO_CRT_STDIO_INLINE" };
 const c_posix = c_common ++ [_][]const u8{ "-D_GNU_SOURCE", "-Werror=implicit-function-declaration" };
@@ -60,7 +60,7 @@ pub fn build(b: *std.Build) void {
 }
 
 fn module(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Module {
-    return b.createModule(.{ .target = target, .optimize = .ReleaseFast, .link_libc = true, .strip = true, .sanitize_c = .off, .stack_protector = false });
+    return b.createModule(.{ .target = target, .optimize = .ReleaseFast, .link_libc = true, .strip = true, .omit_frame_pointer = true, .sanitize_c = .off, .stack_protector = false });
 }
 
 fn program(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, flags: []const []const u8, version: []const u8, embedded: std.Build.LazyPath) *std.Build.Step.Compile {
