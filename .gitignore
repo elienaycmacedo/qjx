@@ -13,3 +13,8 @@ CMakeUserPresets.json
 fuzz
 .vscode/
 microbench*.txt
+
+# qjx
+.zig-cache/
+zig-out/
+qjx/tests/.tmp/
