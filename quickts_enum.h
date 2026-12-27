@@ -17,7 +17,7 @@
  * A member whose initialiser is a plain string literal gets no reverse
  * mapping, matching tsc.
  *
- * Included from quickts.h.
+ * Included from quickjs.c.
  */
 
 static __exception int js_define_var(JSParseState *s, JSAtom name, int tok);
@@ -68,10 +68,14 @@ static __exception int ts_parse_enum(JSParseState *s, BOOL export_flag)
     BOOL have_counter = TRUE;   /* the next value is known at compile time */
     int32_t counter = 0;
     BOOL scope_pushed = FALSE;
+    JSAtom self = JS_ATOM_NULL;     /* a member can hide the enum's name */
+    TSSymbol *sym;
+    JSValue last = js_int32(-1);    /* the previous member, if it is known */
+    int i, start;
 
     if (next_token(s))                          /* `enum` */
         return -1;
-    if (!token_is_ident(s->token.val) || s->token.u.ident.is_reserved)
+    if (!ts_is_binding_name(s) || s->token.u.ident.is_reserved)
         return js_parse_error(s, "enum name expected");
     enum_name = JS_DupAtom(ctx, s->token.u.ident.atom);
     if (next_token(s))
@@ -79,28 +83,44 @@ static __exception int ts_parse_enum(JSParseState *s, BOOL export_flag)
     if (js_parse_expect(s, '{'))
         goto fail;
 
-    if (js_define_var(s, enum_name, TOK_LET) < 0)
+    sym = ts_open_decl(s, enum_name, TS_SYM_ENUM, export_flag);
+    if (!sym)
         goto fail;
-    if (export_flag &&
-        !add_export_entry(s, s->cur_func->module, enum_name, enum_name,
-                          JS_EXPORT_TYPE_LOCAL))
-        goto fail;
-    emit_op(s, OP_object);
-    ts_emit_put_var_init(s, enum_name);
 
+    self = JS_NewAtom(ctx, "<enum>");
+    if (self == JS_ATOM_NULL)
+        goto fail;
+    ts_emit_get_var(s, enum_name);
     if (push_scope(s) < 0)
         goto fail;
     scope_pushed = TRUE;
+    if (js_define_var(s, self, TOK_CONST) < 0)
+        goto fail;
+    ts_emit_put_var_init(s, self);
+    /* `enum E { B = A }` after another `enum E { A }` */
+    for (i = 0; i < sym->count; i++) {
+        if (js_define_var(s, sym->names[i], TOK_CONST) < 0)
+            goto fail;
+        ts_emit_get_var(s, self);
+        emit_op(s, OP_get_field);
+        emit_atom(s, sym->names[i]);
+        ts_emit_put_var_init(s, sym->names[i]);
+    }
 
     while (s->token.val != '}') {
         JSAtom binding = JS_ATOM_NULL;  /* the `const A` name, if bindable */
         BOOL is_string_member = FALSE;
+        BOOL has_init = FALSE;
+        BOOL bracket = s->token.val == '[';     /* `["A"]` or [`A`] */
 
-        if (s->token.val == TOK_STRING) {
+        if (bracket && next_token(s))
+            goto fail;
+        if (s->token.val == TOK_STRING ||
+            (bracket && s->token.val == TOK_TEMPLATE && s->token.u.str.sep == '`')) {
             key = JS_ValueToAtom(ctx, s->token.u.str.str);
             if (key == JS_ATOM_NULL)
                 goto fail;
-        } else if (token_is_ident(s->token.val)) {
+        } else if (!bracket && token_is_ident(s->token.val)) {
             key = JS_DupAtom(ctx, s->token.u.ident.atom);
             if (s->token.val == TOK_IDENT && !s->token.u.ident.is_reserved)
                 binding = JS_DupAtom(ctx, key);
@@ -110,8 +130,12 @@ static __exception int ts_parse_enum(JSParseState *s, BOOL export_flag)
         }
         if (next_token(s))
             goto fail_member;
+        if (bracket && js_parse_expect(s, ']'))
+            goto fail_member;
 
+        start = s->cur_func->byte_code.size;
         if (s->token.val == '=') {
+            has_init = TRUE;
             if (next_token(s))
                 goto fail_member;
             /* `A = "x"` and nothing else: a string member, no reverse map. */
@@ -142,7 +166,7 @@ static __exception int ts_parse_enum(JSParseState *s, BOOL export_flag)
         } else if (prev_key != JS_ATOM_NULL) {
             /* the previous value was not a compile-time constant: read it
                back off the enum object, i.e. `E[prev] + 1` */
-            ts_emit_get_var(s, enum_name);
+            ts_emit_get_var(s, self);
             if (ts_emit_atom_string(s, prev_key))
                 goto fail_member;
             emit_op(s, OP_get_array_el);
@@ -155,21 +179,34 @@ static __exception int ts_parse_enum(JSParseState *s, BOOL export_flag)
         }
     have_value:
         /* stack: V */
+        if (sym->owner == s->cur_func) {
+            /* `E[prev] + 1` is not something that ts_enum_eval knows */
+            JSValue v = JS_UNDEFINED;
+            if (has_init)
+                v = ts_enum_eval(s, sym, start);
+            else if (JS_IsNumber(last))
+                v = ts_fold_binary(ctx, OP_add, last, js_int32(1));
+            last = JS_IsNumber(v) ? v : JS_UNDEFINED;
+            if (ts_enum_set(ctx, sym, key, v))
+                goto fail_member;
+        }
         if (binding != JS_ATOM_NULL) {
             if (js_define_var(s, binding, TOK_CONST) < 0)
                 goto fail_member;
             emit_op(s, OP_dup);
             ts_emit_put_var_init(s, binding);
+            if (ts_symbol_add(ctx, sym, binding))
+                goto fail_member;
         }
         if (is_string_member) {
-            ts_emit_get_var(s, enum_name);      /* V E */
+            ts_emit_get_var(s, self);           /* V E */
             emit_op(s, OP_swap);                /* E V */
             emit_op(s, OP_define_field);        /* E     (E[key] = V) */
             emit_atom(s, key);
             emit_op(s, OP_drop);
         } else {
             emit_op(s, OP_dup);                 /* V V */
-            ts_emit_get_var(s, enum_name);      /* V V E */
+            ts_emit_get_var(s, self);           /* V V E */
             emit_op(s, OP_swap);                /* V E V */
             emit_op(s, OP_define_field);        /* V E   (E[key] = V) */
             emit_atom(s, key);
@@ -199,6 +236,7 @@ static __exception int ts_parse_enum(JSParseState *s, BOOL export_flag)
     if (js_parse_expect(s, '}'))
         goto fail;
     pop_scope(s);
+    JS_FreeAtom(ctx, self);
     JS_FreeAtom(ctx, enum_name);
     JS_FreeAtom(ctx, prev_key);
     return 0;
@@ -206,6 +244,7 @@ static __exception int ts_parse_enum(JSParseState *s, BOOL export_flag)
  fail:
     if (scope_pushed)
         pop_scope(s);
+    JS_FreeAtom(ctx, self);
     JS_FreeAtom(ctx, enum_name);
     JS_FreeAtom(ctx, key);
     JS_FreeAtom(ctx, prev_key);

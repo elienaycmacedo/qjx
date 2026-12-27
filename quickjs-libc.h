@@ -46,10 +46,17 @@ JS_LIBC_EXTERN JSModuleDef *js_init_module_bjson(JSContext *ctx,
                                                  const char *module_name);
 JS_LIBC_EXTERN void js_std_add_helpers(JSContext *ctx, int argc, char **argv);
 JS_LIBC_EXTERN int js_std_loop(JSContext *ctx);
+/* What js_std_loop() does with an error that nobody catches, or a rejected
+   promise without a handler, in the main thread. By default it stops there, with
+   the exception pending. With 'finish' it prints the error, still runs the
+   expired timers and the setImmediate() callbacks, as Bun does, and returns 1. */
+JS_LIBC_EXTERN void js_std_set_finish_turn(JSRuntime *rt, bool finish);
 JS_LIBC_EXTERN int js_std_loop_once(JSContext *ctx);
 JS_LIBC_EXTERN int js_std_poll_io(JSContext *ctx, int timeout_ms);
 JS_LIBC_EXTERN JSValue js_std_await(JSContext *ctx, JSValue obj);
 JS_LIBC_EXTERN void js_std_init_handlers(JSRuntime *rt);
+/* a JSON module only exports "default", and not the keys of the object too */
+JS_LIBC_EXTERN void js_std_set_json_default_only(JSRuntime *rt, bool on);
 JS_LIBC_EXTERN void js_std_free_handlers(JSRuntime *rt);
 JS_LIBC_EXTERN void js_std_dump_error(JSContext *ctx);
 JS_LIBC_EXTERN uint8_t *js_load_file(JSContext *ctx, size_t *pbuf_len,

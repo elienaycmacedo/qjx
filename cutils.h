@@ -1021,7 +1021,15 @@ static inline int js__has_suffix(const char *str, const char *suffix)
 {
     size_t len = strlen(str);
     size_t slen = strlen(suffix);
-    return (len >= slen && !memcmp(str + len - slen, suffix, slen));
+    /* the case does not matter in a file extension */
+    if (len < slen)
+        return 0;
+    for (str += len - slen; *suffix; str++, suffix++) {
+        int c = *str >= 'A' && *str <= 'Z' ? *str + 32 : *str;
+        if (c != *suffix)
+            return 0;
+    }
+    return 1;
 }
 
 /* Dynamic buffer package */

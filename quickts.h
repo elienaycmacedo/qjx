@@ -31,7 +31,6 @@
  *   - method and function overload signatures
  *   - a namespace that declares values (rejected, not erased)
  *   - decorators (QuickJS has none)
- *   - the legacy `<T>value` assertion form
  */
 
 #define TS_MAX_DEPTH 96
@@ -247,10 +246,174 @@ static __exception int ts_skip_bracketed(JSParseState *s)
     }
 }
 
-/* Current token is '('. TRUE when what follows looks unambiguously like a
-   function type's parameter list rather than a parenthesised type. This is
-   the rule that keeps `c ? (a) : (b) => d` a conditional expression and
-   `(a): ((b) => c) => d` an arrow function -- same test TypeScript uses. */
+/* ------------------------------------------------------------------ types */
+
+/* The name of a type, a parameter or a type parameter: not a reserved word */
+static BOOL ts_is_binding_name(JSParseState *s)
+{
+    int t = s->token.val;
+
+    return t == TOK_IDENT || t == TOK_USING ||
+        (t >= TOK_IMPLEMENTS && t <= TOK_AWAIT);
+}
+
+/* ';', or what lets it be left out */
+static __exception int ts_decl_end(JSParseState *s)
+{
+    if (s->token.val == ';')
+        return next_token(s);
+    if (s->got_lf || s->token.val == '}' || s->token.val == TOK_EOF)
+        return 0;
+    return ts_error(s, "expecting ';'");
+}
+
+static __exception int ts_annotation(JSParseState *s);
+static __exception int ts_params(JSParseState *s);
+static int ts_param_modifiers(JSParseState *s);
+static __exception int ts_skip_param_decorators(JSParseState *s);
+
+/* `<T, in out U extends V = W>`, the current token being '<' */
+static __exception int ts_skip_type_params(JSParseState *s)
+{
+    if (ts_next_lt(s))
+        return -1;
+    for (;;) {
+        for (;;) {
+            if (s->token.val == TOK_CONST || s->token.val == TOK_IN) {
+                if (next_token(s))
+                    return -1;
+            } else if (ts_is_word(s, "out")) {
+                int t = peek_token(s, FALSE);
+                if (t == ',' || t == '>' || t == '=' || t == TOK_EXTENDS)
+                    break;              /* it is the name */
+                if (next_token(s))
+                    return -1;
+            } else {
+                break;
+            }
+        }
+        if (!ts_is_binding_name(s))
+            return ts_error(s, "type parameter name expected");
+        if (next_token(s))
+            return -1;
+        if (s->token.val == TOK_EXTENDS && (next_token(s) || ts_skip_type(s)))
+            return -1;
+        if (s->token.val == '=' && (next_token(s) || ts_skip_type(s)))
+            return -1;
+        if (s->token.val != ',')
+            break;
+        if (next_token(s))
+            return -1;
+        if (ts_starts_with_gt(s))
+            break;
+    }
+    if (!ts_starts_with_gt(s))
+        return ts_error(s, "'>' expected after the type parameters");
+    return ts_next_gt(s);
+}
+
+/* `<T, U>`, the current token being '<' or '<<' */
+static __exception int ts_skip_type_args(JSParseState *s)
+{
+    if (ts_next_lt(s))
+        return -1;
+    for (;;) {
+        if (ts_skip_type(s))
+            return -1;
+        if (s->token.val != ',')
+            break;
+        if (next_token(s))
+            return -1;
+    }
+    if (!ts_starts_with_gt(s))
+        return ts_error(s, "'>' expected after the type arguments");
+    return ts_next_gt(s);
+}
+
+/* An expression that is left out, up to ',' or `close` */
+static __exception int ts_skip_value(JSParseState *s, int close)
+{
+    if (s->token.val == ',' || s->token.val == close)
+        return ts_error(s, "expression expected");
+    while (s->token.val != ',' && s->token.val != close) {
+        if (s->token.val == TOK_EOF)
+            return ts_error(s, "unexpected end of input");
+        if (s->token.val == '(' || s->token.val == '[' || s->token.val == '{') {
+            if (ts_skip_bracketed(s))
+                return -1;
+        } else if (next_token(s)) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/* Parameters up to `close`, which is consumed. Used for the ones of a type or
+   of a signature without a body; nothing is emitted. */
+static __exception int ts_param_list(JSParseState *s, int close)
+{
+    while (s->token.val != close) {
+        if (s->token.val == '@' && ts_skip_param_decorators(s))
+            return -1;
+        if (ts_param_modifiers(s) < 0)
+            return -1;
+        if (s->token.val == TOK_ELLIPSIS && next_token(s))
+            return -1;
+        if (s->token.val == '{' || s->token.val == '[') {
+            if (ts_skip_bracketed(s))
+                return -1;
+        } else if (ts_is_binding_name(s) || s->token.val == TOK_THIS) {
+            if (next_token(s))
+                return -1;
+        } else {
+            return ts_error(s, "parameter name expected");
+        }
+        if (s->token.val == '?' && next_token(s))
+            return -1;
+        if (ts_annotation(s))
+            return -1;
+        if (s->token.val == '=') {
+            /* an initializer is an error of the type checker */
+            if (next_token(s) || ts_skip_value(s, close))
+                return -1;
+        }
+        if (s->token.val == close)
+            break;
+        if (ts_expect(s, ','))
+            return -1;
+    }
+    return next_token(s);
+}
+
+/* `(a: T, b?: U)` */
+static __exception int ts_params(JSParseState *s)
+{
+    if (ts_expect(s, '('))
+        return -1;
+    return ts_param_list(s, ')');
+}
+
+/* `<T>(a: T): U` and the end of a type member */
+static __exception int ts_member_end(JSParseState *s)
+{
+    if (s->token.val == ',')
+        return next_token(s);
+    return ts_decl_end(s);
+}
+
+static __exception int ts_signature(JSParseState *s)
+{
+    if (s->token.val == '<' && ts_skip_type_params(s))
+        return -1;
+    if (ts_params(s) || ts_annotation(s))
+        return -1;
+    return 0;
+}
+
+/* Current token is '('. TRUE when it opens the parameters of a function type
+   rather than a parenthesised type. This is the rule that keeps
+   `c ? (a) : (b) => d` a conditional expression and `(a): ((b) => c) => d` an
+   arrow function -- same test TypeScript uses. */
 static BOOL ts_paren_is_param_list(JSParseState *s)
 {
     JSParsePos pos;
@@ -261,15 +424,72 @@ static BOOL ts_paren_is_param_list(JSParseState *s)
     s->ts_quiet++;
     if (next_token(s))
         goto done;
-    t = s->token.val;
-    if (t == ')' || t == TOK_ELLIPSIS || t == '{' || t == '[') {
+    if (s->token.val == ')' || s->token.val == TOK_ELLIPSIS || s->token.val == '@') {
         ret = TRUE;
         goto done;
     }
-    if (t == TOK_IDENT || t == TOK_THIS ||
-        (t >= TOK_FIRST_KEYWORD && t <= TOK_LAST_KEYWORD)) {
-        t = peek_token(s, FALSE);
-        ret = (t == ':' || t == ',' || t == '?' || t == '=' || t == ')');
+    if (ts_param_modifiers(s) < 0)
+        goto done;
+    if (s->token.val == '{' || s->token.val == '[') {
+        if (ts_skip_bracketed(s))
+            goto done;
+    } else if (ts_is_binding_name(s) || s->token.val == TOK_THIS) {
+        if (next_token(s))
+            goto done;
+    } else {
+        goto done;
+    }
+    t = s->token.val;
+    ret = (t == ':' || t == ',' || t == '?' || t == '=' ||
+           (t == ')' && next_token(s) == 0 && s->token.val == TOK_ARROW));
+ done:
+    s->ts_quiet--;
+    ts_clear_error(s);
+    if (js_parse_seek_token(s, &pos))
+        return FALSE;
+    return ret;
+}
+
+/* The rest of a function type, the current token being '<' or '(' */
+static __exception int ts_function_type(JSParseState *s)
+{
+    if (s->token.val == '<' && ts_skip_type_params(s))
+        return -1;
+    if (ts_params(s) || ts_expect(s, TOK_ARROW))
+        return -1;
+    return ts_skip_type(s);
+}
+
+/* Current token is '[' in a type literal: `[key: string]: T`? */
+static BOOL ts_is_index_signature(JSParseState *s)
+{
+    JSParsePos pos;
+    BOOL ret = FALSE;
+    int t;
+
+    js_parse_get_pos(s, &pos);
+    s->ts_quiet++;
+    if (next_token(s))
+        goto done;
+    if (s->token.val == TOK_ELLIPSIS || s->token.val == ']') {
+        ret = TRUE;
+        goto done;
+    }
+    t = ts_param_modifiers(s);
+    if (t != 0) {
+        ret = t > 0;
+        goto done;
+    }
+    if (!ts_is_binding_name(s) || next_token(s))
+        goto done;
+    t = s->token.val;
+    if (t == '?') {
+        if (next_token(s))
+            goto done;
+        t = s->token.val;
+        ret = (t == ':' || t == ',' || t == ']');
+    } else {
+        ret = (t == ':' || t == ',');
     }
  done:
     s->ts_quiet--;
@@ -279,12 +499,261 @@ static BOOL ts_paren_is_param_list(JSParseState *s)
     return ret;
 }
 
-/* One "unit" of a type: a primary plus its postfixes. `callable` records
-   whether a trailing '=>' would make this a function type; only a parameter
-   list, a type-parameter list or `new` can. */
+static BOOL ts_is_member_name(JSParseState *s)
+{
+    return token_is_ident(s->token.val) || s->token.val == TOK_STRING ||
+        s->token.val == TOK_NUMBER || s->token.val == TOK_PRIVATE_NAME;
+}
+
+static BOOL ts_is_member_modifier(JSParseState *s)
+{
+    switch (s->token.val) {
+    case TOK_PUBLIC:
+    case TOK_PRIVATE:
+    case TOK_PROTECTED:
+    case TOK_STATIC:
+        return TRUE;
+    }
+    return ts_is_word(s, "readonly") || ts_is_word(s, "public") ||
+        ts_is_word(s, "private") || ts_is_word(s, "protected") ||
+        ts_is_word(s, "static") || ts_is_word(s, "abstract") ||
+        ts_is_word(s, "declare") || ts_is_word(s, "override") ||
+        ts_is_word(s, "async") || ts_is_word(s, "accessor");
+}
+
+/* A member of an interface or of a type literal, with its separator */
+static __exception int ts_type_member(JSParseState *s)
+{
+    BOOL is_accessor = FALSE;
+
+    if (s->token.val == '(' || s->token.val == '<') {
+        if (ts_signature(s))
+            return -1;
+        return ts_member_end(s);
+    }
+    if (s->token.val == TOK_NEW) {
+        if (next_token(s))
+            return -1;
+        if (s->token.val != '(' && s->token.val != '<')
+            goto have_name;
+        if (ts_signature(s))
+            return -1;
+        return ts_member_end(s);
+    }
+    /* a modifier can also be the name of the member */
+    while (ts_is_member_modifier(s)) {
+        if (next_token(s))
+            return -1;
+        if (s->got_lf || !(s->token.val == '[' || ts_is_member_name(s)))
+            goto have_name;
+    }
+    if (ts_is_word(s, "get") || ts_is_word(s, "set")) {
+        if (next_token(s))
+            return -1;
+        if (!(s->token.val == '[' || ts_is_member_name(s)))
+            goto have_name;
+        is_accessor = TRUE;
+    }
+    if (s->token.val == '[') {
+        if (!is_accessor && ts_is_index_signature(s)) {
+            if (next_token(s) || ts_param_list(s, ']') || ts_annotation(s))
+                return -1;
+            return ts_member_end(s);
+        }
+        if (ts_skip_bracketed(s))
+            return -1;
+    } else if (s->token.val == TOK_PRIVATE_NAME) {
+        return ts_error(s, "private names are not allowed outside class bodies");
+    } else if (ts_is_member_name(s)) {
+        if (next_token(s))
+            return -1;
+    } else {
+        return ts_error(s, "property or signature expected");
+    }
+ have_name:
+    if (s->token.val == '?' && next_token(s))
+        return -1;
+    if (is_accessor || s->token.val == '(' || s->token.val == '<') {
+        if (ts_signature(s))
+            return -1;
+        if (is_accessor && s->token.val == '{')
+            return ts_skip_bracketed(s);
+    } else if (ts_annotation(s)) {
+        return -1;
+    }
+    return ts_member_end(s);
+}
+
+/* The body of an interface, or a type literal; the current token is '{' */
+static __exception int ts_type_members(JSParseState *s)
+{
+    if (js_check_stack_overflow(s->ctx->rt, 0)) {
+        if (!s->ts_quiet)
+            (void)JS_ThrowStackOverflow(s->ctx);
+        return -1;
+    }
+    if (ts_expect(s, '{'))
+        return -1;
+    while (s->token.val != '}') {
+        if (ts_type_member(s))
+            return -1;
+    }
+    return next_token(s);
+}
+
+/* Current token is '{': `{ readonly [K in T]?: U }`? */
+static BOOL ts_is_mapped_type(JSParseState *s)
+{
+    JSParsePos pos;
+    BOOL ret = FALSE;
+    int t = peek_token(s, FALSE);
+
+    if (t == '+' || t == '-')
+        return TRUE;
+    if (t != '[' && !ts_next_word_is(s, "readonly"))
+        return FALSE;
+    js_parse_get_pos(s, &pos);
+    s->ts_quiet++;
+    if (next_token(s) == 0 &&
+        !(ts_is_word(s, "readonly") && next_token(s)) &&
+        s->token.val == '[' && next_token(s) == 0 && ts_is_binding_name(s) &&
+        next_token(s) == 0)
+        ret = (s->token.val == TOK_IN);
+    s->ts_quiet--;
+    ts_clear_error(s);
+    if (js_parse_seek_token(s, &pos))
+        return FALSE;
+    return ret;
+}
+
+static __exception int ts_object_type(JSParseState *s)
+{
+    if (!ts_is_mapped_type(s))
+        return ts_type_members(s);
+    if (next_token(s))                          /* '{' */
+        return -1;
+    if ((s->token.val == '+' || s->token.val == '-') && next_token(s))
+        return -1;
+    if (ts_is_word(s, "readonly") && next_token(s))
+        return -1;
+    if (ts_expect(s, '['))
+        return -1;
+    if (!ts_is_binding_name(s))
+        return ts_error(s, "type parameter name expected");
+    if (next_token(s) || ts_expect(s, TOK_IN) || ts_skip_type(s))
+        return -1;
+    if (ts_is_word(s, "as") && (next_token(s) || ts_skip_type(s)))
+        return -1;
+    if (ts_expect(s, ']'))
+        return -1;
+    if ((s->token.val == '+' || s->token.val == '-') && next_token(s))
+        return -1;
+    if (s->token.val == '?' && next_token(s))
+        return -1;
+    if (ts_annotation(s))
+        return -1;
+    if (s->token.val != '}' && ts_member_end(s))
+        return -1;
+    return ts_expect(s, '}');
+}
+
+/* `[A, b: B, c?: C, ...D[]]` */
+static __exception int ts_tuple_type(JSParseState *s)
+{
+    JSParsePos pos;
+
+    if (next_token(s))                          /* '[' */
+        return -1;
+    while (s->token.val != ']') {
+        if (s->token.val == TOK_ELLIPSIS && next_token(s))
+            return -1;
+        if (token_is_ident(s->token.val)) {
+            int t = peek_token(s, FALSE);
+            if (t == ':' || t == '?') {
+                js_parse_get_pos(s, &pos);
+                if (next_token(s))
+                    return -1;
+                if (s->token.val == '?' && next_token(s))
+                    return -1;
+                if (s->token.val == ':') {      /* a named element */
+                    if (next_token(s))
+                        return -1;
+                } else if (js_parse_seek_token(s, &pos)) {
+                    return -1;
+                }
+            }
+        }
+        if (ts_skip_type(s))
+            return -1;
+        if (s->token.val == '?' && next_token(s))
+            return -1;
+        if (s->token.val != ',')
+            break;
+        if (next_token(s))
+            return -1;
+    }
+    return ts_expect(s, ']');
+}
+
+/* `("m", { with: { type: "json" } })` after `import` in a type */
+static __exception int ts_import_type_args(JSParseState *s)
+{
+    if (ts_expect(s, '(') || ts_skip_type(s))
+        return -1;
+    if (s->token.val == ',') {
+        if (next_token(s))
+            return -1;
+        if (s->token.val == '{') {
+            if (next_token(s))
+                return -1;
+            if (s->token.val != TOK_WITH && !ts_is_word(s, "assert"))
+                return ts_error(s, "expecting 'with'");
+            if (next_token(s) || ts_expect(s, ':') || ts_expect(s, '{'))
+                return -1;
+            while (s->token.val != '}') {
+                if (!token_is_ident(s->token.val) && s->token.val != TOK_STRING)
+                    return ts_error(s, "identifier or string expected");
+                if (next_token(s) || ts_expect(s, ':') || ts_skip_value(s, '}'))
+                    return -1;
+                if (s->token.val != ',')
+                    break;
+                if (next_token(s))
+                    return -1;
+            }
+            if (ts_expect(s, '}'))
+                return -1;
+            if (s->token.val == ',' && next_token(s))
+                return -1;
+            if (ts_expect(s, '}'))
+                return -1;
+            if (s->token.val == ',' && next_token(s))
+                return -1;
+        }
+    }
+    return ts_expect(s, ')');
+}
+
+/* `.b.c<T>` after a name */
+static __exception int ts_type_name_rest(JSParseState *s, BOOL is_typeof)
+{
+    while (s->token.val == '.') {
+        if (next_token(s))
+            return -1;
+        if (!token_is_ident(s->token.val) &&
+            !(is_typeof && s->token.val == TOK_PRIVATE_NAME))
+            return ts_error(s, "identifier expected");
+        if (next_token(s))
+            return -1;
+    }
+    if (ts_starts_with_lt(s) && !s->got_lf)
+        return ts_skip_type_args(s);
+    return 0;
+}
+
+/* One "unit" of a type: a primary plus its postfixes. */
 static __exception int ts_skip_type_unit(JSParseState *s)
 {
-    BOOL callable = FALSE;
+    BOOL t;
 
     /* prefix type operators */
     for (;;) {
@@ -293,8 +762,15 @@ static __exception int ts_skip_type_unit(JSParseState *s)
                 return -1;
             continue;
         }
+        if (ts_is_word(s, "unique")) {
+            if (next_token(s))
+                return -1;
+            if (!ts_is_word(s, "symbol"))
+                return ts_error(s, "'symbol' expected");
+            break;
+        }
         if (ts_is_word(s, "keyof") || ts_is_word(s, "readonly") ||
-            ts_is_word(s, "infer") || ts_is_word(s, "unique") ||
+            ts_is_word(s, "infer") ||
             ts_is_word(s, "asserts") || ts_is_word(s, "abstract")) {
             if (next_token(s))
                 return -1;
@@ -305,51 +781,40 @@ static __exception int ts_skip_type_unit(JSParseState *s)
 
     switch (s->token.val) {
     case '(':
-        callable = ts_paren_is_param_list(s);
-        if (ts_skip_bracketed(s))
+        if (ts_paren_is_param_list(s))
+            return ts_function_type(s);
+        if (next_token(s) || ts_skip_type(s) || ts_expect(s, ')'))
             return -1;
         break;
     case '<':
-        callable = TRUE;
-        if (ts_skip_bracketed(s))
-            return -1;
-        break;
-    case '[':
-    case '{':
-        if (ts_skip_bracketed(s))
-            return -1;
-        break;
+        return ts_function_type(s);
     case TOK_NEW:
-        callable = TRUE;
         if (next_token(s))
             return -1;
-        if (s->token.val == '<' && ts_skip_bracketed(s))
+        return ts_function_type(s);
+    case '[':
+        if (ts_tuple_type(s))
             return -1;
-        if (s->token.val != '(')
-            return ts_error(s, "'(' expected in constructor type");
-        if (ts_skip_bracketed(s))
+        break;
+    case '{':
+        if (ts_object_type(s))
             return -1;
         break;
     case TOK_TYPEOF:
-    case TOK_IMPORT:
-        /* `typeof x.y`, `import("m").T`, `typeof import("m").T` */
+        /* `typeof x.y<T>`, `typeof import("m").T` */
         if (next_token(s))
             return -1;
-        if (s->token.val == TOK_IMPORT && next_token(s))
-            return -1;
-        if (s->token.val == '(' && ts_skip_bracketed(s))
-            return -1;
-        for (;;) {
-            if (s->token.val != TOK_IDENT &&
-                !(s->token.val >= TOK_FIRST_KEYWORD && s->token.val <= TOK_LAST_KEYWORD))
-                break;
-            if (next_token(s))
+        if (s->token.val != TOK_IMPORT) {
+            if (!token_is_ident(s->token.val))
+                return ts_error(s, "identifier expected");
+            if (next_token(s) || ts_type_name_rest(s, TRUE))
                 return -1;
-            if (s->token.val != '.')
-                break;
-            if (next_token(s))
-                return -1;
+            break;
         }
+        /* fall through */
+    case TOK_IMPORT:
+        if (next_token(s) || ts_import_type_args(s) || ts_type_name_rest(s, FALSE))
+            return -1;
         break;
     case '-':
         if (next_token(s))
@@ -375,52 +840,33 @@ static __exception int ts_skip_type_unit(JSParseState *s)
     case TOK_VOID:
     case TOK_THIS:
     case TOK_CONST:   /* `x as const` */
-    case TOK_AWAIT:   /* `var v: await;` inside async functions */
-    case TOK_IDENT:
         if (next_token(s))
             return -1;
         break;
     default:
-        return ts_error(s, "TypeScript type expected");
+        if (!ts_is_binding_name(s))
+            return ts_error(s, "TypeScript type expected");
+        /* `x as number < y` is a comparison: these take no arguments */
+        t = ts_is_word(s, "any") || ts_is_word(s, "unknown") ||
+            ts_is_word(s, "number") || ts_is_word(s, "string") ||
+            ts_is_word(s, "boolean") || ts_is_word(s, "bigint") ||
+            ts_is_word(s, "symbol") || ts_is_word(s, "object") ||
+            ts_is_word(s, "never") || ts_is_word(s, "undefined");
+        if (next_token(s))
+            return -1;
+        if (!(t && s->token.val != '.') && ts_type_name_rest(s, FALSE))
+            return -1;
+        break;
     }
 
-    /* postfixes: qualified names, type arguments, indexed access, arrays,
-       and the '=>' of a function type. */
-    for (;;) {
-        if (s->token.val == '.') {
-            if (next_token(s))
-                return -1;
-            if (s->token.val != TOK_IDENT &&
-                !(s->token.val >= TOK_FIRST_KEYWORD && s->token.val <= TOK_LAST_KEYWORD))
-                return ts_error(s, "identifier expected in qualified type name");
-            if (next_token(s))
-                return -1;
-            continue;
-        }
-        if (ts_starts_with_lt(s)) {
-            /* type arguments: `Promise<void>` is not callable, so a '=>'
-               after it belongs to the enclosing construct, not to a
-               function type. */
-            if (ts_skip_bracketed(s))
-                return -1;
-            continue;
-        }
-        if (s->token.val == '[' && !s->got_lf) {
-            if (ts_skip_bracketed(s))
-                return -1;
-            continue;
-        }
-        if (s->token.val == '(' && callable) {
-            if (ts_skip_bracketed(s))
-                return -1;
-            continue;
-        }
-        if (s->token.val == TOK_ARROW && callable) {
-            if (next_token(s))
-                return -1;
-            return ts_skip_type(s);
-        }
-        break;
+    /* indexed access and arrays */
+    while (s->token.val == '[' && !s->got_lf) {
+        if (next_token(s))
+            return -1;
+        if (s->token.val != ']' && ts_skip_type(s))
+            return -1;
+        if (ts_expect(s, ']'))
+            return -1;
     }
     return 0;
 }
@@ -447,14 +893,14 @@ static __exception int ts_skip_type(JSParseState *s)
                 return -1;
             continue;
         }
-        if (ts_is_word(s, "is")) {          /* type predicate: `a is Foo` */
+        if (ts_is_word(s, "is") && !s->got_lf) { /* type predicate: `a is Foo` */
             if (next_token(s))
                 return -1;
             if (ts_skip_type_unit(s))
                 return -1;
             continue;
         }
-        if (s->token.val == TOK_EXTENDS) {  /* conditional type / constraint */
+        if (s->token.val == TOK_EXTENDS && !s->got_lf) { /* conditional type / constraint */
             if (next_token(s))
                 return -1;
             if (ts_skip_type(s))
@@ -571,7 +1017,7 @@ static int ts_try_generic_arrow(JSParseState *s)
         return 0;
     js_parse_get_pos(s, &pos);
     s->ts_quiet++;
-    if (ts_skip_bracketed(s) == 0 && s->token.val == '(' &&
+    if (ts_skip_type_params(s) == 0 && s->token.val == '(' &&
         js_parse_skip_parens_token(s, NULL, TRUE) == TOK_ARROW) {
         s->ts_quiet--;
         return 1;
@@ -583,13 +1029,92 @@ static int ts_try_generic_arrow(JSParseState *s)
     return 0;
 }
 
+/* `a as b`, a type named between the braces of an import or an export. A
+   string is only a name of the other module: *pstring is set when it stands
+   for a local one. */
+static __exception int ts_skip_specifier(JSParseState *s, bool is_export, bool *pstring)
+{
+    bool is_string = s->token.val == TOK_STRING;
+
+    if (!is_string && !token_is_ident(s->token.val))
+        return ts_error(s, "identifier or string expected");
+    if (is_string)
+        *pstring = true;
+    if (next_token(s))
+        return -1;
+    if (ts_is_word(s, "as")) {
+        if (next_token(s))
+            return -1;
+        if (!(ts_is_binding_name(s) ||
+              (is_export && (token_is_ident(s->token.val) || s->token.val == TOK_STRING))))
+            return ts_error(s, "identifier expected");
+        return next_token(s);
+    }
+    if (is_string && !is_export)
+        return ts_error(s, "expecting 'as'");
+    return 0;
+}
+
+/* An inline `type` specifier inside `import { ... }` / `export { ... }`:
+   `import { type A, type B as C, D }`. Returns 1 when one was consumed,
+   leaving the token on ',' or '}'.
+
+   `type` on its own is an ordinary binding (`import { type }`), and so is
+   `type as X`, which imports the name `type`; `type as` and `type as as X`
+   name a type called `as`. */
+static int ts_try_type_specifier(JSParseState *s, bool is_export, bool *pstring)
+{
+    JSParsePos pos;
+
+    if (!s->ts || !ts_is_word(s, "type"))
+        return 0;
+    js_parse_get_pos(s, &pos);
+    if (next_token(s))
+        return -1;
+    if (ts_is_word(s, "as")) {
+        if (next_token(s))
+            return -1;
+        if (ts_is_word(s, "as")) {
+            if (next_token(s))
+                return -1;
+            if (token_is_ident(s->token.val) || s->token.val == TOK_STRING) {
+                if (!is_export && !ts_is_binding_name(s))
+                    return ts_error(s, "identifier expected");
+                return next_token(s) ? -1 : 1;
+            }
+        } else if (!token_is_ident(s->token.val) && s->token.val != TOK_STRING) {
+            return 1;
+        }
+    } else if (token_is_ident(s->token.val) || s->token.val == TOK_STRING) {
+        return ts_skip_specifier(s, is_export, pstring) ? -1 : 1;
+    }
+    return js_parse_seek_token(s, &pos);
+}
+
+/* `{ a, b as c, type d }` */
+static __exception int ts_skip_specifiers(JSParseState *s, bool is_export, bool *pstring)
+{
+    if (ts_expect(s, '{'))
+        return -1;
+    while (s->token.val != '}') {
+        int r = ts_try_type_specifier(s, is_export, pstring);
+        if (r < 0 || (r == 0 && ts_skip_specifier(s, is_export, pstring)))
+            return -1;
+        if (s->token.val != ',')
+            break;
+        if (next_token(s))
+            return -1;
+    }
+    return ts_expect(s, '}');
+}
+
 /* `import type ...` / `export type ...`: the whole statement is erased.
    Called with the token after `import` / `export` current. Returns 1 when a
    type-only clause was consumed. */
-static int ts_try_type_only_clause(JSParseState *s)
+static int ts_try_type_only_clause(JSParseState *s, bool is_export)
 {
     JSParsePos pos;
-    int tok;
+    bool has_string = false, has_from = true;
 
     if (!s->ts || !ts_is_word(s, "type"))
         return 0;
@@ -599,80 +1124,79 @@ static int ts_try_type_only_clause(JSParseState *s)
     /* `import type X`, `import type {`, `import type *`, `export type {` --
        but not `export type = ...` or `import type from './type'`, where
        `type` is the imported binding. */
-    tok = s->token.val;
-    if (tok == '{') {
-        if (ts_skip_bracketed(s))
+    if (s->token.val == '{') {
+        if (ts_skip_specifiers(s, is_export, &has_string))
             return -1;
-    } else if (tok == '*') {
+        has_from = !is_export;
+    } else if (s->token.val == '*') {
         if (next_token(s))                      /* '*' */
             return -1;
         if (ts_is_word(s, "as")) {              /* `* as ns` */
-            if (next_token(s) || next_token(s))
+            if (next_token(s))
                 return -1;
+            if (!(ts_is_binding_name(s) ||
+                  (is_export && (token_is_ident(s->token.val) || s->token.val == TOK_STRING))))
+                return ts_error(s, "identifier expected");
+            if (next_token(s))
+                return -1;
+        } else if (!is_export) {
+            return ts_error(s, "expecting 'as'");
         }
-    } else if (tok == TOK_IDENT && !ts_is_word(s, "from")) {
-        if (next_token(s))                      /* the default binding */
+    } else if (s->token.val == TOK_IDENT) {
+        if (is_export)
+            return ts_error(s, "expecting '{'");
+        if (ts_is_word(s, "from")) {
+            if (next_token(s))
+                return -1;
+            /* `import type from from "x"` and `import type from = ...` */
+            if (!ts_is_word(s, "from") && s->token.val != '=')
+                return js_parse_seek_token(s, &pos);
+        } else if (next_token(s)) {             /* the default binding */
             return -1;
+        }
         if (s->token.val == ',') {
             if (next_token(s))
                 return -1;
             if (s->token.val == '{') {
-                if (ts_skip_bracketed(s))
+                if (ts_skip_specifiers(s, false, &has_string))
                     return -1;
             } else if (s->token.val == '*') {
                 if (next_token(s) || next_token(s) || next_token(s))
                     return -1;
             }
+        } else if (s->token.val == '=') {       /* import type X = A.B; */
+            do {
+                if (next_token(s) || next_token(s))
+                    return -1;
+            } while (s->token.val == '.');
+            if (s->token.val == '(' && ts_skip_bracketed(s))
+                return -1;                      /* = require("x") */
+            return ts_decl_end(s) ? -1 : 1;
         }
     } else {
-        if (js_parse_seek_token(s, &pos))
-            return -1;
-        return 0;
+        return js_parse_seek_token(s, &pos);
     }
-    /* `export type { A }` has no from-clause; stop at the end of the
-       statement rather than running on into the next one. */
     if (ts_is_word(s, "from")) {
         if (next_token(s))
             return -1;
-        if (s->token.val == TOK_STRING && next_token(s))
-            return -1;
-    }
-    if (s->token.val == ';' && next_token(s))
-        return -1;
-    return 1;
-}
-
-/* An inline `type` specifier inside `import { ... }` / `export { ... }`:
-   `import { type A, type B as C, D }`. Returns 1 when one was consumed,
-   leaving the token on ',' or '}'.
-
-   `type` on its own is an ordinary binding (`import { type }`), and so is
-   `type as X`, which imports the name `type`. */
-static int ts_try_type_specifier(JSParseState *s)
-{
-    JSParsePos pos;
-
-    if (!s->ts || !ts_is_word(s, "type"))
-        return 0;
-    js_parse_get_pos(s, &pos);
-    if (next_token(s))
-        return -1;
-    if (!(s->token.val == TOK_STRING ||
-          (s->token.val == TOK_IDENT && !ts_is_word(s, "as")) ||
-          (s->token.val >= TOK_FIRST_KEYWORD && s->token.val <= TOK_LAST_KEYWORD))) {
-        if (js_parse_seek_token(s, &pos))
-            return -1;
-        return 0;
-    }
-    if (next_token(s))          /* the exported/imported name */
-        return -1;
-    if (ts_is_word(s, "as")) {
+        if (s->token.val != TOK_STRING)
+            return ts_error(s, "string expected");
         if (next_token(s))
             return -1;
-        if (next_token(s))      /* the local alias */
-            return -1;
+        if (s->token.val == TOK_WITH || (ts_is_word(s, "assert") && !s->got_lf)) {
+            if (next_token(s))
+                return -1;
+            if (s->token.val != '{')
+                return ts_error(s, "expecting '{'");
+            if (ts_skip_bracketed(s))
+                return -1;
+        }
+    } else if (has_from) {
+        return ts_error(s, "from clause expected");
+    } else if (has_string) {
+        return ts_error(s, "string export name only allowed with 'from' clause");
     }
-    return 1;
+    return ts_decl_end(s) ? -1 : 1;
 }
 
 /* `<T, U extends V>` after a function, class or method name. */
@@ -680,7 +1204,7 @@ static __exception int ts_type_params(JSParseState *s)
 {
     if (!s->ts || s->token.val != '<')
         return 0;
-    return ts_skip_bracketed(s);
+    return ts_skip_type_params(s);
 }
 
 /* `implements A, B<C>` in a class heritage clause. */
@@ -822,7 +1346,10 @@ static int ts_try_call_type_args(JSParseState *s)
    and consumes the matching '>'. */
 static __exception int ts_skip_angle_assertion(JSParseState *s)
 {
-    if (ts_next_lt(s))
+    /* `<<T>(x: T) => T>f` starts with an operator */
+    if (s->token.val == TOK_SHL)
+        return ts_error(s, "expression expected");
+    if (next_token(s))
         return -1;
     if (ts_skip_type(s))
         return -1;
@@ -831,11 +1358,16 @@ static __exception int ts_skip_angle_assertion(JSParseState *s)
     return ts_next_gt(s);
 }
 
-static int ts_try_type_decl(JSParseState *s);
+static int ts_try_type_decl(JSParseState *s, bool export_flag);
+static __exception int ts_symbol_add(JSContext *ctx, TSSymbol *sym, JSAtom name);
 
-/* `declare const|let|var` bindings; current token is the keyword. */
-static int ts_skip_declare_var(JSParseState *s)
+/* `declare const|let|var` bindings; current token is the keyword.
+   `export declare var x` in a namespace emits nothing either, but `x` is
+   `N.x` in the body, so the namespace is not type-only. */
+static int ts_skip_declare_var(JSParseState *s, bool export_flag)
 {
+    if (export_flag && s->ts_quiet)
+        return ts_error(s, "not a type");
     if (next_token(s))
         return -1;
     for (;;) {
@@ -845,6 +1377,9 @@ static int ts_skip_declare_var(JSParseState *s)
         } else if (s->token.val == TOK_IDENT ||
                    (s->token.val >= TOK_FIRST_KEYWORD &&
                     s->token.val <= TOK_LAST_KEYWORD)) {
+            if (export_flag && s->cur_func->ts_ns &&
+                ts_symbol_add(s->ctx, s->cur_func->ts_ns, s->token.u.ident.atom))
+                return -1;
             if (next_token(s))
                 return -1;
         } else {
@@ -866,9 +1401,7 @@ static int ts_skip_declare_var(JSParseState *s)
         if (next_token(s))
             return -1;
     }
-    if (s->token.val == ';' && next_token(s))
-        return -1;
-    return 1;
+    return ts_decl_end(s) ? -1 : 1;
 }
 
 /* `declare function f<T>(a: T): R;`; current token is `function`. */
@@ -886,26 +1419,20 @@ static int ts_skip_declare_function(JSParseState *s)
         return -1;
     if (s->token.val != '(')
         return ts_error(s, "'(' expected in function declaration");
-    if (ts_skip_bracketed(s))
+    if (ts_params(s) || ts_annotation(s))
         return -1;
-    if (ts_annotation(s))
-        return -1;
-    if (s->token.val == ';' && next_token(s))
-        return -1;
-    return 1;
+    if (s->token.val == '{')            /* an error of the type checker */
+        return ts_skip_bracketed(s) ? -1 : 1;
+    return ts_decl_end(s) ? -1 : 1;
 }
 
-/* A `namespace X { ... }` body, current token '{'. A namespace that declares
-   only types erases cleanly; one that declares values needs an IIFE and a
-   merged object, which quickts does not build. Refuse that loudly rather
-   than silently dropping the values -- a wrong answer on a frame is worse
-   than a failed deploy.
+/* A `namespace X { ... }` body, current token '{'. Called with ts_quiet set,
+   to find out whether the namespace declares only types and erases cleanly;
+   when it fails, quickts_namespace.h builds the object.
 
    Every statement of the body must be type-only: `interface`, `type X =`,
    `declare ...`, or a nested namespace that passes the same test, each
-   optionally `export`ed. Anything else -- a value declaration, an
-   expression statement, `let` in sloppy code where it lexes as an
-   identifier -- is refused, at any depth. */
+   optionally `export`ed. Anything else, at any depth, declares a value. */
 static int ts_skip_namespace_body(JSParseState *s)
 {
     if (js_check_stack_overflow(s->ctx->rt, 0)) {
@@ -915,6 +1442,7 @@ static int ts_skip_namespace_body(JSParseState *s)
     if (next_token(s))                      /* '{' */
         return -1;
     for (;;) {
+        bool exported;
         int ret;
 
         if (s->token.val == '}') {
@@ -923,26 +1451,170 @@ static int ts_skip_namespace_body(JSParseState *s)
             return 1;
         }
         if (s->token.val == TOK_EOF)
-            return js_parse_error(s, "unterminated namespace");
+            return ts_error(s, "unterminated namespace");
         if (s->token.val == ';') {
             if (next_token(s))
                 return -1;
             continue;
         }
-        if (s->token.val == TOK_EXPORT && next_token(s))
+        exported = (s->token.val == TOK_EXPORT);
+        if (exported && next_token(s))
             return -1;
-        ret = ts_try_type_decl(s);
+        ret = ts_try_type_decl(s, exported);
         if (ret < 0)
             return -1;
         if (ret == 0)
-            return js_parse_error(s, "a namespace that declares values is not "
-                                  "supported; use a module or an object");
+            return ts_error(s, "not a type");
     }
+}
+
+/* The body of an ambient namespace, the current token being '{'. The type
+   checker looks at the rest: here only what can follow `export` is checked. */
+static __exception int ts_skip_ambient_body(JSParseState *s)
+{
+    if (ts_expect(s, '{'))
+        return -1;
+    while (s->token.val != '}') {
+        switch (s->token.val) {
+        case TOK_EOF:
+            return ts_error(s, "expecting '}'");
+        case '(':
+        case '[':
+        case '{':
+            if (ts_skip_bracketed(s))
+                return -1;
+            break;
+        case TOK_TEMPLATE:
+            if (s->token.u.str.sep != '`') {
+                if (ts_skip_bracketed(s))
+                    return -1;
+            } else if (next_token(s)) {
+                return -1;
+            }
+            break;
+        case TOK_EXPORT:
+            if (next_token(s))
+                return -1;
+            switch (s->token.val) {
+            case TOK_VAR: case TOK_LET: case TOK_CONST: case TOK_USING:
+            case TOK_FUNCTION: case TOK_CLASS: case TOK_ENUM: case TOK_INTERFACE:
+            case TOK_DEFAULT: case TOK_IMPORT: case '{': case '*': case '=': case '@':
+                break;
+            default:
+                if (!(ts_is_word(s, "declare") || ts_is_word(s, "abstract") ||
+                      ts_is_word(s, "interface") || ts_is_word(s, "type") ||
+                      ts_is_word(s, "namespace") || ts_is_word(s, "module") ||
+                      ts_is_word(s, "async") || ts_is_word(s, "let") ||
+                      ts_is_word(s, "global") || ts_is_word(s, "as")))
+                    return ts_error(s, "declaration or statement expected");
+            }
+            break;
+        default:
+            if (next_token(s))
+                return -1;
+        }
+    }
+    return next_token(s);
+}
+
+/* What follows `declare`: a class, an enum, a namespace, a module or
+   `global`. Returns 1 when it was consumed, 0 when it is something else. */
+static int ts_skip_ambient(JSParseState *s)
+{
+    bool is_class = s->token.val == TOK_CLASS;
+
+    if (ts_is_word(s, "abstract")) {
+        is_class = peek_token(s, FALSE) == TOK_CLASS;
+        if (is_class && next_token(s))
+            return -1;
+    }
+    if (is_class) {
+        if (next_token(s))
+            return -1;
+        if (ts_is_binding_name(s) && !(ts_is_word(s, "implements") || s->token.val == TOK_IMPLEMENTS) &&
+            next_token(s))
+            return -1;
+        if (ts_type_params(s))
+            return -1;
+        while (s->token.val == TOK_EXTENDS || s->token.val == TOK_IMPLEMENTS ||
+               ts_is_word(s, "implements")) {
+            do {
+                if (next_token(s) || ts_skip_type(s))
+                    return -1;
+                while (s->token.val == '(') {
+                    if (ts_skip_bracketed(s))
+                        return -1;
+                }
+            } while (s->token.val == ',');
+        }
+        if (s->token.val != '{')
+            return ts_error(s, "expecting '{'");
+        return ts_skip_bracketed(s) ? -1 : 1;
+    }
+    if (s->token.val == TOK_ENUM || s->token.val == TOK_CONST) {
+        if (s->token.val == TOK_CONST && next_token(s))
+            return -1;
+        if (next_token(s))
+            return -1;
+        if (!ts_is_binding_name(s))
+            return ts_error(s, "enum name expected");
+        if (next_token(s))
+            return -1;
+        if (s->token.val != '{')
+            return ts_error(s, "expecting '{'");
+        return ts_skip_bracketed(s) ? -1 : 1;
+    }
+    if (ts_is_word(s, "global") && peek_token(s, FALSE) == '{') {
+        if (next_token(s))
+            return -1;
+        return ts_skip_ambient_body(s) ? -1 : 1;
+    }
+    if (ts_is_word(s, "namespace") || ts_is_word(s, "module")) {
+        if (next_token(s))
+            return -1;
+        if (s->token.val == TOK_STRING) {
+            if (next_token(s))
+                return -1;
+            if (s->token.val == TOK_WITH) {
+                if (next_token(s))
+                    return -1;
+                if (s->token.val != '{')
+                    return ts_error(s, "expecting '{'");
+                if (ts_skip_bracketed(s))
+                    return -1;
+            }
+            if (s->token.val != '{')
+                return ts_decl_end(s) ? -1 : 1;
+        } else {
+            if (!ts_is_binding_name(s))
+                return ts_error(s, "namespace name expected");
+            if (next_token(s))
+                return -1;
+            while (s->token.val == '.') {
+                if (next_token(s))
+                    return -1;
+                if (!token_is_ident(s->token.val))
+                    return ts_error(s, "identifier expected");
+                if (next_token(s))
+                    return -1;
+            }
+        }
+        return ts_skip_ambient_body(s) ? -1 : 1;
+    }
+    if (ts_is_word(s, "async") && peek_token(s, TRUE) == TOK_FUNCTION) {
+        if (next_token(s))
+            return -1;
+        return ts_skip_declare_function(s);
+    }
+    return 0;
 }
 
 /* An `interface` / `type` / `declare` / `namespace` statement. Returns 1 when
    a declaration was consumed, 0 when the statement is not TypeScript-only. */
-static int ts_try_type_decl(JSParseState *s)
+static bool ts_at_namespace_level(JSParseState *s);
+static __exception int ts_parse_namespace(JSParseState *s, bool export_flag);
+
+static int ts_try_type_decl(JSParseState *s, bool export_flag)
 {
     JSParsePos pos;
     int tok;
@@ -975,7 +1647,7 @@ static int ts_try_type_decl(JSParseState *s)
         }
         if (s->token.val != '{')
             return ts_error(s, "'{' expected in interface declaration");
-        if (ts_skip_bracketed(s))
+        if (ts_type_members(s))
             return -1;
         return 1;
     }
@@ -1004,9 +1676,7 @@ static int ts_try_type_decl(JSParseState *s)
             return -1;
         if (ts_skip_type(s))
             return -1;
-        if (s->token.val == ';' && next_token(s))
-            return -1;
-        return 1;
+        return ts_decl_end(s) ? -1 : 1;
     }
 
     /* `declare ...`: ambient, nothing is emitted for the whole statement. */
@@ -1018,7 +1688,8 @@ static int ts_try_type_decl(JSParseState *s)
             !(s->token.val == TOK_IDENT || s->token.val == TOK_CONST ||
               s->token.val == TOK_VAR || s->token.val == TOK_LET ||
               s->token.val == TOK_FUNCTION || s->token.val == TOK_CLASS ||
-              s->token.val == TOK_ENUM || s->token.val == TOK_INTERFACE)) {
+              s->token.val == TOK_ENUM || s->token.val == TOK_INTERFACE ||
+              s->token.val == TOK_IMPORT)) {
             if (js_parse_seek_token(s, &pos))
                 return -1;
             return 0;
@@ -1029,17 +1700,19 @@ static int ts_try_type_decl(JSParseState *s)
         if ((s->token.val == TOK_CONST && !ts_next_word_is(s, "enum")) ||
             s->token.val == TOK_VAR || s->token.val == TOK_LET ||
             ts_is_word(s, "let"))
-            return ts_skip_declare_var(s);
+            return ts_skip_declare_var(s, export_flag);
         if (s->token.val == TOK_FUNCTION)
             return ts_skip_declare_function(s);
         if (s->token.val == TOK_INTERFACE || ts_is_word(s, "interface") ||
             ts_is_word(s, "type")) {
-            int ret = ts_try_type_decl(s);
-            if (ret != 0)
-                return ret;
+            int ret = ts_try_type_decl(s, false);
+            if (ret == 0)
+                return ts_error(s, "declaration expected");
+            return ret;
         }
-        /* class, enum, const enum, module, namespace, global, abstract
-           class: everything up to and including the body. */
+        tok = ts_skip_ambient(s);
+        if (tok != 0)
+            return tok;
         for (;;) {
             if (s->token.val == TOK_EOF)
                 break;
@@ -1067,9 +1740,10 @@ static int ts_try_type_decl(JSParseState *s)
         return 1;
     }
 
-    /* `namespace X { ... }` / `module X { ... }`: erased. A namespace that
-       declares values needs an IIFE; see README.md. */
+    /* `namespace X { ... }` / `module X { ... }`: erased when it declares
+       only types, otherwise see quickts_namespace.h. */
     if (ts_is_word(s, "namespace") || ts_is_word(s, "module")) {
+        JSParsePos name_pos;
         js_parse_get_pos(s, &pos);
         if (next_token(s))
             return -1;
@@ -1078,6 +1752,7 @@ static int ts_try_type_decl(JSParseState *s)
                 return -1;
             return 0;
         }
+        js_parse_get_pos(s, &name_pos);
         for (;;) {
             if (next_token(s))
                 return -1;
@@ -1091,13 +1766,29 @@ static int ts_try_type_decl(JSParseState *s)
                 return -1;
             return 0;
         }
-        return ts_skip_namespace_body(s);
+        s->ts_quiet++;
+        tok = ts_skip_namespace_body(s);
+        s->ts_quiet--;
+        if (tok > 0 || s->ts_quiet)
+            return tok;
+        ts_clear_error(s);
+        if (!ts_at_namespace_level(s)) {
+            if (js_parse_seek_token(s, &pos))
+                return -1;
+            return 0;
+        }
+        if (js_parse_seek_token(s, &name_pos) ||
+            ts_parse_namespace(s, export_flag))
+            return -1;
+        s->ts_emitted = true;
+        return 1;
     }
 
     return 0;
 }
 
-/* `abstract class ...`: swallow the modifier. Returns 1 when consumed. */
+/* `abstract class ...`: swallow the modifier. Returns 1 when consumed. With a
+   line break after it, `abstract` is an identifier. */
 static int ts_try_abstract_class(JSParseState *s)
 {
     JSParsePos pos;
@@ -1107,7 +1798,7 @@ static int ts_try_abstract_class(JSParseState *s)
     js_parse_get_pos(s, &pos);
     if (next_token(s))
         return -1;
-    if (s->token.val == TOK_CLASS)
+    if (s->token.val == TOK_CLASS && !s->got_lf)
         return 1;
     if (js_parse_seek_token(s, &pos))
         return -1;
@@ -1158,10 +1849,10 @@ static __exception int ts_member_modifiers(JSParseState *s)
 
    Runs before js_parse_class emits anything for the member. Returns 1 when
    a member was erased, 0 when the member is real and untouched. */
-static int ts_try_skip_member_signature(JSParseState *s)
+static int ts_try_skip_member_signature(JSParseState *s, BOOL keep_field)
 {
     JSParsePos pos;
-    BOOL erase_field = s->ts_member_erase;
+    BOOL erase_field = s->ts_member_erase, is_accessor = FALSE;
     int tok;
 
     s->ts_member_erase = FALSE;
@@ -1172,12 +1863,15 @@ static int ts_try_skip_member_signature(JSParseState *s)
 
     /* get / set / async prefix, unless that word is the member's own name */
     if (ts_is_word(s, "get") || ts_is_word(s, "set") || ts_is_word(s, "async")) {
+        is_accessor = !ts_is_word(s, "async");
         if (next_token(s))
             goto back;
         if (s->token.val == '(' || s->token.val == ':' || s->token.val == ';' ||
             s->token.val == '=' || s->token.val == '}' || s->token.val == '?' ||
-            s->token.val == '!' || s->token.val == '<')
+            s->token.val == '!' || s->token.val == '<') {
+            is_accessor = FALSE;
             goto have_name;
+        }
     }
     if (s->token.val == '*' && next_token(s))
         goto back;
@@ -1194,7 +1888,7 @@ static int ts_try_skip_member_signature(JSParseState *s)
  have_name:
     if ((s->token.val == '?' || s->token.val == '!') && next_token(s))
         goto back;
-    if (s->token.val == '<' && ts_skip_bracketed(s))
+    if (s->token.val == '<' && ts_skip_type_params(s))
         goto back;
     if (s->token.val == '(') {
         /* the token after the parameter list and its return type */
@@ -1202,22 +1896,18 @@ static int ts_try_skip_member_signature(JSParseState *s)
         if (tok == '{')
             goto back;                  /* a method with a body */
         s->ts_quiet--;
-        if (ts_skip_bracketed(s))       /* the ( ... ) */
+        if (ts_params(s) || ts_annotation(s))
             return -1;
-        if (ts_annotation(s))
-            return -1;
-        if (s->token.val == ';' && next_token(s))
-            return -1;
-        return 1;
+        if (is_accessor && !erase_field)
+            return ts_error(s, "expecting '{'");
+        return ts_decl_end(s) ? -1 : 1;
     }
-    if (!erase_field)
+    if (!erase_field || keep_field)
         goto back;
     s->ts_quiet--;
     if (ts_annotation(s))
         return -1;
-    if (s->token.val == ';' && next_token(s))
-        return -1;
-    return 1;
+    return ts_decl_end(s) ? -1 : 1;
 
  back:
     s->ts_quiet--;
@@ -1248,7 +1938,7 @@ static int ts_try_skip_function_signature(JSParseState *s)
         goto back;
     if (!token_is_ident(s->token.val) || next_token(s))
         goto back;
-    if (s->token.val == '<' && ts_skip_bracketed(s))
+    if (s->token.val == '<' && ts_skip_type_params(s))
         goto back;
     if (s->token.val != '(')
         goto back;
@@ -1256,13 +1946,9 @@ static int ts_try_skip_function_signature(JSParseState *s)
     if (tok == '{')
         goto back;
     s->ts_quiet--;
-    if (ts_skip_bracketed(s))
+    if (ts_params(s) || ts_annotation(s))
         return -1;
-    if (ts_annotation(s))
-        return -1;
-    if (s->token.val == ';' && next_token(s))
-        return -1;
-    return 1;
+    return ts_decl_end(s) ? -1 : 1;
 
  back:
     s->ts_quiet--;
@@ -1338,22 +2024,57 @@ static __exception int ts_record_param_prop(JSParseState *s, JSAtom name, int ar
     return 0;
 }
 
+/* the constructor: super() can be called in an arrow function */
+static JSFunctionDef *ts_ctor(JSParseState *s)
+{
+    JSFunctionDef *fd = s->cur_func;
+
+    while (fd->func_type == JS_PARSE_FUNC_ARROW && fd->parent)
+        fd = fd->parent;
+    return fd;
+}
+
 /* Emit `this.<name> = <arg>` for each recorded parameter property. Called at
    the top of a base-class constructor body, and after `super(...)` in a
    derived one -- the same two places QuickJS initialises class fields. */
 static void ts_emit_param_props(JSParseState *s)
 {
-    JSFunctionDef *fd = s->cur_func;
+    JSFunctionDef *fd = ts_ctor(s);
     int i;
 
     for (i = 0; i < fd->ts_pprop_count; i++) {
         emit_op(s, OP_scope_get_var);
         emit_atom(s, JS_ATOM_this);
         emit_u16(s, 0);
-        emit_op(s, OP_get_arg);
-        emit_u16(s, fd->ts_pprops[i].arg);
+        if (fd == s->cur_func) {
+            emit_op(s, OP_get_arg);
+            emit_u16(s, fd->ts_pprops[i].arg);
+        } else {
+            emit_op(s, OP_scope_get_var);
+            emit_atom(s, fd->ts_pprops[i].name);
+            emit_u16(s, 0);
+        }
         emit_op(s, OP_put_field);
         emit_atom(s, fd->ts_pprops[i].name);
+    }
+}
+
+/* The parameter properties are also fields, declared before the others: that
+   is the order TypeScript gives to the keys. Their values only come later, in
+   ts_emit_param_props(). */
+static void ts_emit_param_fields(JSParseState *s)
+{
+    JSFunctionDef *fd = ts_ctor(s);
+    int i;
+
+    for (i = 0; i < fd->ts_pprop_count; i++) {
+        emit_op(s, OP_scope_get_var);
+        emit_atom(s, JS_ATOM_this);
+        emit_u16(s, 0);
+        emit_op(s, OP_undefined);
+        emit_op(s, OP_define_field);
+        emit_atom(s, fd->ts_pprops[i].name);
+        emit_op(s, OP_drop);
     }
 }
 
@@ -1383,11 +2104,10 @@ static int ts_try_index_signature(JSParseState *s)
         return -1;
     if (ts_annotation(s))
         return -1;
-    if (s->token.val == ';' && next_token(s))
-        return -1;
-    return 1;
+    return ts_decl_end(s) ? -1 : 1;
 }
 
-/* Constructs that emit code instead of erasing it. */
-#include "quickts_enum.h"
-#include "quickts_jsx.h"
+/* Constructs that emit code instead of erasing it. quickts_namespace.h,
+   quickts_enum.h and quickts_jsx.h need the parser flags and are included
+   after them. */
+#include "quickts_import.h"

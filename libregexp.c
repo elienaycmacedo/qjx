@@ -1217,7 +1217,7 @@ static int get_class_atom(REParseState *s, REStringList *cr,
     case '^':
     case '`':
     case '~':
-        if (s->unicode_sets && p[1] == c) {
+        if (inclass && s->unicode_sets && p[1] == c) {
             /* forbidden double characters */
             return re_parse_error(s, "invalid class set operation in regular expression");
         }
@@ -1232,7 +1232,7 @@ static int get_class_atom(REParseState *s, REStringList *cr,
     case '/':
     case '-':
     case '|':
-        if (s->unicode_sets) {
+        if (inclass && s->unicode_sets) {
             /* invalid characters in unicode sets */
             return re_parse_error(s, "invalid character in class in regular expression");
         }
@@ -1637,6 +1637,7 @@ static bool re_need_check_adv_and_capture_init(bool *pneed_capture_init,
         case REOP_line_start_m:
         case REOP_line_end:
         case REOP_line_end_m:
+        case REOP_input_end:
         case REOP_set_i32:
         case REOP_set_char_pos:
         case REOP_word_boundary:
@@ -2083,6 +2084,14 @@ static int re_parse_term(REParseState *s, bool is_backward_dir)
             } else {
                 re_emit_op(s, s->ignore_case && s->is_unicode ? REOP_word_boundary_i : REOP_word_boundary);
             }
+            p += 2;
+            break;
+        case 'A':   /* regexp buffer boundaries: not affected by the 'm' flag */
+        case 'z':
+        case 'Z':
+            if (!s->is_unicode)
+                goto parse_class_atom;
+            re_emit_op(s, p[1] == 'A' ? REOP_line_start : p[1] == 'z' ? REOP_line_end : REOP_input_end);
             p += 2;
             break;
         case 'k':
@@ -3056,6 +3065,21 @@ static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture,
             PEEK_CHAR(c, cptr, cbuf_end, cbuf_type);
             if (!is_line_terminator(c))
                 goto no_match;
+            break;
+        case REOP_input_end:
+            if (cptr != cbuf_end) {
+                const uint8_t *p1 = cptr;
+                GET_CHAR(c, p1, cbuf_end, cbuf_type);
+                if (!is_line_terminator(c))
+                    goto no_match;
+                if (c == '\r' && p1 != cbuf_end) {
+                    GET_CHAR(c, p1, cbuf_end, cbuf_type);
+                    if (c != '\n')
+                        goto no_match;
+                }
+                if (p1 != cbuf_end)
+                    goto no_match;
+            }
             break;
         case REOP_dot:
             if (cptr == cbuf_end)

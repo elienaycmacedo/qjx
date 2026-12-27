@@ -1,6 +1,6 @@
 @echo off
 rem quickjs-ng + quickts static linking: builds the 7 Win64 objects that Free Pascal links with {$L}.
-rem Output in %OUT% (default: %TEMP%\kepler-qjsng-build):
+rem Output in %OUT% (default: %TEMP%\wirch-qjsng-build):
 rem   quickjs.obj, dtoa.obj, libregexp.obj, libunicode.obj,
 rem   qts_shim.obj, qts_rt.obj, qts_int128.obj
 setlocal enableextensions enabledelayedexpansion
@@ -16,13 +16,13 @@ if errorlevel 1 (
 where clang-cl >nul 2>nul || (echo clang-cl not found on PATH & goto :fail)
 
 set /p QTS_VERSION=<VERSION
-if not defined OUT set "OUT=%TEMP%\kepler-qjsng-build"
+if not defined OUT set "OUT=%TEMP%\wirch-qjsng-build"
 if exist "%OUT%\*.obj" del /q "%OUT%\*.obj"
 if not exist "%OUT%\check" mkdir "%OUT%\check"
 
 set CFLAGS=/nologo /c /O2 /Gy- /Gw- /GF- /MD /Zl /GS- /W0 /clang:-std=gnu11 /I. /FIpascal\c\qts_static.h -D_CRT_SECURE_NO_WARNINGS -D_NO_CRT_STDIO_INLINE -DWIN32_LEAN_AND_MEAN "-DCONFIG_VERSION=\"%QTS_VERSION%\""
 
-set LRE_RENAME=-Dlre_realloc=kep_qjs_lre_realloc -Dlre_check_stack_overflow=kep_qjs_lre_check_stack_overflow -Dlre_check_timeout=kep_qjs_lre_check_timeout -Dlre_hash_key=kep_qjs_lre_hash_key
+set LRE_RENAME=-Dlre_realloc=wirch_qjs_lre_realloc -Dlre_check_stack_overflow=wirch_qjs_lre_check_stack_overflow -Dlre_check_timeout=wirch_qjs_lre_check_timeout -Dlre_hash_key=wirch_qjs_lre_hash_key
 echo quickjs.c
 clang-cl %CFLAGS% %LRE_RENAME% quickjs.c /Fo"%OUT%\quickjs.obj" || goto :fail
 for %%f in (libregexp libunicode dtoa) do (

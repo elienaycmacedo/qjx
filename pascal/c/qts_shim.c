@@ -1,7 +1,7 @@
 /*
  * quickts static linking: exported versions of the static inline helpers,
  * value macros, and struct sizes of quickjs.h so a host language (such as
- * Free Pascal in Kepler.QuickJs) never depends on internal inline bodies,
+ * Free Pascal in Wirch) never depends on internal inline bodies,
  * reference-count header offsets, or per-target JSValue layouts.
  *
  * Portable across clang (Linux) and clang-cl (Windows) with -Wall -Wextra.

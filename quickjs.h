@@ -466,20 +466,63 @@ static inline bool JS_VALUE_IS_NAN(JSValue v)
 #define JS_EVAL_FLAG_TYPESCRIPT (1 << 8)
 /* lower JSX elements to factory calls (quickts) */
 #define JS_EVAL_FLAG_JSX (1 << 9)
+/* with JS_EVAL_FLAG_JSX: import jsxDEV from "react/jsx-dev-runtime" instead of
+   jsx and jsxs from "react/jsx-runtime" */
+#define JS_EVAL_FLAG_JSX_DEV (1 << 10)
+/* with JS_EVAL_TYPE_MODULE and JS_EVAL_FLAG_COMPILE_ONLY: the source may also
+   be a CommonJS module. The result is then not a module but a function to be
+   called with (exports, require, module, __filename, __dirname) and `this`
+   set to exports; see quickts_commonjs.h */
+#define JS_EVAL_FLAG_COMMONJS (1 << 11)
+/* with JS_EVAL_FLAG_COMMONJS, what the file name says: .cjs and .cts, or .mjs
+   and .mts. Only counts when the source fits both formats */
+#define JS_EVAL_FLAG_FILE_CJS (1 << 12)
+#define JS_EVAL_FLAG_FILE_ESM (1 << 13)
 
 static inline int quickts_eval_flags(const char *filename)
 {
-    size_t n = filename ? strlen(filename) : 0;
-    if (n >= 4 && !memcmp(filename + n - 4, ".tsx", 4))
+    char ext[4];
+    size_t i, n = filename ? strlen(filename) : 0;
+    /* '.TS' is '.ts', as in Bun */
+    for (i = 0; i < 4; i++) {
+        ext[i] = n + i >= 4 ? filename[n + i - 4] : 0;
+        if (ext[i] >= 'A' && ext[i] <= 'Z')
+            ext[i] += 32;
+    }
+    if (!memcmp(ext, ".tsx", 4))
         return JS_EVAL_FLAG_TYPESCRIPT | JS_EVAL_FLAG_JSX;
-    if (n >= 4 && (!memcmp(filename + n - 4, ".mts", 4) ||
-                   !memcmp(filename + n - 4, ".cts", 4)))
+    if (!memcmp(ext, ".mts", 4) || !memcmp(ext, ".cts", 4))
         return JS_EVAL_FLAG_TYPESCRIPT;
-    if (n >= 3 && !memcmp(filename + n - 3, ".ts", 3))
+    if (!memcmp(ext + 1, ".ts", 3))
         return JS_EVAL_FLAG_TYPESCRIPT;
-    if (n >= 4 && !memcmp(filename + n - 4, ".jsx", 4))
+    if (!memcmp(ext, ".jsx", 4))
         return JS_EVAL_FLAG_JSX;
     return 0;
+}
+
+/* The same for a file that is run: one with no extension, or with one that says
+   nothing about its type, is read as .tsx, as in Bun */
+static inline int quickts_file_flags(const char *filename)
+{
+    static const char *const plain[] = { ".js", ".mjs", ".cjs", ".json" };
+    int f = quickts_eval_flags(filename);
+    const char *p = filename, *e = NULL;
+    size_t i, k;
+    if (f || !p)
+        return f;
+    for (; *p; p++) {
+        if (*p == '/' || *p == '\\')
+            e = NULL;
+        else if (*p == '.')
+            e = p;
+    }
+    for (i = 0; e && i < sizeof(plain) / sizeof(plain[0]); i++) {
+        for (k = 0; plain[i][k] && (e[k] >= 'A' && e[k] <= 'Z' ? e[k] + 32 : e[k]) == plain[i][k]; k++)
+            ;
+        if (!plain[i][k] && !e[k])
+            return 0;
+    }
+    return JS_EVAL_FLAG_TYPESCRIPT | JS_EVAL_FLAG_JSX;
 }
 
 typedef JSValue JSCFunction(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
@@ -560,6 +603,11 @@ JS_EXTERN void JS_SetRuntimeInfo(JSRuntime *rt, const char *info);
 /* use 0 to disable memory limit */
 JS_EXTERN void JS_SetMemoryLimit(JSRuntime *rt, size_t limit);
 JS_EXTERN void JS_SetDumpFlags(JSRuntime *rt, uint64_t flags);
+/* Makes 'stack' an own property of the error, built on first access and
+   starting with "Name: message" as in JavaScriptCore, instead of the
+   Error.prototype accessor. Frames of files whose name starts with 'hide'
+   are left out. 'hide' must outlive the runtime. */
+JS_EXTERN void JS_SetOwnErrorStack(JSRuntime *rt, const char *hide);
 JS_EXTERN uint64_t JS_GetDumpFlags(JSRuntime *rt);
 JS_EXTERN size_t JS_GetGCThreshold(JSRuntime *rt);
 JS_EXTERN void JS_SetGCThreshold(JSRuntime *rt, size_t gc_threshold);
@@ -964,6 +1012,9 @@ static inline const char *JS_ToCString(JSContext *ctx, JSValueConst val1)
 {
     return JS_ToCStringLen2(ctx, NULL, val1, 0);
 }
+// like JS_ToCString() but a U+0000 becomes the bytes C0 80, which are not valid
+// UTF-8, instead of ending the string: a path with one can be refused
+JS_EXTERN const char *JS_ToCStringPath(JSContext *ctx, JSValueConst val);
 // returns a utf-16 version of the string in native endianness; the
 // string is not nul terminated and can contain unmatched surrogates
 // |*plen| is in uint16s, not code points; a surrogate pair such as
@@ -980,6 +1031,36 @@ JS_EXTERN void JS_FreeCStringRT(JSRuntime *rt, const char *ptr);
 JS_EXTERN void JS_FreeCStringUTF16(JSContext *ctx, const uint16_t *ptr);
 JS_EXTERN void JS_FreeCStringRT_UTF16(JSRuntime *rt, const uint16_t *ptr);
 
+/* Para classes nativas fora do motor. */
+/* Objeto cujo prototipo vem de new.target (ou do realm dele); JS_UNDEFINED usa o do contexto. */
+JS_EXTERN JSValue JS_NewObjectFromCtor(JSContext *ctx, JSValueConst new_target, JSClassID class_id);
+/* O primitivo guardado em Number, BigInt, String, Boolean, Symbol ou Date (o tempo); o proprio valor se ja for primitivo; senao undefined. */
+JS_EXTERN JSValue JS_GetPrimitiveValue(JSContext *ctx, JSValueConst val);
+JS_EXTERN JSValue JS_ToPrimitiveNumber(JSContext *ctx, JSValueConst val);
+/* O relogio de Date.now, em ns desde 1970. */
+JS_EXTERN int64_t JS_GetRealTime(JSRuntime *rt);
+JS_EXTERN JSValue JS_ToPrimitiveString(JSContext *ctx, JSValueConst val);
+/* BigInt de 128 bits, em duas metades (complemento de dois). JS_ToBigInt128 devolve 1 se o valor nao cabe, -1 com excecao. */
+JS_EXTERN JSValue JS_NewBigInt128(JSContext *ctx, int64_t hi, uint64_t lo);
+JS_EXTERN int JS_ToBigInt128(JSContext *ctx, int64_t *phi, uint64_t *plo, JSValueConst val);
+/* Primeira das classes que o motor reserva para Temporal, e o ponteiro que quicktemporal.c guarda no runtime. */
+JS_EXTERN JSClassID JS_GetTemporalClassID(void);
+JS_EXTERN void JS_SetTemporalHostOpaque(JSRuntime *rt, const void *host);
+JS_EXTERN const void *JS_GetTemporalHostOpaque(JSRuntime *rt);
+/* Primeira das classes que o motor reserva para Intl. */
+JS_EXTERN JSClassID JS_GetIntlClassID(void);
+/* Com Intl, Array.prototype.toLocaleString repassa localidade e opcoes aos elementos. */
+JS_EXTERN void JS_SetHasIntl(JSContext *ctx, bool has);
+/* O fuso local, para Date. offset: milissegundos a leste de UTC; com local, ms e a hora local.
+   name: o nome do fuso naquele instante, em UTF-16; devolve o tamanho. Sem isto, vale o do sistema. */
+typedef struct JSTimeZone {
+    int64_t (*offset)(void *opaque, int64_t ms, bool local);
+    int (*name)(void *opaque, int64_t ms, uint16_t *out, int size);
+    void (*release)(void *opaque);
+} JSTimeZone;
+/* false, sem mudar nada, se o runtime ja tem um */
+JS_EXTERN bool JS_SetTimeZone(JSRuntime *rt, const JSTimeZone *zone, void *opaque);
+JS_EXTERN void *JS_GetTimeZoneOpaque(JSRuntime *rt);
 JS_EXTERN JSValue JS_NewObjectProtoClass(JSContext *ctx, JSValueConst proto,
                                          JSClassID class_id);
 JS_EXTERN JSValue JS_NewObjectClass(JSContext *ctx, JSClassID class_id);
@@ -1200,6 +1281,15 @@ JS_EXTERN JSValue JS_NewPromiseCapability(JSContext *ctx, JSValue *resolving_fun
 JS_EXTERN JSValue JS_PromiseThen(JSContext *ctx, JSValueConst promise,
                                 JSValueConst on_fulfilled,
                                 JSValueConst on_rejected);
+// What is left in a Map or Set iterator, without advancing it: an array of the
+// keys, the values or the [key, value] pairs. JS_UNDEFINED if 'obj' is not one.
+// 'all' also gives what the iterator has already passed.
+JS_EXTERN JSValue JS_PreviewMapIterator(JSContext *ctx, JSValueConst obj, bool all);
+// true if 'obj' is a Map or Set iterator that gives [key, value] pairs
+JS_EXTERN bool JS_IsPairIterator(JSValueConst obj);
+// The name of a function in the source, whatever its 'name' property says.
+// JS_UNDEFINED if it has none or is not a function of the source.
+JS_EXTERN JSValue JS_GetSourceFunctionName(JSContext *ctx, JSValueConst func);
 JS_EXTERN JSPromiseStateEnum JS_PromiseState(JSContext *ctx,
                                              JSValueConst promise);
 JS_EXTERN JSValue JS_PromiseResult(JSContext *ctx, JSValueConst promise);
@@ -1211,6 +1301,10 @@ JS_EXTERN JSValue JS_NewSettledPromise(JSContext *ctx, bool is_reject, JSValueCo
 JS_EXTERN JSValue JS_NewSymbol(JSContext *ctx, const char *description, bool is_global);
 // a symbol that is only visible to C code
 JS_EXTERN JSValue JS_NewPrivateSymbol(JSContext *ctx, const char *description);
+/* A value of the host inside any object, also a frozen one or a proxy: the
+   script never sees it. `name` comes from JS_NewPrivateSymbol(). */
+JS_EXTERN int JS_SetHostSlot(JSContext *ctx, JSValueConst obj, JSValueConst name, JSValue val);
+JS_EXTERN JSValue JS_GetHostSlot(JSContext *ctx, JSValueConst obj, JSValueConst name);
 
 typedef enum JSPromiseHookType {
     JS_PROMISE_HOOK_INIT,     // emitted when a new promise is created
@@ -1228,6 +1322,12 @@ typedef void JSPromiseHook(JSContext *ctx, JSPromiseHookType type,
                            void *opaque);
 JS_EXTERN void JS_SetPromiseHook(JSRuntime *rt, JSPromiseHook promise_hook,
                                  void *opaque);
+
+/* The async context is a value that follows the program through promise
+   reactions, 'await' and jobs: each of them sees the value that was current
+   when it was created. JS_UNDEFINED, the default, means no context. */
+JS_EXTERN void JS_SetAsyncContext(JSContext *ctx, JSValueConst val);
+JS_EXTERN JSValue JS_GetAsyncContext(JSContext *ctx);
 
 /* is_handled = true means that the rejection is handled */
 typedef void JSHostPromiseRejectionTracker(JSContext *ctx, JSValueConst promise,
@@ -1362,6 +1462,43 @@ JS_EXTERN int JS_FinishDynamicImport(JSContext *ctx, JSValue token,
 JS_EXTERN JSValue JS_GetImportMeta(JSContext *ctx, JSModuleDef *m);
 JS_EXTERN JSAtom JS_GetModuleName(JSContext *ctx, JSModuleDef *m);
 JS_EXTERN JSValue JS_GetModuleNamespace(JSContext *ctx, JSModuleDef *m);
+/* The namespace of the module loaded under `name`, or undefined unless it
+   has been evaluated without an error. */
+JS_EXTERN JSValue JS_GetLoadedImportMeta(JSContext *ctx, const char *name);
+JS_EXTERN JSValue JS_GetEvaluatedModule(JSContext *ctx, const char *name);
+JS_EXTERN bool JS_SetModuleBinding(JSContext *ctx, JSValueConst ns, JSAtom name, JSValue value);
+/* The next import of `name` loads the module again. Whoever already uses the
+   old one keeps it. */
+JS_EXTERN int JS_ForgetModule(JSContext *ctx, const char *name);
+
+/* For hosts that link modules by themselves, like node:vm. A detached module
+   is in no list: it lives while something uses it, and is never found by name.
+   The host gives a target to each request, and then calls JS_LinkModule() and
+   JS_EvalFunction(). */
+JS_EXTERN void JS_DetachModule(JSContext *ctx, JSModuleDef *m);
+JS_EXTERN int JS_GetModuleRequestCount(JSModuleDef *m);
+JS_EXTERN JSAtom JS_GetModuleRequest(JSContext *ctx, JSModuleDef *m, int i, JSValue *attributes, int *phase);
+JS_EXTERN void JS_SetModuleRequest(JSContext *ctx, JSModuleDef *m, int i, JSModuleDef *target);
+JS_EXTERN bool JS_ModuleHasTLA(JSModuleDef *m);
+/* 0 not linked, 1 linked, 2 evaluating, 3 evaluated, 4 failed (*error has a new reference) */
+JS_EXTERN int JS_GetModuleState(JSContext *ctx, JSModuleDef *m, JSValue *error);
+
+/* Code compiled while there is an owner, an object, keeps it alive. Its
+   import() calls the hook, and so does the first use of its import.meta. Only
+   borrowed here: JS_SetScriptOwner() returns the previous one. */
+typedef JSValue JSScriptImportFunc(JSContext *ctx, JSValueConst owner, JSValueConst specifier,
+                                   JSValueConst attributes, void *opaque);
+typedef int JSScriptMetaFunc(JSContext *ctx, JSValueConst owner, JSValueConst meta, void *opaque);
+JS_EXTERN JSValueConst JS_SetScriptOwner(JSRuntime *rt, JSValueConst owner);
+JS_EXTERN void JS_SetScriptHooks(JSRuntime *rt, JSScriptImportFunc *import, JSScriptMetaFunc *meta, void *opaque);
+
+/* The context takes `obj`, which can be of an exotic class, as its global
+   object. Returns the old one, that the caller owns: it still has the builtins. */
+/* Like JS_ExecutePendingJob(), but only for the jobs of this context. */
+JS_EXTERN int JS_ExecuteContextJob(JSContext *ctx);
+JS_EXTERN JSValue JS_SetGlobalObject(JSContext *ctx, JSValue obj);
+/* JS_SetProperty() with the flags that set_property() of an exotic class got. */
+JS_EXTERN int JS_SetPropertyFlags(JSContext *ctx, JSValueConst obj, JSAtom prop, JSValue val, int flags);
 
 /* associate a JSValue to a C module */
 JS_EXTERN int JS_SetModulePrivateValue(JSContext *ctx, JSModuleDef *m, JSValue val);
@@ -1377,6 +1514,24 @@ JS_EXTERN bool JS_IsJobPending(JSRuntime *rt);
 JS_EXTERN JSContext *JS_GetPendingJobContext(JSRuntime *rt);
 JS_EXTERN int JS_ExecutePendingJob(JSRuntime *rt, JSContext **pctx);
 
+/* 'func' completes the realm of a new ShadowRealm, which only has the intrinsics
+   of JS_NewContext(). Returns -1 if exception. */
+typedef int JSShadowRealmFunc(JSContext *realm, void *opaque);
+JS_EXTERN void JS_SetShadowRealmFunc(JSRuntime *rt, JSShadowRealmFunc *func, void *opaque);
+
+/* Atomics.waitAsync(). Settles the promises of the waiters that were notified
+   or timed out; JS_ExecutePendingJob() does it too. Returns -1 if none is left,
+   INT64_MAX if none of those left has a timeout, otherwise the time in ms until
+   the next one: an event loop should then come back here. */
+JS_EXTERN int64_t JS_PollAsyncWaiters(JSRuntime *rt);
+/* 'func' is called when a waiter of 'rt' is notified, from the thread that did
+   it and with a lock held: it may only wake up the event loop of 'rt'. */
+typedef void JSAsyncWaitFunc(JSRuntime *rt, void *opaque);
+JS_EXTERN void JS_SetAsyncWaitFunc(JSRuntime *rt, JSAsyncWaitFunc *func, void *opaque);
+/* From any thread: the Atomics.wait call the runtime is in, and all later
+   ones, end with an error no script can catch. */
+JS_EXTERN void JS_StopAtomicsWait(JSRuntime *rt);
+
 /* Structure to retrieve (de)serialized SharedArrayBuffer objects. */
 typedef struct JSSABTab {
     uint8_t **tab;
@@ -1390,6 +1545,7 @@ typedef struct JSSABTab {
 #define JS_WRITE_OBJ_REFERENCE (1 << 3) /* allow object references to encode arbitrary object graph */
 #define JS_WRITE_OBJ_STRIP_SOURCE  (1 << 4) /* do not write source code information */
 #define JS_WRITE_OBJ_STRIP_DEBUG   (1 << 5) /* do not write debug information */
+#define JS_WRITE_OBJ_CLONE     (1 << 6) /* structured clone: allow Error, no Symbol, DataCloneError */
 JS_EXTERN uint8_t *JS_WriteObject(JSContext *ctx, size_t *psize, JSValueConst obj, int flags);
 JS_EXTERN uint8_t *JS_WriteObject2(JSContext *ctx, size_t *psize, JSValueConst obj,
                                    int flags, JSSABTab *psab_tab);
@@ -1408,12 +1564,26 @@ JS_EXTERN JSValue JS_EvalFunction(JSContext *ctx, JSValue fun_obj);
 /* load the dependencies of the module 'obj'. Useful when JS_ReadObject()
    returns a module. */
 JS_EXTERN int JS_ResolveModule(JSContext *ctx, JSValueConst obj);
+/* link a resolved module, as JS_EvalFunction() does before it runs it. Only
+   for a host that wants the errors apart. Return -1 with an exception */
+JS_EXTERN int JS_LinkModule(JSContext *ctx, JSValueConst obj);
 
 /* only exported for os.Worker() */
 JS_EXTERN JSAtom JS_GetScriptOrModuleName(JSContext *ctx, int n_stack_levels);
 /* don't call this recursively */
 JS_EXTERN JSValue JS_LoadModule(JSContext *ctx, const char *basename,
                                 const char *filename, JSValueConst attributes);
+
+/* What `import source x from` gives for a module, which is then neither linked
+   nor evaluated. Without one the import fails. Takes ownership of 'source'. */
+JS_EXTERN int JS_SetModuleSource(JSContext *ctx, JSModuleDef *m, JSValue source);
+
+/* require() of an ES module: load, link and evaluate it now and return its
+   namespace. JS_UNDEFINED if the module, or one it imports, uses top-level
+   await. An empty object if it is part of an import cycle that is still
+   being loaded. */
+JS_EXTERN JSValue JS_RequireModule(JSContext *ctx, const char *basename,
+                                   const char *filename, JSValueConst attributes);
 
 /* C function definition */
 typedef enum JSCFunctionEnum {  /* XXX: should rename for namespace isolation */

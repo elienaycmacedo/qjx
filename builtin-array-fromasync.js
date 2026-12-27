@@ -1,33 +1,28 @@
-;(function(Array, TypeError, Symbol·asyncIterator, Object·defineProperty, Symbol·iterator, call) {
+/* Array.fromAsync(). Compiled to bytecode in builtin-array-fromasync.h */
+;(function(Array, TypeError, asyncIterator, defineProperty, iterator, call, isConstructor) {
     "use strict" // result.length=i should throw if .length is not writable
     return async function fromAsync(arrayLike, mapFn=undefined, thisArg=undefined) {
         if (mapFn !== undefined && typeof mapFn !== "function") throw new TypeError("not a function")
-        let result, i = 0, isConstructor = typeof this === "function"
-        let sync = false, method = arrayLike[Symbol·asyncIterator]
-        if (method == null) sync = true, method = arrayLike[Symbol·iterator]
+        let result, i = 0, kind = asyncIterator, method = arrayLike[asyncIterator]
+        if (method == null) method = arrayLike[kind = iterator]
         if (method == null) {
             let {length} = arrayLike
-            length = +length || 0
-            result = isConstructor ? new this(length) : Array(length)
+            length = +length
+            length = length > 0 ? length < 0x1fffffffffffff ? length - length % 1 : 0x1fffffffffffff : 0
+            result = isConstructor(this) ? new this(length) : Array(length)
             while (i < length) {
-                let value = arrayLike[i]
-                if (sync) value = await value
+                let value = await arrayLike[i]
                 if (mapFn) value = await call(thisArg, mapFn, value, i)
-                Object·defineProperty(result, i++, {value, configurable: true, writable: true, enumerable: true})
+                defineProperty(result, i++, {__proto__: null, value, writable: true, enumerable: true, configurable: true})
             }
         } else {
             const iter = call(arrayLike, method)
-            result = isConstructor ? new this() : Array()
-            try {
-                for (;;) {
-                    let {value, done} = await iter.next()
-                    if (done) break
-                    if (sync) value = await value
-                    if (mapFn) value = await call(thisArg, mapFn, value, i)
-                    Object·defineProperty(result, i++, {value, configurable: true, writable: true, enumerable: true})
-                }
-            } finally {
-                if (iter.return) iter.return()
+            if (iter === null || typeof iter !== "object" && typeof iter !== "function") throw new TypeError("not an object")
+            result = isConstructor(this) ? new this() : Array()
+            // for await closes the iterator, waiting for return(), only when it is left early
+            for await (let value of {__proto__: null, [kind]: () => iter}) {
+                if (mapFn) value = await call(thisArg, mapFn, value, i)
+                defineProperty(result, i++, {__proto__: null, value, writable: true, enumerable: true, configurable: true})
             }
         }
         result.length = i

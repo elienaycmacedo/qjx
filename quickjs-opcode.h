@@ -122,7 +122,7 @@ DEF(     apply_eval, 3, 2, 1, u16) /* func array -> ret_eval */
 DEF(         regexp, 1, 2, 1, none) /* create a RegExp object from the pattern and a
                                        bytecode string */
 DEF(      get_super, 1, 1, 1, none)
-DEF(         import, 1, 2, 1, none) /* dynamic module import */
+DEF(         import, 2, 2, 1, u8) /* dynamic module import, JSImportPhaseEnum */
 
 DEF(  get_var_undef, 5, 0, 1, atom) /* push undefined if the variable does not exist */
 DEF(        get_var, 5, 0, 1, atom) /* throw an exception if the variable does not exist */
@@ -296,6 +296,8 @@ def( set_class_name, 5, 1, 1, u32) /* emitted in phase 1, removed in phase 2 */
 
 def( dispose_scope, 3, 0, 0, u16) /* emitted in phase 1, removed in phase 2 */
 
+def(scope_put_func, 7, 1, 0, atom_u16) /* emitted in phase 1, removed in phase 2 */
+def(scope_check_lhs, 7, 0, 0, atom_u16) /* emitted in phase 1, removed in phase 2 */
 def(     source_loc, 9, 0, 0, u32x2) /* emitted in phase 1, removed in phase 3 */
 
 DEF(    push_minus1, 1, 0, 1, none_int)
