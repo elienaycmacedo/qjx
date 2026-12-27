@@ -1,0 +1,181 @@
+/*
+ * quickts static linking: the C runtime and Win32 functions the QuickJS
+ * objects may reference. Every entry gets two symbols in qts_rt.c:
+ *
+ *   name        a code thunk (jmp through the slot), for plain calls
+ *   __imp_name  the slot itself, for calls through dllimport (/MD)
+ *
+ * qts_rt_init() fills the slots from ucrtbase.dll and kernel32.dll at
+ * startup. An entry that is not referenced costs nothing; one that the
+ * objects reference but this list lacks shows as an unresolved external in
+ * build-objs.bat's closure check (and in the FPC link): add it here.
+ *
+ * QTS_CRT(name)  exported by ucrtbase.dll
+ * QTS_K32(name)  exported by kernel32.dll; the symbols are qts_k32_name and
+ *                __imp_qts_k32_name, so they never meet the host's own
+ *                kernel32 imports (qts_static.h renames the calls)
+ */
+
+/* memory */
+QTS_CRT(malloc)
+QTS_CRT(calloc)
+QTS_CRT(realloc)
+QTS_CRT(free)
+QTS_CRT(_msize)
+QTS_CRT(_aligned_malloc)
+QTS_CRT(_aligned_free)
+
+/* string.h */
+QTS_CRT(memchr)
+QTS_CRT(memcmp)
+QTS_CRT(memcpy)
+QTS_CRT(memmove)
+QTS_CRT(memset)
+QTS_CRT(strcat)
+QTS_CRT(strchr)
+QTS_CRT(strcmp)
+QTS_CRT(strcpy)
+QTS_CRT(strcspn)
+QTS_CRT(strlen)
+QTS_CRT(strncat)
+QTS_CRT(strncmp)
+QTS_CRT(strncpy)
+QTS_CRT(strnlen)
+QTS_CRT(strpbrk)
+QTS_CRT(strrchr)
+QTS_CRT(strspn)
+QTS_CRT(strstr)
+QTS_CRT(_strdup)
+
+/* stdlib.h */
+QTS_CRT(abort)
+QTS_CRT(exit)
+QTS_CRT(_exit)
+QTS_CRT(atoi)
+QTS_CRT(getenv)
+QTS_CRT(qsort)
+QTS_CRT(strtod)
+QTS_CRT(strtol)
+QTS_CRT(strtoll)
+QTS_CRT(strtoul)
+QTS_CRT(strtoull)
+QTS_CRT(_errno)
+QTS_CRT(_assert)
+QTS_CRT(_wassert)
+
+/* ctype.h */
+QTS_CRT(isdigit)
+QTS_CRT(isspace)
+QTS_CRT(tolower)
+QTS_CRT(toupper)
+
+/* stdio.h: the UCRT headers inline printf and friends over these */
+QTS_CRT(__acrt_iob_func)
+QTS_CRT(__stdio_common_vfprintf)
+QTS_CRT(__stdio_common_vfprintf_s)
+QTS_CRT(__stdio_common_vsprintf)
+QTS_CRT(__stdio_common_vsprintf_s)
+QTS_CRT(__stdio_common_vsnprintf_s)
+QTS_CRT(__stdio_common_vsscanf)
+QTS_CRT(fflush)
+QTS_CRT(fputc)
+QTS_CRT(fputs)
+QTS_CRT(fwrite)
+QTS_CRT(putchar)
+QTS_CRT(puts)
+/* printf, fprintf, vfprintf, sprintf, snprintf and vsnprintf: ucrtbase.dll
+   does not export them (the UCRT headers inline them over the
+   __stdio_common_ functions). The objects are built with
+   _NO_CRT_STDIO_INLINE, and qts_rt.c defines them over the same functions */
+
+/* math.h */
+QTS_CRT(acos)
+QTS_CRT(acosh)
+QTS_CRT(asin)
+QTS_CRT(asinh)
+QTS_CRT(atan)
+QTS_CRT(atan2)
+QTS_CRT(atanh)
+QTS_CRT(cbrt)
+QTS_CRT(ceil)
+QTS_CRT(cos)
+QTS_CRT(cosh)
+QTS_CRT(exp)
+QTS_CRT(expm1)
+QTS_CRT(fabs)
+QTS_CRT(floor)
+QTS_CRT(fmax)
+QTS_CRT(fmin)
+QTS_CRT(fmod)
+QTS_CRT(frexp)
+QTS_CRT(hypot)
+QTS_CRT(_hypot)
+QTS_CRT(ldexp)
+QTS_CRT(llrint)
+QTS_CRT(log)
+QTS_CRT(log10)
+QTS_CRT(log1p)
+QTS_CRT(log2)
+QTS_CRT(lrint)
+QTS_CRT(modf)
+QTS_CRT(nearbyint)
+QTS_CRT(pow)
+QTS_CRT(rint)
+QTS_CRT(scalbn)
+QTS_CRT(round)
+QTS_CRT(sin)
+QTS_CRT(sinh)
+QTS_CRT(sqrt)
+QTS_CRT(tan)
+QTS_CRT(tanh)
+QTS_CRT(trunc)
+QTS_CRT(_dclass)
+QTS_CRT(_fdclass)
+QTS_CRT(_ldclass)
+QTS_CRT(_dsign)
+QTS_CRT(_fdsign)
+QTS_CRT(_ldsign)
+QTS_CRT(_dtest)
+QTS_CRT(_dpcomp)
+QTS_CRT(fegetround)
+QTS_CRT(fesetround)
+
+/* time.h */
+QTS_CRT(_time64)
+QTS_CRT(_gmtime64)
+QTS_CRT(_gmtime64_s)
+QTS_CRT(_localtime64)
+QTS_CRT(_localtime64_s)
+QTS_CRT(_mktime64)
+QTS_CRT(_timespec64_get)
+QTS_CRT(_tzset)
+QTS_CRT(_get_timezone)
+QTS_CRT(_get_daylight)
+QTS_CRT(_get_dstbias)
+QTS_CRT(_get_tzname)
+
+/* kernel32 (compat/win32/pthread.h and friends) */
+QTS_K32(AcquireSRWLockExclusive)
+QTS_K32(ReleaseSRWLockExclusive)
+QTS_K32(InitializeSRWLock)
+QTS_K32(InitializeConditionVariable)
+QTS_K32(WakeConditionVariable)
+QTS_K32(WakeAllConditionVariable)
+QTS_K32(SleepConditionVariableSRW)
+QTS_K32(GetLastError)
+QTS_K32(Sleep)
+QTS_K32(QueryPerformanceCounter)
+QTS_K32(QueryPerformanceFrequency)
+QTS_K32(GetSystemTimeAsFileTime)
+QTS_K32(GetSystemTimePreciseAsFileTime)
+QTS_K32(LoadLibraryA)
+QTS_K32(GetProcAddress)
+QTS_K32(FreeLibrary)
+QTS_K32(GetSystemTime)
+QTS_K32(SystemTimeToFileTime)
+QTS_K32(InitOnceExecuteOnce)
+QTS_K32(GetTimeZoneInformation)
+QTS_K32(InitializeCriticalSection)
+QTS_K32(EnterCriticalSection)
+QTS_K32(LeaveCriticalSection)
+QTS_K32(SleepConditionVariableCS)

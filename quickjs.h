@@ -462,6 +462,25 @@ static inline bool JS_VALUE_IS_NAN(JSValue v)
 /* allow top-level await in normal script. JS_Eval() returns a
    promise. Only allowed with JS_EVAL_TYPE_GLOBAL */
 #define JS_EVAL_FLAG_ASYNC (1 << 7)
+/* erase TypeScript syntax while parsing (quickts) */
+#define JS_EVAL_FLAG_TYPESCRIPT (1 << 8)
+/* lower JSX elements to factory calls (quickts) */
+#define JS_EVAL_FLAG_JSX (1 << 9)
+
+static inline int quickts_eval_flags(const char *filename)
+{
+    size_t n = filename ? strlen(filename) : 0;
+    if (n >= 4 && !memcmp(filename + n - 4, ".tsx", 4))
+        return JS_EVAL_FLAG_TYPESCRIPT | JS_EVAL_FLAG_JSX;
+    if (n >= 4 && (!memcmp(filename + n - 4, ".mts", 4) ||
+                   !memcmp(filename + n - 4, ".cts", 4)))
+        return JS_EVAL_FLAG_TYPESCRIPT;
+    if (n >= 3 && !memcmp(filename + n - 3, ".ts", 3))
+        return JS_EVAL_FLAG_TYPESCRIPT;
+    if (n >= 4 && !memcmp(filename + n - 4, ".jsx", 4))
+        return JS_EVAL_FLAG_JSX;
+    return 0;
+}
 
 typedef JSValue JSCFunction(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
 typedef JSValue JSCFunctionMagic(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic);
