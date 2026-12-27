@@ -20,7 +20,7 @@ if not defined OUT set "OUT=%TEMP%\wirch-qjsng-build"
 if exist "%OUT%\*.obj" del /q "%OUT%\*.obj"
 if not exist "%OUT%\check" mkdir "%OUT%\check"
 
-set CFLAGS=/nologo /c /O2 /Gy- /Gw- /GF- /MD /Zl /GS- /W0 /clang:-std=gnu11 /I. /FIpascal\c\qts_static.h -D_CRT_SECURE_NO_WARNINGS -D_NO_CRT_STDIO_INLINE -DWIN32_LEAN_AND_MEAN "-DCONFIG_VERSION=\"%QTS_VERSION%\""
+set CFLAGS=/nologo /c /O2 /Gy- /Gw- /GF- /MD /Zl /GS- /W0 /clang:-std=gnu11 /I. /FIembed\qts_static.h -D_CRT_SECURE_NO_WARNINGS -D_NO_CRT_STDIO_INLINE -DWIN32_LEAN_AND_MEAN "-DCONFIG_VERSION=\"%QTS_VERSION%\""
 
 set LRE_RENAME=-Dlre_realloc=wirch_qjs_lre_realloc -Dlre_check_stack_overflow=wirch_qjs_lre_check_stack_overflow -Dlre_check_timeout=wirch_qjs_lre_check_timeout -Dlre_hash_key=wirch_qjs_lre_hash_key
 echo quickjs.c
@@ -30,14 +30,14 @@ for %%f in (libregexp libunicode dtoa) do (
     clang-cl %CFLAGS% %%f.c /Fo"%OUT%\%%f.obj" || goto :fail
 )
 echo qts_shim.c
-clang-cl %CFLAGS% pascal\c\qts_shim.c /Fo"%OUT%\qts_shim.obj" || goto :fail
+clang-cl %CFLAGS% embed\qts_shim.c /Fo"%OUT%\qts_shim.obj" || goto :fail
 echo qts_rt.c
-clang-cl /nologo /c /O2 /Gy- /Gw- /GF- /Zl /GS- /W3 pascal\c\qts_rt.c /Fo"%OUT%\qts_rt.obj" || goto :fail
+clang-cl /nologo /c /O2 /Gy- /Gw- /GF- /Zl /GS- /W3 embed\qts_rt.c /Fo"%OUT%\qts_rt.obj" || goto :fail
 echo qts_int128.c
-clang-cl /nologo /c /O2 /Gy- /Gw- /GF- /Zl /GS- /W3 pascal\c\qts_int128.c /Fo"%OUT%\qts_int128.obj" || goto :fail
+clang-cl /nologo /c /O2 /Gy- /Gw- /GF- /Zl /GS- /W3 embed\qts_int128.c /Fo"%OUT%\qts_int128.obj" || goto :fail
 
 rem unique section symbol names (required for the FPC internal COFF linker)
-clang-cl /nologo /c /O2 /W3 -D_CRT_SECURE_NO_WARNINGS pascal\c\qts_coffsym.c /Fo"%OUT%\check\qts_coffsym.obj" || goto :fail
+clang-cl /nologo /c /O2 /W3 -D_CRT_SECURE_NO_WARNINGS embed\qts_coffsym.c /Fo"%OUT%\check\qts_coffsym.obj" || goto :fail
 clang-cl /nologo "%OUT%\check\qts_coffsym.obj" /Fe"%OUT%\check\qts_coffsym.exe" || goto :fail
 for %%o in ("%OUT%\*.obj") do (
     "%OUT%\check\qts_coffsym.exe" "%%~fo" || goto :fail
@@ -49,7 +49,7 @@ for %%o in ("%OUT%\*.obj") do (
 )
 
 rem closure check: every symbol the objects need must be defined among them
-clang-cl /nologo /c /O2 /Zl /GS- /W3 pascal\c\qts_closure.c /Fo"%OUT%\check\qts_closure.obj" || goto :fail
+clang-cl /nologo /c /O2 /Zl /GS- /W3 embed\qts_closure.c /Fo"%OUT%\check\qts_closure.obj" || goto :fail
 set LINKER=link
 where lld-link >nul 2>nul && set LINKER=lld-link
 echo closure check (%LINKER%)
