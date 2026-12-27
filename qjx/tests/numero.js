@@ -1,0 +1,2 @@
+const a = setTimeout(() => {}, 50); console.log(a, +a); a.refresh(); console.log(a, +a); const b = setImmediate(() => {}), c = setTimeout(() => {}, 5), d = setInterval(() => {}, 5); console.log(b, +b, c, d, +d); d.refresh(); console.log(d);
+clearTimeout(+d); clearInterval(`${c}`); console.log(c.hasRef(), d.hasRef()); setImmediate(() => { const e = setTimeout(() => {}, 1); console.log(e, setImmediate(() => {})); }); const x = setTimeout(() => { console.log(x); if (++k < 3) x.refresh(); else clearTimeout(+x); console.log(x); }, 3), k0 = 0; var k = 0;
