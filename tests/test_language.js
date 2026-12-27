@@ -265,7 +265,7 @@ function test_constructor()
     let ex
     try { new G() } catch (ex_) { ex = ex_ }
     assert(ex instanceof TypeError)
-    assert(ex.message, "G is not a constructor")
+    assert(ex.message, "function is not a constructor (evaluating 'new G')")
 }
 
 function test_prototype()
