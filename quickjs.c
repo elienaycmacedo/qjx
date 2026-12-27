@@ -26130,21 +26130,54 @@ static void skip_shebang(const uint8_t **pp, const uint8_t *buf_end)
     }
 }
 
+static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
+                                 const char *input, size_t input_len,
+                                 const char *filename, int line, int flags, int scope_idx);
+
 bool JS_DetectModule(const char *input, size_t input_len)
 {
-    const uint8_t *p = (const uint8_t *)input;
-    int tok;
+#ifndef QJS_DISABLE_PARSER
+    JSRuntime *rt;
+    JSContext *ctx;
+    JSValue val;
+    bool is_module;
 
-    skip_shebang(&p, p + input_len);
-    switch(simple_next_token(&p, false)) {
-    case TOK_IMPORT:
-        tok = simple_next_token(&p, false);
-        return (tok != '.' && tok != '(');
-    case TOK_EXPORT:
-        return true;
-    default:
+    is_module = true;
+    rt = JS_NewRuntime();
+    if (!rt)
+        return false;
+    ctx = JS_NewContextRaw(rt);
+    if (!ctx) {
+        JS_FreeRuntime(rt);
         return false;
     }
+    JS_AddIntrinsicRegExpCompiler(ctx); // otherwise regexp literals don't parse
+    /* As in Bun, a source that is valid as a classic script stays one: it is a
+       module only when it needs module syntax (import, export, top-level await). */
+    val = __JS_EvalInternal(ctx, JS_UNDEFINED, input, input_len, "<unnamed>", 1,
+                            JS_EVAL_TYPE_GLOBAL|JS_EVAL_FLAG_COMPILE_ONLY, -1);
+    if (!JS_IsException(val)) {
+        is_module = false;
+        goto done;
+    }
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    val = __JS_EvalInternal(ctx, JS_UNDEFINED, input, input_len, "<unnamed>", 1,
+                            JS_EVAL_TYPE_MODULE|JS_EVAL_FLAG_COMPILE_ONLY, -1);
+    if (JS_IsException(val)) {
+        const char *msg = JS_ToCString(ctx, rt->current_exception);
+        // gruesome hack to recognize exceptions from import statements;
+        // necessary because we don't pass in a module loader
+        is_module = msg && !!strstr(msg, "ReferenceError: could not load module");
+        JS_FreeCString(ctx, msg);
+    }
+ done:
+    JS_FreeValue(ctx, val);
+    JS_FreeContext(ctx);
+    JS_FreeRuntime(rt);
+    return is_module;
+#else
+    return false;
+#endif // QJS_DISABLE_PARSER
 }
 
 static inline int get_prev_opcode(JSFunctionDef *fd) {
@@ -60206,7 +60239,7 @@ static int js_setlike_get_props(JSContext *ctx, JSValueConst setlike,
         if (JS_ToFloat64Free(ctx, &d, v) < 0)
             return -1;
         if (d < 0) {
-            JS_ThrowRangeError(ctx, "Set operation expects first argument to have non-NaN 'size' property");
+            JS_ThrowRangeError(ctx, "Set operation expects first argument to have non-negative 'size' property");
             return -1;
         }
         if (isnan(d)) {
