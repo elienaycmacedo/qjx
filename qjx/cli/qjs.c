@@ -1,0 +1,1369 @@
+/* qjs.exe do Wirch: o qjs.c do quickjs-ng com TypeScript, JSX, Intl, Temporal, --test262 e o seu proprio -c e -i. */
+/*
+ * QuickJS stand alone interpreter
+ *
+ * Copyright (c) 2017-2021 Fabrice Bellard
+ * Copyright (c) 2017-2021 Charlie Gordon
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+ * THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ * THE SOFTWARE.
+ */
+#include <stdlib.h>
+#include <stdio.h>
+#include <stdarg.h>
+#include <inttypes.h>
+#include <string.h>
+#include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <time.h>
+
+#include "cutils.h"
+#include "quickjs.h"
+#include "quickjs-libc.h"
+#include "host.h"
+#include "paths.h"
+
+#ifdef QJS_USE_MIMALLOC
+#include <mimalloc.h>
+#endif
+
+void help(int exit_status);
+int qjs_lang;                /* --ts e --jsx */
+void *qjs_test;              /* o $262, so com --test262 */
+bool qjs_pure;               /* contexto so com a linguagem */
+_Thread_local JSContext *qjs_ctx;
+JSValue qjs_await(JSContext *ctx, JSValue promise);
+
+static const uint8_t repl_code[] = {
+#embed "repl.qbc"
+};
+
+#if defined(EMSCRIPTEN) || defined(__wasi__)
+#define emscripten_or_wasi 1
+#else
+#define emscripten_or_wasi 0
+#endif
+
+static int qjs__argc;
+static char **qjs__argv;
+
+/* No Windows o caminho pode vir com '\'; o motor resolve os imports relativos por '/'. */
+static char *slashes(char *path)
+{
+#ifdef _WIN32
+    for (char *p = path; *p; p++)
+        if (*p == '\\')
+            *p = '/';
+#endif
+    return path;
+}
+
+/* Quanto da pilha da thread principal o JS pode usar. */
+#ifdef _WIN32
+#include <windows.h>
+#include <io.h>
+static int64_t stack_room(void)
+{
+    ULONG_PTR low, high;
+    GetCurrentThreadStackLimits(&low, &high);
+    return (int64_t)(high - low) * 3 / 4;
+}
+/* O texto sai e entra em UTF-8, e o modo interativo muda o console; devolve como estava. */
+static DWORD console_mode[2];
+static UINT console_cp[2];
+static void restore_console(void)
+{
+    if (console_cp[0]) {
+        SetConsoleCP(console_cp[0]);
+        SetConsoleOutputCP(console_cp[1]);
+    }
+    for (int i = 0; i < 2; i++)
+        if (console_mode[i])
+            SetConsoleMode(GetStdHandle(i ? STD_OUTPUT_HANDLE : STD_INPUT_HANDLE), console_mode[i]);
+}
+static void save_console(void)
+{
+    for (int i = 0; i < 2; i++)
+        if (!GetConsoleMode(GetStdHandle(i ? STD_OUTPUT_HANDLE : STD_INPUT_HANDLE), &console_mode[i]))
+            console_mode[i] = 0;
+    if (console_mode[0] || console_mode[1]) {
+        console_cp[0] = GetConsoleCP();
+        console_cp[1] = GetConsoleOutputCP();
+        SetConsoleCP(CP_UTF8);
+        SetConsoleOutputCP(CP_UTF8);
+    }
+    atexit(restore_console);
+}
+#else
+#include <sys/resource.h>
+#include <sys/stat.h>
+static int64_t stack_room(void)
+{
+    struct rlimit r;
+    if (getrlimit(RLIMIT_STACK, &r) || r.rlim_cur == RLIM_INFINITY || r.rlim_cur > 64 << 20)
+        return 6 << 20;
+    return r.rlim_cur > 2 << 20 ? (int64_t)r.rlim_cur * 3 / 4 : -1;
+}
+#endif
+
+static int realm_intrinsics(JSContext *realm, void *opaque)
+{
+    return core_intrinsics(realm) ? -1 : 0;
+}
+
+/* --- Modulos guardados dentro do executavel (-c) ---
+   No fim do arquivo: os modulos, o tamanho deles (u32) e a marca. O ultimo e o principal.
+   Cada um: tipo (0 bytecode; 1 json, 2 text, 3 bytes: o arquivo como e), tamanho do nome, tamanho dos dados, nome com \0, dados. */
+enum { CODE, RAW_JSON, RAW_TEXT, RAW_BYTES };
+typedef struct { int raw; const char *name; const uint8_t *data; uint32_t size; } Packed;
+static Packed *packed;
+static int packed_count;
+static DynBuf *packing;      /* so durante o -c */
+static int pack_type;        /* o do arquivo que o loader esta lendo */
+static bool linking;         /* ja saiu do fonte principal para os imports dele */
+static const char bundle_magic[] = "wirchqj1";
+#define BUNDLE_TRAILER 12
+
+static uint32_t get_u32le(const uint8_t *p)
+{
+    return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24;
+}
+static void pack(int raw, const char *name, const uint8_t *data, size_t size)
+{
+    uint32_t n = strlen(name) + 1;
+    uint8_t h[9] = { raw, n, n >> 8, n >> 16, n >> 24, size, size >> 8, size >> 16, size >> 24 };
+    dbuf_put(packing, h, sizeof h);
+    dbuf_put(packing, (const uint8_t *)name, n);
+    dbuf_put(packing, data, size);
+}
+/* 1 se 'exe' traz um programa, 0 se nao, -1 se veio estragado */
+static int load_bundle(const char *exe)
+{
+    uint8_t t[BUNDLE_TRAILER], *buf;
+    uint32_t size, pos = 0;
+    FILE *f = fopen(exe, "rb");
+
+    if (!f)
+        return 0;
+    if (fseek(f, -BUNDLE_TRAILER, SEEK_END) || fread(t, 1, sizeof t, f) != sizeof t || memcmp(t + 4, bundle_magic, 8)) {
+        fclose(f);
+        return 0;
+    }
+    size = get_u32le(t);
+    buf = size && size < INT32_MAX - BUNDLE_TRAILER ? malloc(size) : NULL;
+    if (!buf || fseek(f, -(long)(size + BUNDLE_TRAILER), SEEK_END) || fread(buf, 1, size, f) != size) {
+        fclose(f);
+        return -1;
+    }
+    fclose(f);
+    while (pos < size) {
+        uint32_t n, m;
+        Packed *p;
+        if (size - pos < 9)
+            return -1;
+        n = get_u32le(buf + pos + 1);
+        m = get_u32le(buf + pos + 5);
+        if (!n || n > size - pos - 9 || m > size - pos - 9 - n || buf[pos + 9 + n - 1])
+            return -1;
+        if (!(p = realloc(packed, (packed_count + 1) * sizeof *p)))
+            return -1;
+        packed = p;
+        packed[packed_count++] = (Packed){ buf[pos], (char *)buf + pos + 9, buf + pos + 9 + n, m };
+        pos += 9 + n + m;
+    }
+    return 1;
+}
+static const Packed *find_packed(const char *name)
+{
+    for (int i = 0; i < packed_count; i++)
+        if (!strcmp(packed[i].name, name))
+            return &packed[i];
+    return NULL;
+}
+static uint8_t *load_packed(JSContext *ctx, size_t *size, const char *name)
+{
+    const Packed *p = find_packed(name);
+    uint8_t *b = js_malloc(ctx, p->size + 1);
+    if (b) {
+        memcpy(b, p->data, p->size);
+        b[*size = p->size] = 0;
+    }
+    return b;
+}
+static uint8_t *load_and_pack(JSContext *ctx, size_t *size, const char *name)
+{
+    uint8_t *b = js_load_file(ctx, size, name);
+    if (b)
+        pack(pack_type, name, b, *size);
+    return b;
+}
+
+/* import ... with { x: "y" }: so "type" existe, e outro nome e SyntaxError, como manda a especificacao. */
+int qjs_check_attributes(JSContext *ctx, void *opaque, JSValueConst attributes)
+{
+    JSValue e, m;
+    const char *s;
+
+    if (!js_module_check_attributes(ctx, opaque, attributes))
+        return 0;
+    linking = true;
+    e = JS_GetException(ctx);
+    m = JS_GetPropertyStr(ctx, e, "message");
+    s = JS_ToCString(ctx, m);
+    JS_ThrowSyntaxError(ctx, "%s", s ? s : "unsupported import attribute");
+    JS_FreeCString(ctx, s);
+    JS_FreeValue(ctx, m);
+    JS_FreeValue(ctx, e);
+    return -1;
+}
+
+/* JSX sem o React a mao: elementos simples, { type, key, props }, feitos como o React faz: a key sai das props,
+   e a que veio em um spread vale mais. O createElement e para a key escrita depois de um spread. */
+static const char jsx_runtime[] =
+    "export const Fragment = Symbol.for('react.fragment');\n"
+    "function element(type, config, key) {\n"
+    "  const props = {};\n"
+    "  if (config !== null && config !== undefined) for (const k of Object.keys(config)) if (k !== 'key') props[k] = config[k]; else if (config.key !== undefined) key = config.key;\n"
+    "  return { type, key: key === undefined ? null : '' + key, props };\n"
+    "}\n"
+    "export const jsx = (type, props, key) => 'key' in props ? element(type, props, key) : { type, key: key === undefined ? null : '' + key, props };\n"
+    "export { jsx as jsxs, jsx as jsxDEV };\n"
+    "export function createElement(type, config, ...children) {\n"
+    "  const e = element(type, config);\n"
+    "  if (children.length) e.props.children = children.length === 1 ? children[0] : children;\n"
+    "  return e;\n"
+    "}\n"
+    "export default { createElement, Fragment };\n";
+
+static bool file_exists(const char *name)
+{
+    FILE *f = fopen(name, "rb");
+    if (f)
+        fclose(f);
+    return f != NULL;
+}
+/* O runtime de um @jsxImportSource e pedido sem extensao: procura uma em 'path'. */
+static bool find_runtime(const char *name, char *path, size_t size)
+{
+    static const char *const ext[] = { ".js", ".mjs", ".ts", ".mts", ".jsx", ".tsx" };
+    if (!js__has_suffix(name, "/jsx-runtime") && !js__has_suffix(name, "/jsx-dev-runtime"))
+        return false;
+    for (int i = 0; i < countof(ext); i++) {
+        snprintf(path, size, "%s%s", name, ext[i]);
+        if (file_exists(path))
+            return true;
+    }
+    return false;
+}
+
+JSModuleDef *qjs_loader(JSContext *ctx, const char *name, void *opaque, JSValueConst attributes)
+{
+    const Packed *p = packed_count ? find_packed(name) : NULL;
+    JSModuleDef *m;
+    JSValue v;
+    int raw;
+
+    linking = true;
+    if (strstr(name, "\xC0\x80")) {   /* byte nulo no nome: ver JS_ToCStringPath */
+        JS_ThrowReferenceError(ctx, "could not load module filename '%s'", name);
+        return NULL;
+    }
+    if (qjs_test && !strcmp(name, TEST262_SOURCE))
+        return test262_source(ctx);
+    if (p && p->raw) {   /* o bytecode de quem importa nao guarda o { type } */
+        static const char *const types[] = { "", "json", "text", "bytes" };
+        v = JS_NewObject(ctx);
+        JS_SetPropertyStr(ctx, v, "type", JS_NewString(ctx, types[p->raw]));
+        m = js_module_load(ctx, name, opaque, JS_IsObject(attributes) ? attributes : v, load_packed);
+        JS_FreeValue(ctx, v);
+        return m;
+    }
+    if (p) {
+        v = JS_ReadObject(ctx, p->data, p->size, JS_READ_OBJ_BYTECODE);
+        goto js;
+    }
+    if (!file_exists(name)) {
+        char path[JS__PATH_MAX];
+        if (find_runtime(name, path, sizeof path)) {
+            size_t n;
+            char *s = (char *)js_load_file(ctx, &n, path);
+            if (!s)
+                return NULL;
+            v = JS_Eval(ctx, s, n, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY | qjs_flags(path));
+            js_free(ctx, s);
+            if (packing && !JS_IsException(v)) {
+                uint8_t *b = JS_WriteObject(ctx, &n, v, JS_WRITE_OBJ_BYTECODE);
+                if (b)
+                    pack(CODE, name, b, n);
+                js_free(ctx, b);
+            }
+            goto js;
+        }
+        if (!strcmp(name, "react") || !strcmp(name, "react/jsx-runtime") || !strcmp(name, "react/jsx-dev-runtime")) {
+            v = JS_Eval(ctx, jsx_runtime, sizeof jsx_runtime - 1, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+            goto js;
+        }
+    }
+    if (!packing || js__has_suffix(name, ".dll") || js__has_suffix(name, ".so"))
+        return js_module_loader(ctx, name, opaque, attributes);
+    raw = js__has_suffix(name, ".json") ? RAW_JSON : CODE;
+    if (JS_IsObject(attributes)) {
+        v = JS_GetPropertyStr(ctx, attributes, "type");
+        if (JS_IsException(v))
+            return NULL;
+        if (JS_IsString(v)) {
+            const char *s = JS_ToCString(ctx, v);
+            raw = !s || !strcmp(s, "json") ? RAW_JSON : !strcmp(s, "text") ? RAW_TEXT : RAW_BYTES;
+            JS_FreeCString(ctx, s);
+        }
+        JS_FreeValue(ctx, v);
+    }
+    for (size_t i = 0; i < packing->size; i += 9 + get_u32le(packing->buf + i + 1) + get_u32le(packing->buf + i + 5))
+        if (!strcmp((char *)packing->buf + i + 9, name)) {
+            JS_ThrowTypeError(ctx, "-c: '%s' is imported with two different types", name);
+            return NULL;
+        }
+    pack_type = raw;
+    m = js_module_load(ctx, name, opaque, attributes, raw ? load_and_pack : js_load_file);
+    if (m && !raw) {
+        size_t n;
+        uint8_t *b = JS_WriteObject(ctx, &n, JS_MKPTR(JS_TAG_MODULE, m), JS_WRITE_OBJ_BYTECODE);
+        if (!b)
+            return NULL;
+        pack(0, name, b, n);
+        js_free(ctx, b);
+    }
+    return m;
+js:
+    if (JS_IsException(v))
+        return NULL;
+    if (js_module_set_import_meta(ctx, v, false, false) < 0) {
+        JS_FreeValue(ctx, v);
+        return NULL;
+    }
+    m = JS_VALUE_GET_PTR(v);
+    JS_FreeValue(ctx, v);   /* o modulo ja esta na lista do contexto */
+    return m;
+}
+
+
+/* TypeScript e JSX sao sempre modulos, menos .cts, e o --jsx tambem pede um, por causa do import do runtime; o resto e o que o fonte mostrar. */
+static bool is_module(JSContext *ctx, const char *name, const char *buf, size_t len, int lang)
+{
+    if (*name != '<' && js__has_suffix(name, ".js")) {   /* com JSX automatico tem de ser modulo, porque importa o runtime */
+        JSValue v; const char *s; bool jsx = false;
+        if (JS_DetectModule(buf, len)) return true;
+        if (!(lang & JS_EVAL_FLAG_JSX) || !memchr(buf, '<', len)) return false;
+        v = JS_Eval(ctx, buf, len, name, lang | JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
+        if (JS_IsException(v)) {
+            JSValue e = JS_GetException(ctx);
+            if ((s = JS_ToCString(ctx, e))) jsx = strstr(s, "automatic JSX runtime") != NULL; else JS_FreeValue(ctx, JS_GetException(ctx));
+            JS_FreeCString(ctx, s); JS_FreeValue(ctx, e);
+        }
+        JS_FreeValue(ctx, v);
+        return jsx;
+    }
+    if (*name != '<' && (lang || js__has_suffix(name, ".mjs")))
+        return !js__has_suffix(name, ".cts");
+    return (*name == '<' && lang & JS_EVAL_FLAG_JSX) || JS_DetectModule(buf, len);
+}
+
+/* O codigo principal lancou um erro. Como no Bun, as microtarefas que ele deixou ainda rodam; depois sai o erro. */
+static void main_failed(JSContext *ctx)
+{
+    JSValue err = JS_GetException(ctx);
+    JSContext *c;
+    int r;
+    while ((r = JS_ExecutePendingJob(JS_GetRuntime(ctx), &c)))
+        if (r < 0)
+            js_std_dump_error(c);
+    JS_Throw(ctx, err);
+    js_std_dump_error(ctx);
+}
+
+/* Roda um modulo ja compilado, ou o bytecode de um script. Consome val. */
+static int run_compiled(JSContext *ctx, JSValue val, bool use_realpath)
+{
+    if (JS_VALUE_GET_TAG(val) == JS_TAG_MODULE) {
+        if (JS_ResolveModule(ctx, val) < 0 || js_module_set_import_meta(ctx, val, use_realpath, true) < 0) {
+            JS_FreeValue(ctx, val);
+            goto fail;
+        }
+    }
+    val = qjs_await(ctx, JS_EvalFunction(ctx, val));
+    if (JS_IsException(val))
+        goto fail;
+    JS_FreeValue(ctx, val);
+    return 0;
+fail:
+    main_failed(ctx);
+    return -1;
+}
+
+static int eval_buf(JSContext *ctx, const void *buf, int buf_len,
+                    const char *filename, int eval_flags)
+{
+    JSValue val;
+
+    if ((eval_flags & JS_EVAL_TYPE_MASK) == JS_EVAL_TYPE_MODULE) {
+        /* for the modules, we compile then run to be able to set
+           import.meta */
+        val = JS_Eval(ctx, buf, buf_len, filename, eval_flags | JS_EVAL_FLAG_COMPILE_ONLY);
+        if (!JS_IsException(val))   /* ex. "<cmdline>" or "/dev/stdin" */
+            return run_compiled(ctx, val, *filename != '<' && strncmp(filename, "/dev/", 5));
+    } else {
+        val = JS_Eval(ctx, buf, buf_len, filename, eval_flags);
+    }
+    if (JS_IsException(val)) {
+        main_failed(ctx);
+        return -1;
+    }
+    JS_FreeValue(ctx, val);
+    return 0;
+}
+
+static void js_dynamic_import(JSContext *ctx, const char *basename,
+                              const char *filename, JSValue token,
+                              JSValueConst attributes, void *opaque)
+{
+    JSValue exception, promise;
+
+    exception = JS_UNDEFINED;
+    promise = JS_LoadModule(ctx, basename, filename, attributes);
+    if (JS_IsException(promise))
+        exception = JS_GetException(ctx);
+    if (JS_FinishDynamicImport(ctx, token, promise, exception))
+        js_std_dump_error(ctx);
+}
+
+static int run_bundle(JSContext *ctx)
+{
+    JSValue v = JS_ReadObject(ctx, packed[packed_count - 1].data, packed[packed_count - 1].size, JS_READ_OBJ_BYTECODE);
+    if (JS_IsException(v)) {
+        js_std_dump_error(ctx);
+        return -1;
+    }
+    return run_compiled(ctx, v, false);
+}
+
+/* O modelo de --exe pode ser de outro sistema: PE, ELF ou Mach-O. */
+static bool is_executable(FILE *f)
+{
+    uint8_t h[64];
+    size_t n = fread(h, 1, sizeof h, f);
+    uint32_t m;
+    if (n < sizeof h)
+        return false;
+    if (h[0] == 'M' && h[1] == 'Z')
+        return !fseek(f, get_u32le(h + 60), SEEK_SET) && fread(h, 1, 4, f) == 4 && !memcmp(h, "PE\0\0", 4);
+    m = get_u32le(h);
+    return !memcmp(h, "\x7f" "ELF", 4) || m == 0xfeedfacf || m == 0xfeedface || m == 0xbebafeca;
+}
+
+/* -c: o executavel 'exe' (sem o programa que ele ja tiver) mais 'file' e tudo o que ele importa. */
+static int compile_bundle(JSContext *ctx, const char *file, const char *exe, const char *out, int module)
+{
+    DynBuf b;
+    size_t n;
+    long left;
+    uint8_t *src, *code, t[BUNDLE_TRAILER];
+    int lang = qjs_flags(file), r = -1;
+    JSValue v;
+    FILE *f, *in;
+
+    if (!(src = js_load_file(ctx, &n, file))) {
+        perror(file);
+        return -1;
+    }
+    if (module < 0)
+        module = is_module(ctx, file, (char *)src, n, lang);
+    dbuf_init(&b);
+    packing = &b;
+    /* aqui o motor ja carrega os imports, e o loader guarda cada um */
+    v = JS_Eval(ctx, (char *)src, n, file, lang | JS_EVAL_FLAG_COMPILE_ONLY | (module ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL));
+    js_free(ctx, src);
+    if (JS_IsException(v)) {
+        js_std_dump_error(ctx);
+        goto end;
+    }
+    code = JS_WriteObject(ctx, &n, v, JS_WRITE_OBJ_BYTECODE);
+    if (code)
+        pack(0, file, code, n);
+    js_free(ctx, code);
+    if (!code) {
+        js_std_dump_error(ctx);
+        goto end;
+    }
+    if (!(in = fopen(exe, "rb"))) {
+        perror(exe);
+        goto end;
+    }
+    if (!is_executable(in)) {
+        fprintf(stderr, "qjs: '%s' is not an executable\n", exe);
+        fclose(in);
+        goto end;
+    }
+    fseek(in, 0, SEEK_END);
+    left = ftell(in);
+    if (left > BUNDLE_TRAILER && !fseek(in, -BUNDLE_TRAILER, SEEK_END) && fread(t, 1, sizeof t, in) == sizeof t
+        && !memcmp(t + 4, bundle_magic, 8) && get_u32le(t) < left - BUNDLE_TRAILER)
+        left -= BUNDLE_TRAILER + get_u32le(t);
+    rewind(in);
+    for (int i = 0; i < 4; i++)
+        t[i] = b.size >> 8 * i;
+    memcpy(t + 4, bundle_magic, 8);
+    if (dbuf_error(&b) || b.size >= INT32_MAX - BUNDLE_TRAILER)
+        fprintf(stderr, "qjs: program too big\n");
+    else if (!(f = fopen(out, "wb")))
+        perror(out);
+    else {
+        static char block[1 << 18];
+        while (left > 0 && (n = fread(block, 1, left < (long)sizeof block ? left : sizeof block, in)) > 0 && fwrite(block, 1, n, f) == n)
+            left -= n;
+        r = !left && fwrite(b.buf, 1, b.size, f) == b.size && fwrite(t, 1, sizeof t, f) == sizeof t ? 0 : -1;
+        if (fclose(f) || r) {
+            r = -1;
+            perror(out);
+            remove(out);
+        }
+#ifndef _WIN32
+        else
+            chmod(out, 0755);
+#endif
+    }
+    fclose(in);
+end:
+    packing = NULL;
+    dbuf_free(&b);
+    JS_FreeValue(ctx, v);
+    return r;
+}
+
+/* Para o .load: soma a linguagem do arquivo a --ts e --jsx e devolve a anterior; com um numero, volta a ela. */
+static JSValue repl_lang(JSContext *ctx, JSValueConst this_, int argc, JSValueConst *av)
+{
+    int old = qjs_lang; const char *s;
+    if (JS_IsNumber(av[0])) { JS_ToInt32(ctx, &qjs_lang, av[0]); return JS_UNDEFINED; }
+    if (!(s = JS_ToCString(ctx, av[0]))) return JS_EXCEPTION;
+    qjs_lang |= quickts_eval_flags(s) & (JS_EVAL_FLAG_TYPESCRIPT | JS_EVAL_FLAG_JSX); JS_FreeCString(ctx, s);
+    return JS_NewInt32(ctx, old);
+}
+
+/* O repl.js embutido e uma funcao; std, os e bjson ja estao no objeto global, como no qjs original. */
+static int start_repl(JSContext *ctx)
+{
+    JSValue f = JS_ReadObject(ctx, repl_code, sizeof repl_code, JS_READ_OBJ_BYTECODE), r, a[2];
+    if (!JS_IsException(f))
+        f = JS_EvalFunction(ctx, f);
+    a[0] = JS_NewString(ctx, JS_GetVersion()); a[1] = JS_NewCFunction(ctx, repl_lang, "", 1);
+    r = JS_IsException(f) ? JS_EXCEPTION : JS_Call(ctx, f, JS_UNDEFINED, 2, (JSValueConst *)a);
+    JS_FreeValue(ctx, a[0]); JS_FreeValue(ctx, a[1]);
+    JS_FreeValue(ctx, f);
+    if (JS_IsException(r)) {
+        js_std_dump_error(ctx);
+        return -1;
+    }
+    JS_FreeValue(ctx, r);
+    return 0;
+}
+
+
+static void *slurp(JSContext *ctx, const char *filename, FILE *stream,
+                   size_t *plen)
+{
+    size_t n, len;
+    char *p, *buf, tmp[8192];
+
+    buf = NULL;
+    len = 0;
+    do {
+        n = fread(tmp, 1, sizeof(tmp), stream);
+        if (ferror(stream)) {
+            perror(filename);
+            goto fail;
+        }
+        p = js_realloc(ctx, buf, len + n + 1);
+        if (!p) {
+            js_std_dump_error(ctx);
+            goto fail;
+        }
+        memcpy(&p[len], tmp, n);
+        buf = p;
+        len += n;
+        buf[len] = '\0';
+    } while (n == sizeof(tmp));
+    *plen = len;
+    return buf;
+fail:
+    js_free(ctx, buf);
+    return NULL;
+}
+
+static int eval_stream(JSContext *ctx, const char *filename, FILE *stream,
+                       int module)
+{
+    int ret, eval_flags, lang = qjs_flags(filename);
+    size_t len;
+    char *buf;
+
+    buf = slurp(ctx, filename, stream, &len);
+    if (!buf)
+        return -1;
+    if (module < 0)
+        module = is_module(ctx, filename, buf, len, lang);
+    eval_flags = lang | (module ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL);
+    ret = eval_buf(ctx, buf, len, filename, eval_flags);
+    js_free(ctx, buf);
+    return ret;
+}
+
+static int eval_file(JSContext *ctx, const char *filename, int module)
+{
+    FILE *stream;
+    int ret;
+
+    stream = fopen(filename, "rb");
+    if (!stream) {
+        perror(filename);
+        exit(1);
+    }
+    ret = eval_stream(ctx, filename, stream, module);
+    fclose(stream);
+    return ret;
+}
+
+static int64_t parse_limit(const char *arg) {
+    char *p;
+    unsigned long unit = 1024; /* default to traditional KB */
+    double d = strtod(arg, &p);
+
+    if (p == arg) {
+        fprintf(stderr, "Invalid limit: %s\n", arg);
+        return -1;
+    }
+
+    if (*p) {
+        switch (*p++) {
+        case 'b': case 'B': unit = 1UL <<  0; break;
+        case 'k': case 'K': unit = 1UL << 10; break; /* IEC kibibytes */
+        case 'm': case 'M': unit = 1UL << 20; break; /* IEC mebibytes */
+        case 'g': case 'G': unit = 1UL << 30; break; /* IEC gigibytes */
+        default:
+            fprintf(stderr, "Invalid limit: %s, unrecognized suffix, only k,m,g are allowed\n", arg);
+            return -1;
+        }
+        if (*p) {
+            fprintf(stderr, "Invalid limit: %s, only one suffix allowed\n", arg);
+            return -1;
+        }
+    }
+
+    return (int64_t)(d * unit);
+}
+
+static JSValue js_gc(JSContext *ctx, JSValueConst this_val,
+                     int argc, JSValueConst *argv)
+{
+    JS_RunGC(JS_GetRuntime(ctx));
+    return JS_UNDEFINED;
+}
+
+static JSValue js_navigator_get_userAgent(JSContext *ctx, JSValueConst this_val)
+{
+    char version[32];
+    snprintf(version, sizeof(version), "quickjs-ng/%s", JS_GetVersion());
+    return JS_NewString(ctx, version);
+}
+
+static const JSCFunctionListEntry navigator_proto_funcs[] = {
+    JS_CGETSET_DEF2("userAgent", js_navigator_get_userAgent, NULL, JS_PROP_CONFIGURABLE | JS_PROP_ENUMERABLE),
+    JS_PROP_STRING_DEF("[Symbol.toStringTag]", "Navigator", JS_PROP_CONFIGURABLE),
+};
+
+static const JSCFunctionListEntry global_obj[] = {
+    JS_CFUNC_DEF("gc", 0, js_gc),
+};
+
+/* also used to initialize the worker context */
+static JSContext *JS_NewCustomContext(JSRuntime *rt)
+{
+    JSContext *ctx;
+    ctx = JS_NewContext(rt);
+    if (!ctx)
+        return NULL;
+    qjs_ctx = ctx;
+    if (core_intrinsics(ctx)) {
+        JS_FreeContext(ctx);
+        return NULL;
+    }
+    JS_SetDynamicImportFunc(rt, js_dynamic_import, NULL);
+    JS_SetShadowRealmFunc(rt, realm_intrinsics, NULL);
+    if (qjs_pure)
+        return ctx;
+    /* system modules */
+    js_init_module_std(ctx, "qjs:std");
+    js_init_module_os(ctx, "qjs:os");
+    js_init_module_bjson(ctx, "qjs:bjson");
+
+    JSValue global = JS_GetGlobalObject(ctx);
+    JS_SetPropertyFunctionList(ctx, global, global_obj, countof(global_obj));
+    JSValue args = JS_NewArray(ctx);
+    int i;
+    for(i = 0; i < qjs__argc; i++) {
+        JS_SetPropertyUint32(ctx, args, i, JS_NewString(ctx, qjs__argv[i]));
+    }
+    JS_SetPropertyStr(ctx, global, "execArgv", args);
+    JS_SetPropertyStr(ctx, global, "argv0", JS_NewString(ctx, qjs__argv[0]));
+    JSValue navigator_proto = JS_NewObject(ctx);
+    JS_SetPropertyFunctionList(ctx, navigator_proto, navigator_proto_funcs, countof(navigator_proto_funcs));
+    JSValue navigator = JS_NewObjectProto(ctx, navigator_proto);
+    JS_DefinePropertyValueStr(ctx, global, "navigator", navigator, JS_PROP_CONFIGURABLE | JS_PROP_ENUMERABLE);
+    JS_FreeValue(ctx, global);
+    JS_FreeValue(ctx, navigator_proto);
+    if (qjs_base(ctx)) {
+        JS_FreeContext(ctx);
+        return NULL;
+    }
+    return ctx;
+}
+
+/* --test262: um caso por processo, so com a linguagem e $262. O erro sai em uma linha: "@@erro fase Nome: mensagem". */
+static int test_error(JSContext *ctx, const char *phase)
+{
+    JSValue err = JS_GetException(ctx);
+    JSValue c = JS_IsObject(err) ? JS_GetPropertyStr(ctx, err, "constructor") : JS_UNDEFINED;
+    JSValue n = JS_IsObject(c) ? JS_GetPropertyStr(ctx, c, "name") : JS_UNDEFINED;
+    JSValue m = JS_IsObject(err) ? JS_GetPropertyStr(ctx, err, "message") : JS_DupValue(ctx, err);
+    const char *s = JS_ToCString(ctx, n), *t = JS_ToCString(ctx, m);
+    fprintf(stderr, "@@erro %s %s: %s\n", phase, s ? s : "?", t ? t : "?");
+    JS_FreeCString(ctx, s);
+    JS_FreeCString(ctx, t);
+    JS_FreeValue(ctx, c);
+    JS_FreeValue(ctx, n);
+    JS_FreeValue(ctx, m);
+    JS_FreeValue(ctx, err);
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    return 1;
+}
+static JSValue test_eval(JSContext *ctx, char *file, int strict, int flags)
+{
+    static const char use[] = "\"use strict\";";
+    size_t n, k = strict ? sizeof use - 1 : 0;
+    uint8_t *b = js_load_file(ctx, &n, slashes(file));
+    char *s;
+    JSValue v;
+
+    if (!b)
+        return JS_ThrowReferenceError(ctx, "cannot read %s", file);
+    s = js_malloc(ctx, n + k + 1);
+    memcpy(s, use, k);
+    memcpy(s + k, b, n + 1);
+    js_free(ctx, b);
+    v = JS_Eval(ctx, s, n + k, file, flags);
+    js_free(ctx, s);
+    return v;
+}
+static int run_test262(int argc, char **argv, int64_t stack_size)
+{
+    JSRuntime *rt = JS_NewRuntime();
+    JSContext *ctx;
+    JSValue v;
+    int module = 0, strict = 0, block = 1, r = 0;
+
+    for (; argc && !strncmp(*argv, "--", 2); argc--, argv++) {
+        if (!strcmp(*argv, "--module"))
+            module = 1;
+        else if (!strcmp(*argv, "--strict"))
+            strict = 1;
+        else if (!strcmp(*argv, "--no-block"))
+            block = 0;
+        else
+            help(1);
+    }
+    if (!argc)
+        help(1);
+    if (stack_size > 0)
+        JS_SetMaxStackSize(rt, stack_size);
+    qjs_pure = true;
+    js_std_init_handlers(rt);
+    js_std_set_json_default_only(rt, true);
+    if (!(ctx = JS_NewCustomContext(rt)))
+        return 2;
+    JS_SetModuleLoaderFunc2(rt, NULL, qjs_loader, qjs_check_attributes, NULL);
+    JS_SetCanBlock(rt, block);
+    qjs_test = test262_new(ctx);
+    for (int i = 1; i < argc && !r; i++) {
+        v = test_eval(ctx, argv[i], 0, 0);
+        if (JS_IsException(v))
+            r = test_error(ctx, "harness");
+        JS_FreeValue(ctx, v);
+    }
+    if (r)
+        goto end;
+    linking = false;
+    v = test_eval(ctx, argv[0], strict, JS_EVAL_FLAG_COMPILE_ONLY | (module ? JS_EVAL_TYPE_MODULE : 0));
+    if (JS_IsException(v)) {
+        r = test_error(ctx, linking ? "resolution" : "parse");
+        goto end;
+    }
+    if (module && (JS_ResolveModule(ctx, v) || JS_LinkModule(ctx, v) || js_module_set_import_meta(ctx, v, false, true))) {
+        JS_FreeValue(ctx, v);
+        r = test_error(ctx, "resolution");
+        goto end;
+    }
+    v = JS_EvalFunction(ctx, v);
+    if (JS_IsException(v) || js_std_loop(ctx))
+        r = test_error(ctx, "runtime");
+    else if (module && JS_PromiseState(ctx, v) == JS_PROMISE_REJECTED) {
+        JS_Throw(ctx, JS_PromiseResult(ctx, v));
+        r = test_error(ctx, "runtime");
+    }
+    JS_FreeValue(ctx, v);
+end:
+    test262_free(ctx, qjs_test);
+    js_std_free_handlers(rt);
+    JS_FreeContext(ctx);
+    JS_FreeRuntime(rt);
+    return r;
+}
+
+
+struct trace_malloc_data {
+    uint8_t *base;
+};
+
+static inline unsigned long long js_trace_malloc_ptr_offset(uint8_t *ptr,
+                                                struct trace_malloc_data *dp)
+{
+    return ptr - dp->base;
+}
+
+static void JS_PRINTF_FORMAT_ATTR(2, 3) js_trace_malloc_printf(void *opaque, JS_PRINTF_FORMAT const char *fmt, ...)
+{
+    va_list ap;
+    int c;
+
+    va_start(ap, fmt);
+    while ((c = *fmt++) != '\0') {
+        if (c == '%') {
+            /* only handle %p and %zd */
+            if (*fmt == 'p') {
+                uint8_t *ptr = va_arg(ap, void *);
+                if (ptr == NULL) {
+                    printf("NULL");
+                } else {
+                    printf("H%+06lld.%zd",
+                           js_trace_malloc_ptr_offset(ptr, opaque),
+                           js__malloc_usable_size(ptr));
+                }
+                fmt++;
+                continue;
+            }
+            if (fmt[0] == 'z' && fmt[1] == 'd') {
+                size_t sz = va_arg(ap, size_t);
+                printf("%zd", sz);
+                fmt += 2;
+                continue;
+            }
+        }
+        putc(c, stdout);
+    }
+    va_end(ap);
+}
+
+static void js_trace_malloc_init(struct trace_malloc_data *s)
+{
+    free(s->base = malloc(8));
+}
+
+static void *js_trace_calloc(void *opaque, size_t count, size_t size)
+{
+    void *ptr;
+    ptr = calloc(count, size);
+    js_trace_malloc_printf(opaque, "C %zd %zd -> %p\n", count, size, ptr);
+    return ptr;
+}
+
+static void *js_trace_malloc(void *opaque, size_t size)
+{
+    void *ptr;
+    ptr = malloc(size);
+    js_trace_malloc_printf(opaque, "A %zd -> %p\n", size, ptr);
+    return ptr;
+}
+
+static void js_trace_free(void *opaque, void *ptr)
+{
+    if (!ptr)
+        return;
+    js_trace_malloc_printf(opaque, "F %p\n", ptr);
+    free(ptr);
+}
+
+static void *js_trace_realloc(void *opaque, void *ptr, size_t size)
+{
+    js_trace_malloc_printf(opaque, "R %zd %p", size, ptr);
+    ptr = realloc(ptr, size);
+    js_trace_malloc_printf(opaque, " -> %p\n", ptr);
+    return ptr;
+}
+
+static const JSMallocFunctions trace_mf = {
+    js_trace_calloc,
+    js_trace_malloc,
+    js_trace_free,
+    js_trace_realloc,
+    js__malloc_usable_size
+};
+
+#ifdef QJS_USE_MIMALLOC
+static void *js_mi_calloc(void *opaque, size_t count, size_t size)
+{
+    return mi_calloc(count, size);
+}
+
+static void *js_mi_malloc(void *opaque, size_t size)
+{
+    return mi_malloc(size);
+}
+
+static void js_mi_free(void *opaque, void *ptr)
+{
+    if (!ptr)
+        return;
+    mi_free(ptr);
+}
+
+static void *js_mi_realloc(void *opaque, void *ptr, size_t size)
+{
+    return mi_realloc(ptr, size);
+}
+
+static const JSMallocFunctions mi_mf = {
+    js_mi_calloc,
+    js_mi_malloc,
+    js_mi_free,
+    js_mi_realloc,
+    mi_usable_size
+};
+#endif
+
+#define PROG_NAME "qjs"
+
+void help(int exit_status)
+{
+    printf("QuickJS-ng version %s\n"
+           "usage: " PROG_NAME " [options] [file | - [args]]\n"
+           "-h  --help         list options\n"
+           "-v  --version      print version string and then exit\n"
+           "-e  --eval EXPR    evaluate EXPR\n"
+           "-i  --interactive  go to interactive mode\n"
+           "-C  --script       load as JS classic script (default=autodetect)\n"
+           "-m  --module       load as ES module (default=autodetect)\n"
+           "-I  --include file include an additional file\n"
+           "    --std          make 'std', 'os' and 'bjson' available to script\n"
+           "-T  --trace        trace memory allocation\n"
+           "-d  --dump         dump the memory usage stats\n"
+           "-D  --dump-flags   flags for dumping debug data (see DUMP_* defines)\n"
+           "    --ts           read -e, - and the interactive mode as TypeScript\n"
+           "    --jsx          the same for JSX; files go by their extension\n",
+           JS_GetVersion());
+    if (!emscripten_or_wasi)
+        printf("-c  --compile FILE compile the given JS file as a standalone executable\n"
+               "-o  --out FILE     output file for standalone executables\n"
+               "                   (with the files it imports; TypeScript, JSX and JSON too)\n"
+               "    --exe          select the executable to use as the base, defaults to the current one\n");
+    printf("    --memory-limit n       limit the memory usage to 'n' Kbytes\n"
+           "    --stack-size n         limit the stack size to 'n' Kbytes\n"
+           "-q  --quit         just instantiate the interpreter and quit\n"
+           "    --test262 [--module] [--strict] [--no-block] file [harness files]\n"
+           "                   run one test262 test, with $262\n");
+    exit(exit_status);
+}
+
+#ifdef _WIN32
+static void invalid_parameter(const wchar_t *expr, const wchar_t *func, const wchar_t *file, unsigned int line, uintptr_t reserved)
+{
+}
+#endif
+
+/* cada Worker recebe o mesmo --memory-limit, contado a parte; vale tambem para Worker criado por Worker */
+static size_t worker_limit;
+static JSRuntime *new_worker_runtime(void)
+{
+    JSRuntime *rt = JS_NewRuntime();
+    if (rt && worker_limit)
+        JS_SetMemoryLimit(rt, worker_limit);
+    return rt;
+}
+
+int main(int argc, char **argv)
+{
+    JSRuntime *rt;
+    JSContext *ctx;
+    struct trace_malloc_data trace_data = { NULL };
+    int r = 0;
+    int optind = 1;
+    char exebuf[JS__PATH_MAX];
+    size_t exebuf_size = sizeof(exebuf);
+    char *compile_file = NULL;
+    char *exe = NULL;
+    char *out = NULL;
+    int standalone = 0;
+    char *expr = NULL;
+    char *dump_flags_str = NULL;
+    int interactive = 0;
+    int dump_memory = 0;
+    int dump_flags = 0;
+    int trace_memory = 0;
+    int empty_run = 0;
+    int module = -1;
+    int load_std = 0;
+    char *include_list[32];
+    int i, include_count = 0;
+    int64_t memory_limit = -1;
+    int64_t stack_size = stack_room();
+
+#ifdef _WIN32
+    /* um descritor invalido da erro (EBADF), como nos outros sistemas, em vez de fechar o programa */
+    _set_invalid_parameter_handler(invalid_parameter);
+    save_console();
+#endif
+    if (argc > 1 && !strcmp(argv[1], "--test262"))
+        return run_test262(argc - 2, argv + 2, stack_size);
+
+    /* save for later */
+    qjs__argc = argc;
+    qjs__argv = argv;
+
+    /* check if this is a standalone executable */
+    if (!emscripten_or_wasi && !js_exepath(exebuf, &exebuf_size)) {
+        if ((standalone = load_bundle(exebuf)) < 0) {
+            fprintf(stderr, "qjs: damaged standalone executable\n");
+            return 1;
+        }
+        if (standalone) {
+            optind = 0;   /* scriptArgs[0] e o programa, como ao rodar o script */
+            goto start;
+        }
+    }
+
+    dump_flags_str = getenv("QJS_DUMP_FLAGS");
+    dump_flags = dump_flags_str ? strtol(dump_flags_str, NULL, 16) : 0;
+
+    /* cannot use getopt because we want to pass the command line to
+       the script */
+    while (optind < argc && *argv[optind] == '-') {
+        char *arg = argv[optind] + 1;
+        char *longopt = "";
+        char *optarg = NULL;
+        /* a single - is not an option, it also stops argument scanning */
+        if (!*arg)
+            break;
+        optind++;
+        if (*arg == '-') {
+            longopt = arg + 1;
+            optarg = strchr(longopt, '=');
+            if (optarg)
+                *optarg++ = '\0';
+            arg += strlen(arg);
+            /* -- stops argument scanning */
+            if (!*longopt)
+                break;
+        }
+        for (; *arg || *longopt; longopt = "") {
+            char opt = *arg;
+            if (opt) {
+                arg++;
+                if (!optarg && *arg)
+                    optarg = arg;
+            }
+            if (opt == 'h' || opt == '?' || !strcmp(longopt, "help")) {
+                help(0);
+            }
+            if (opt == 'v' || !strcmp(longopt, "version")) {
+                printf("%s\n",JS_GetVersion());
+                return 0;
+            }
+            if (opt == 'e' || !strcmp(longopt, "eval")) {
+                if (!optarg) {
+                    if (optind >= argc) {
+                        fprintf(stderr, "qjs: missing expression for -e\n");
+                        exit(1);
+                    }
+                    optarg = argv[optind++];
+                }
+                expr = optarg;
+                break;
+            }
+            if (opt == 'I' || !strcmp(longopt, "include")) {
+                if (optind >= argc) {
+                    fprintf(stderr, "expecting filename");
+                    exit(1);
+                }
+                if (include_count >= countof(include_list)) {
+                    fprintf(stderr, "too many included files");
+                    exit(1);
+                }
+                include_list[include_count++] = argv[optind++];
+                continue;
+            }
+            if (opt == 'i' || !strcmp(longopt, "interactive")) {
+                interactive++;
+                continue;
+            }
+            if (opt == 'm' || !strcmp(longopt, "module")) {
+                module = 1;
+                continue;
+            }
+            if (opt == 'C' || !strcmp(longopt, "script")) {
+                module = 0;
+                continue;
+            }
+            if (opt == 'd' || !strcmp(longopt, "dump")) {
+                dump_memory++;
+                continue;
+            }
+            if (opt == 'D' || !strcmp(longopt, "dump-flags")) {
+                dump_flags = optarg ? strtol(optarg, NULL, 16) : 0;
+                break;
+            }
+            if (opt == 'T' || !strcmp(longopt, "trace")) {
+                trace_memory++;
+                continue;
+            }
+            if (!strcmp(longopt, "ts") || !strcmp(longopt, "jsx")) {
+                qjs_lang |= *longopt == 't' ? JS_EVAL_FLAG_TYPESCRIPT : JS_EVAL_FLAG_JSX;
+                break;
+            }
+            if (!strcmp(longopt, "std")) {
+                load_std = 1;
+                continue;
+            }
+            if (opt == 'q' || !strcmp(longopt, "quit")) {
+                empty_run++;
+                continue;
+            }
+            if (!strcmp(longopt, "memory-limit")) {
+                if (!optarg) {
+                    if (optind >= argc) {
+                        fprintf(stderr, "expecting memory limit");
+                        exit(1);
+                    }
+                    optarg = argv[optind++];
+                }
+                memory_limit = parse_limit(optarg);
+                break;
+            }
+            if (!strcmp(longopt, "stack-size")) {
+                if (!optarg) {
+                    if (optind >= argc) {
+                        fprintf(stderr, "expecting stack size");
+                        exit(1);
+                    }
+                    optarg = argv[optind++];
+                }
+                stack_size = parse_limit(optarg);
+                break;
+            }
+            if (!emscripten_or_wasi &&
+                    (opt == 'c' || !strcmp(longopt, "compile"))) {
+                if (!optarg) {
+                    if (optind >= argc) {
+                        fprintf(stderr, "qjs: missing file for -c\n");
+                        exit(1);
+                    }
+                    optarg = argv[optind++];
+                }
+                compile_file = optarg;
+                break;
+            }
+            if (!emscripten_or_wasi && (opt == 'o' || !strcmp(longopt, "out"))) {
+                if (!optarg) {
+                    if (optind >= argc) {
+                        fprintf(stderr, "qjs: missing file for -o\n");
+                        exit(1);
+                    }
+                    optarg = argv[optind++];
+                }
+                out = optarg;
+                break;
+            }
+            if (!emscripten_or_wasi && !strcmp(longopt, "exe")) {
+                if (!optarg) {
+                    if (optind >= argc) {
+                        fprintf(stderr, "qjs: missing file for --exe\n");
+                        exit(1);
+                    }
+                    optarg = argv[optind++];
+                }
+                exe = optarg;
+                break;
+            }
+            if (opt) {
+                fprintf(stderr, "qjs: unknown option '-%c'\n", opt);
+            } else {
+                fprintf(stderr, "qjs: unknown option '--%s'\n", longopt);
+            }
+            help(1);
+        }
+    }
+
+    if (!emscripten_or_wasi && compile_file && !out)
+        help(1);
+
+start:
+
+    if (trace_memory) {
+        js_trace_malloc_init(&trace_data);
+        rt = JS_NewRuntime2(&trace_mf, &trace_data);
+    } else {
+#ifdef QJS_USE_MIMALLOC
+        rt = JS_NewRuntime2(&mi_mf, NULL);
+#else
+        rt = JS_NewRuntime();
+#endif
+    }
+    if (!rt) {
+        fprintf(stderr, "qjs: cannot allocate JS runtime\n");
+        exit(2);
+    }
+    if (memory_limit >= 0)
+        JS_SetMemoryLimit(rt, worker_limit = (size_t)memory_limit);
+    if (stack_size > 0)
+        JS_SetMaxStackSize(rt, (size_t)stack_size);
+    if (dump_flags != 0)
+        JS_SetDumpFlags(rt, dump_flags);
+    js_std_set_worker_new_context_func(JS_NewCustomContext);
+    js_std_set_worker_new_runtime_func(new_worker_runtime);
+    js_std_init_handlers(rt);
+    ctx = JS_NewCustomContext(rt);
+    if (!ctx) {
+        fprintf(stderr, "qjs: cannot allocate JS context\n");
+        exit(2);
+    }
+
+    /* loader for ES6 modules */
+    JS_SetModuleLoaderFunc2(rt, NULL, qjs_loader, qjs_check_attributes, NULL);
+    JS_SetCanBlock(rt, true);
+
+    /* exit on unhandled promise rejections */
+    JS_SetHostPromiseRejectionTracker(rt, js_std_promise_rejection_tracker, NULL);
+
+    if (!empty_run) {
+        js_std_add_helpers(ctx, argc - optind, argv + optind);
+        js_std_set_finish_turn(rt, !interactive);   /* como no Bun */
+
+        /* make 'std' and 'os' visible to non module code */
+        if (load_std || interactive || (!standalone && !compile_file && !expr && optind >= argc)) {
+            const char *str =
+                "import * as bjson from 'qjs:bjson';\n"
+                "import * as std from 'qjs:std';\n"
+                "import * as os from 'qjs:os';\n"
+                "globalThis.bjson = bjson;\n"
+                "globalThis.std = std;\n"
+                "globalThis.os = os;\n";
+            eval_buf(ctx, str, strlen(str), "<input>", JS_EVAL_TYPE_MODULE);
+        }
+
+        for(i = 0; i < include_count; i++) {
+            if (eval_file(ctx, include_list[i], 0))
+                goto fail;
+        }
+
+        if (standalone) {
+            if (run_bundle(ctx))
+                goto fail;
+        } else if (compile_file) {
+            if (compile_bundle(ctx, slashes(compile_file), exe ? exe : exebuf, out, module))
+                goto fail;
+            goto done;
+        } else if (expr) {
+            extern const char *qjs_expr;
+            int flags = (is_module(ctx, "<cmdline>", expr, strlen(expr), qjs_lang) ? module != 0 : module > 0) ? JS_EVAL_TYPE_MODULE : 0;
+            qjs_expr = expr;
+            if (eval_buf(ctx, expr, strlen(expr), "<cmdline>", flags | qjs_lang))
+                goto fail;
+        } else if (optind >= argc) {
+            /* interactive mode */
+            interactive = 1;
+        } else {
+            const char *filename = slashes(argv[optind]);
+            if (!strcmp(filename, "-")) {
+                if (eval_stream(ctx, "<stdin>", stdin, module))
+                    goto fail;
+            } else {
+                if (eval_file(ctx, filename, module))
+                    goto fail;
+            }
+        }
+        if (interactive) {
+            JS_SetHostPromiseRejectionTracker(rt, NULL, NULL);
+            if (start_repl(ctx))
+                goto fail;
+        }
+        r = js_std_loop(ctx);
+        if (r) {
+            if (JS_HasException(ctx))
+                js_std_dump_error(ctx);
+            goto fail;
+        }
+    }
+
+done:
+    if (dump_memory) {
+        JSMemoryUsage stats;
+        JS_ComputeMemoryUsage(rt, &stats);
+        JS_DumpMemoryUsage(stdout, &stats, rt);
+    }
+    js_std_free_handlers(rt);
+    JS_FreeContext(ctx);
+    JS_FreeRuntime(rt);
+
+    if (empty_run && dump_memory) {
+        clock_t t[5];
+        double best[5] = {0};
+        int i, j;
+        for (i = 0; i < 100; i++) {
+            t[0] = clock();
+            rt = JS_NewRuntime();
+            t[1] = clock();
+            ctx = JS_NewContext(rt);
+            t[2] = clock();
+            JS_FreeContext(ctx);
+            t[3] = clock();
+            JS_FreeRuntime(rt);
+            t[4] = clock();
+            for (j = 4; j > 0; j--) {
+                double ms = 1000.0 * (t[j] - t[j - 1]) / CLOCKS_PER_SEC;
+                if (i == 0 || best[j] > ms)
+                    best[j] = ms;
+            }
+        }
+        printf("\nInstantiation times (ms): %.3f = %.3f+%.3f+%.3f+%.3f\n",
+               best[1] + best[2] + best[3] + best[4],
+               best[1], best[2], best[3], best[4]);
+    }
+    return 0;
+ fail:
+    js_std_free_handlers(rt);
+    JS_FreeContext(ctx);
+    JS_FreeRuntime(rt);
+    return 1;
+}
