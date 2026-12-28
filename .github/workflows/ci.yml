@@ -59,13 +59,13 @@ jobs:
       - name: Objects to link into other programs
         run: zig build static
       - name: Get test262
-        if: matrix.os == 'ubuntu-latest'
-        run: git submodule update --init --checkout --depth 1 suites/test262/test262
+        # without CRLF on Windows: some tests read their own bytes
+        run: git -c core.autocrlf=false submodule update --init --checkout --depth 1 suites/test262/test262
       - name: test262
-        if: matrix.os == 'ubuntu-latest'
         # the errors in test262_errors.txt are known; a new error or a known
         # one that now passes shows in the summary as "new" or "fixed"
         working-directory: suites/test262
+        shell: bash
         run: |
           set -o pipefail
           ../../binary/run-test262 -c test262.conf -a 2>&1 | tr '\r' '\n' | tee test262.log
