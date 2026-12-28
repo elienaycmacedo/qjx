@@ -1405,6 +1405,7 @@ static JSValue js_evalScript(JSContext *ctx, JSValueConst this_val,
     bool compile_only = false;
     bool compile_module = false;
     bool is_async = false;
+    const char *filename = NULL;
     int flags;
 
     if (argc >= 2) {
@@ -1447,6 +1448,18 @@ static JSValue js_evalScript(JSContext *ctx, JSValueConst this_val,
         str = JS_ToCStringLen(ctx, &len, argv[0]);
         if (!str)
             return JS_EXCEPTION;
+        /* QuickJX: { filename } names the source, for its stack, its
+           relative imports and, in qjx, its language (.ts, .d.ts, .tsx...) */
+        if (argc >= 2) {
+            obj = JS_GetPropertyStr(ctx, argv[1], "filename");
+            if (JS_IsException(obj) ||
+                (!JS_IsUndefined(obj) && !(filename = JS_ToCString(ctx, obj)))) {
+                JS_FreeValue(ctx, obj);
+                JS_FreeCString(ctx, str);
+                return JS_EXCEPTION;
+            }
+            JS_FreeValue(ctx, obj);
+        }
     }
     if (!ts->recv_pipe && ++ts->eval_script_recurse == 1) {
         /* install the interrupt handler */
@@ -1470,9 +1483,10 @@ static JSValue js_evalScript(JSContext *ctx, JSValueConst this_val,
         obj = JS_DupValue(ctx, argv[0]);
         ret = JS_EvalFunction(ctx, obj); // takes ownership of |obj|
     } else {
-        ret = JS_Eval(ctx, str, len, "<evalScript>", flags);
+        ret = JS_Eval(ctx, str, len, filename ? filename : "<evalScript>", flags);
     }
     JS_FreeCString(ctx, str);
+    JS_FreeCString(ctx, filename);
     if (!ts->recv_pipe && --ts->eval_script_recurse == 0) {
         /* remove the interrupt handler */
         JS_SetInterruptHandler(JS_GetRuntime(ctx),
