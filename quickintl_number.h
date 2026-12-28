@@ -1,14 +1,14 @@
-/* Partes de um texto formatado, Intl.NumberFormat e Intl.PluralRules. */
+/* Parts of a formatted string, Intl.NumberFormat and Intl.PluralRules. */
 
-/* ---------- partes ---------- */
-/* Cada campo pinta o seu trecho, os maiores primeiro; trechos seguidos da mesma pintura viram uma parte. */
+/* ---------- parts ---------- */
+/* Each field paints its span, the largest first; consecutive spans of the same paint become one part. */
 typedef struct { int start, end, category, field, order; } Span;
 typedef const char *PartName(const Span *s, const UChar *text, void *arg);
 static int by_span(const void *a, const void *b) { const Span *x = a, *y = b; int n = (y->end - y->start) - (x->end - x->start); return n ? n : x->order - y->order; }
 static const char *const sources[] = { "shared", "startRange", "endRange" };
-/* ranges: o valor e um intervalo, e cada parte diz de que lado veio */
+/* ranges: the value is a range, and each part says which side it came from */
 static PartName date_part, relative_part;
-static JSValue date_text(JSContext *ctx, const UChar *s, int n)   /* os espacos finos do CLDR viram espaco comum, como nos outros motores */
+static JSValue date_text(JSContext *ctx, const UChar *s, int n)   /* CLDR's thin spaces become plain spaces, as in the other engines */
 {
     UChar *t = js_malloc(ctx, (n + 1) * sizeof *t); JSValue r;
     if (!t) return JS_EXCEPTION;
@@ -42,7 +42,7 @@ static JSValue value_parts(JSContext *ctx, const UFormattedValue *v, PartName *n
         if (n == max) { Span *t = realloc(s, (max += 32) * sizeof *s); if (!t) { e = U_MEMORY_ALLOCATION_ERROR; break; } s = t; }
         s[n].category = ucfpos_getCategory(c, &e); s[n].field = ucfpos_getField(c, &e); ucfpos_getIndexes(c, &s[n].start, &s[n].end, &e); s[n].order = n; n++;
     }
-    if (ranges && name == date_part) {   /* o ICU casa os campos dos dois lados pelo numero, e perde o mes que vem isolado num deles (d LLL - d MMM) */
+    if (ranges && name == date_part) {   /* ICU matches the fields of both sides by number, and loses the month that stands alone in one of them (d LLL - d MMM) */
         int from[2] = { len, len }, to[2] = { 0, 0 };
         for (int i = 0; i < n; i++) for (int j = i + 1; j < n; j++) if (s[i].category == UFIELD_CATEGORY_DATE && s[j].category == UFIELD_CATEGORY_DATE && !strcmp(name(&s[i], text, arg), name(&s[j], text, arg))) {
             int a = s[i].start < s[j].start ? i : j, b = a == i ? j : i;
@@ -59,10 +59,10 @@ static JSValue value_text(JSContext *ctx, const UFormattedValue *v, int date)
     UErrorCode e = U_ZERO_ERROR; int32_t n; const UChar *s = ufmtval_getString(v, &n, &e); return U_FAILURE(e) ? icu_error(ctx, e) : date ? date_text(ctx, s, n) : u16(ctx, s, n);
 }
 
-/* ---------- casas e arredondamento, comuns a NumberFormat, PluralRules e DurationFormat ---------- */
+/* ---------- digits and rounding, shared by NumberFormat, PluralRules and DurationFormat ---------- */
 static const char roundings[] = "ceil|floor|expand|trunc|halfCeil|halfFloor|halfExpand|halfTrunc|halfEven", notations[] = "standard|scientific|engineering|compact", priorities[] = "auto|morePrecision|lessPrecision", zeros[] = "auto|stripIfInteger";
 enum { BY_FRACTION, BY_SIGNIFICANT, BY_MORE, BY_LESS };
-typedef struct { int min_int, min_frac, max_frac, min_sig, max_sig, by, increment, mode, zeros, shown; } Digits;   /* shown: compact sem opcoes mostra morePrecision */
+typedef struct { int min_int, min_frac, max_frac, min_sig, max_sig, by, increment, mode, zeros, shown; } Digits;   /* shown: compact without options shows morePrecision */
 static int digit_options(JSContext *ctx, JSValueConst o, Digits *d, int def_min, int def_max, int compact)
 {
     static const int steps[] = { 1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000 }; static const char *const names[] = { "minimumFractionDigits", "maximumFractionDigits", "minimumSignificantDigits", "maximumSignificantDigits" };
@@ -122,7 +122,7 @@ static void digits_skeleton(Skeleton *k, const Digits *d)
 {
     static const char modes[] = "ceiling|floor|up|down|half-ceiling|half-floor|half-up|half-down|half-even"; char b[48];
     sk(k, " ");
-    if (d->increment != 1) {   /* 25 com 3 casas: 0.025 */
+    if (d->increment != 1) {   /* 25 with 3 digits: 0.025 */
         snprintf(b, sizeof b, "%d", d->increment); int n = (int)strlen(b); sk(k, "precision-increment/");
         if (n <= d->max_frac) { sk(k, "0."); sk_repeat(k, '0', d->max_frac - n); sk(k, b); } else { char c = b[n - d->max_frac]; b[n - d->max_frac] = 0; sk(k, b); if (d->max_frac) { b[0] = c; memmove(b + 1, b + n - d->max_frac + 1, d->max_frac); sk(k, "."); sk(k, b); } }
     } else {
@@ -139,9 +139,9 @@ static UNumberFormatter *open_skeleton(const Skeleton *k, const char *id, UError
     UChar s[sizeof k->s]; UParseError pe; u_charsToUChars(k->s, s, k->n + 1); return unumf_openForSkeletonAndLocaleWithError(s, k->n, id, &pe, e);
 }
 
-/* ---------- valor matematico: double, ou decimal exato em texto ---------- */
-typedef struct { double d; char *s; } Num;   /* s, se houver, vale mais que d */
-/* 0x, 0o e 0b exatos: vira decimal por multiplicacao simples */
+/* ---------- mathematical value: a double, or an exact decimal as a string ---------- */
+typedef struct { double d; char *s; } Num;   /* s, if present, takes precedence over d */
+/* exact 0x, 0o and 0b: converted to decimal by plain multiplication */
 static char *radix_decimal(const char *s, int bits)
 {
     size_t n = strlen(s), len = 1; char *r = malloc(n * bits / 3 + 3), *t;
@@ -157,7 +157,7 @@ static char *radix_decimal(const char *s, int bits)
     for (size_t i = 0; i < len; i++) t[i] = '0' + r[len - 1 - i];
     t[len] = 0; free(r); return t;
 }
-/* O motor le 37 digitos de um decimal, como a ECMA-262 permite. A ECMA-402 pede o valor exato para saber se passa do maior double. */
+/* The engine reads 37 digits of a decimal, as ECMA-262 allows. ECMA-402 needs the exact value to know whether it exceeds the largest double. */
 static int past_double(const char *s)
 {
     static const char limit[] = "17976931348623158079372897140530341507993413271003782693617377898044496829276475094664901797758720709633028641669288791094655554785194040263065748867150582"
@@ -176,8 +176,8 @@ static int num_text(JSContext *ctx, JSValueConst v, Num *x)
     size_t n; const char *s0 = JS_ToCStringLen(ctx, &n, v), *s = s0; JSValue u; int bits;
     if (!s) return -1;
     u = JS_ToNumber(ctx, v); if (JS_ToFloat64(ctx, &x->d, u)) { JS_FreeCString(ctx, s0); return -1; }
-    if (!isfinite(x->d) || !x->d) { JS_FreeCString(ctx, s0); return 0; }   /* o que arredonda para zero ou infinito tambem e assim na especificacao */
-    /* e um numero valido e finito: tira os espacos, que podem ser do Unicode */
+    if (!isfinite(x->d) || !x->d) { JS_FreeCString(ctx, s0); return 0; }   /* what rounds to zero or infinity does so in the specification too */
+    /* it is a valid, finite number: strips the spaces, which may be Unicode ones */
     while (*s && !digit(*s) && !strchr("+-.", *s)) s++;
     for (n = strlen(s); n && !alpha(s[n - 1]) && !digit(s[n - 1]) && s[n - 1] != '.'; n--) ;
     char *t = malloc(n + 1); if (!t) { JS_FreeCString(ctx, s0); JS_ThrowOutOfMemory(ctx); return -1; }
@@ -198,7 +198,7 @@ static int to_num(JSContext *ctx, JSValueConst v, Num *x)   /* ToIntlMathematica
 }
 static int num_nan(const Num *x) { return !x->s && isnan(x->d); }
 static void num_format(UNumberFormatter *f, const Num *x, UFormattedNumber *r, UErrorCode *e) { if (x->s) unumf_formatDecimal(f, x->s, (int)strlen(x->s), r, e); else unumf_formatDouble(f, x->d, r, e); }
-static const char *num_decimal(JSContext *ctx, const Num *x, char *b)   /* b de 64 */
+static const char *num_decimal(JSContext *ctx, const Num *x, char *b)   /* b of 64 */
 {
     if (x->s) return x->s;
     if (isinf(x->d)) return x->d < 0 ? "-Infinity" : "Infinity";
@@ -279,7 +279,7 @@ static int number_init(JSContext *ctx, NumberFormat *f, JSValueConst locales, JS
 fail:
     JS_FreeValue(ctx, o); return -1;
 }
-/* Um servico novo: aloca a estrutura e a inicia; em erro o finalizador limpa. */
+/* A new service: allocates the structure and initializes it; on error the finalizer cleans up. */
 static JSValue service_new(JSContext *ctx, JSValueConst target, int kind, size_t size, int (*init)(JSContext *, void *, JSValueConst, JSValueConst), int argc, JSValueConst *a)
 {
     JSValue o = JS_NewObjectFromCtor(ctx, target, intl_id(kind)); void *p;
@@ -290,7 +290,7 @@ static JSValue service_new(JSContext *ctx, JSValueConst target, int kind, size_t
     return o;
 }
 #define NEW(kind, type, init) service_new(ctx, target, kind, sizeof(type), (int (*)(JSContext *, void *, JSValueConst, JSValueConst))init, argc, a)
-/* Construtores antigos: Intl.X.call(objeto que herda de X) guarda o formatador no objeto, sob um simbolo. */
+/* Legacy constructors: Intl.X.call(an object that inherits from X) stores the formatter on the object, under a symbol. */
 static int inherits(JSContext *ctx, JSValueConst v, int kind)
 {
     JSValue proto = JS_GetClassProto(ctx, intl_id(kind)), p; int found = 0;
@@ -307,7 +307,7 @@ static JSValue legacy_new(JSContext *ctx, JSValueConst target, int kind, JSValue
     sym = JS_GetClassProto(ctx, intl_id(I_COUNT)); k = JS_ValueToAtom(ctx, sym); JS_FreeValue(ctx, sym);
     old = JS_DefinePropertyValue(ctx, target, k, v, JS_PROP_THROW); JS_FreeAtom(ctx, k); return old < 0 ? JS_EXCEPTION : JS_DupValue(ctx, target);
 }
-static void *legacy_this(JSContext *ctx, JSValueConst v, int kind, JSValue *hold)   /* o formatador; *hold deve ser liberado depois do uso */
+static void *legacy_this(JSContext *ctx, JSValueConst v, int kind, JSValue *hold)   /* the formatter; *hold must be freed after use */
 {
     void *p = JS_GetOpaque(v, intl_id(kind)); JSValue sym; JSAtom k; int old;
     *hold = JS_UNDEFINED;
@@ -460,8 +460,8 @@ static JSValue plural_resolved(JSContext *ctx, JSValueConst this_, int argc, JSV
 }
 static const JSCFunctionListEntry plural_proto[] = { JS_CFUNC_DEF("select", 1, plural_select), JS_CFUNC_DEF("selectRange", 2, plural_range), JS_CFUNC_DEF("resolvedOptions", 0, plural_resolved), TAG("Intl.PluralRules") };
 
-/* Os metodos toLocale* criam um formatador a cada chamada. No caso comum, sem opcoes e com a localidade em texto, o
-   contexto guarda o objeto; ele nao aparece para o programa. */
+/* The toLocale* methods create a formatter on each call. In the common case, with no options and a string locale, the
+   context keeps the object; it is not visible to the program. */
 static const char *own_zone(JSContext *ctx);
 static JSValue cached(JSContext *ctx, int kind, JSValue (*make)(JSContext *, JSValueConst, int, JSValueConst *), int argc, JSValueConst *a)
 {
@@ -469,7 +469,7 @@ static JSValue cached(JSContext *ctx, int kind, JSValue (*make)(JSContext *, JSV
     if ((argc > 1 && !JS_IsUndefined(a[1])) || (argc && !JS_IsUndefined(a[0]) && !JS_IsString(a[0]))) return make(ctx, JS_UNDEFINED, argc, a);
     if (argc && JS_IsString(a[0]) && !(s = JS_ToCStringLen(ctx, &n, a[0]))) return JS_EXCEPTION;
     if (s && (n > 40 || strlen(s) != n)) { JS_FreeCString(ctx, s); return make(ctx, JS_UNDEFINED, argc, a); }
-    snprintf(key, sizeof key, "%d%s%s%s%s", kind, s ? ":" : "", s ? s : "", kind < 3 ? "@" : "", kind < 3 ? own_zone(ctx) : "");   /* 0 a 2: datas, que seguem o fuso local */
+    snprintf(key, sizeof key, "%d%s%s%s%s", kind, s ? ":" : "", s ? s : "", kind < 3 ? "@" : "", kind < 3 ? own_zone(ctx) : "");   /* 0 to 2: dates, which follow the local time zone */
     JS_FreeCString(ctx, s);
     box = JS_GetClassProto(ctx, slot); v = JS_IsObject(box) ? JS_GetPropertyStr(ctx, box, key) : JS_UNDEFINED;
     if (JS_IsUndefined(v) && !JS_IsException(v = make(ctx, JS_UNDEFINED, argc, a))) {
@@ -480,7 +480,7 @@ static JSValue cached(JSContext *ctx, int kind, JSValue (*make)(JSContext *, JSV
     JS_FreeValue(ctx, box); return v;
 }
 
-/* ---------- toLocaleString de Number e BigInt ---------- */
+/* ---------- toLocaleString of Number and BigInt ---------- */
 static JSValue number_locale_string(JSContext *ctx, JSValueConst this_, int argc, JSValueConst *a, int big)
 {
     JSValue v = JS_GetPrimitiveValue(ctx, this_), f, r;

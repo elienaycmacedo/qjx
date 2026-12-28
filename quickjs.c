@@ -205,9 +205,9 @@ enum {
     JS_CLASS_CALL_SITE,
     JS_CLASS_RAWJSON,
 
-    JS_CLASS_INTL, /* reservadas para quickintl.c */
+    JS_CLASS_INTL, /* reserved for quickintl.c */
     JS_CLASS_INTL_LAST = JS_CLASS_INTL + 15,
-    JS_CLASS_TEMPORAL, /* reservadas para quicktemporal.c */
+    JS_CLASS_TEMPORAL, /* reserved for quicktemporal.c */
     JS_CLASS_TEMPORAL_LAST = JS_CLASS_TEMPORAL + 7,
     JS_CLASS_DEFERRED_NS,       /* u.opaque: JSModuleDef */
     JS_CLASS_SHADOW_REALM,      /* u.opaque: JSContext */

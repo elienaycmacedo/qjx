@@ -1,6 +1,6 @@
-/* Tags BCP 47, listas de localidades, resolucao, Intl.Locale e supportedValuesOf. */
+/* BCP 47 tags, locale lists, resolution, Intl.Locale and supportedValuesOf. */
 
-/* ---------- forma da tag (UTS 35, unicode_bcp47_locale_id) ---------- */
+/* ---------- the shape of a tag (UTS 35, unicode_bcp47_locale_id) ---------- */
 static int alpha(int c) { return (c | 32) >= 'a' && (c | 32) <= 'z'; }
 static int digit(int c) { return c >= '0' && c <= '9'; }
 static int lower(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
@@ -9,13 +9,13 @@ static int is_language(const char *s, int n) { return (n == 2 || n == 3 || (n >=
 static int is_script(const char *s, int n) { return n == 4 && all(s, n, 1, 0); }
 static int is_region(const char *s, int n) { return (n == 2 && all(s, n, 1, 0)) || (n == 3 && all(s, n, 0, 1)); }
 static int is_variant(const char *s, int n) { return (n >= 5 && n <= 8 && all(s, n, 1, 1)) || (n == 4 && digit(*s) && all(s, n, 1, 1)); }
-/* tipo de uma chave -u-: grupos de 3 a 8 letras ou digitos separados por '-' */
+/* the type of a -u- key: groups of 3 to 8 letters or digits separated by '-' */
 static int is_type(const char *s)
 {
     for (;;) { int n = (int)strcspn(s, "-"); if (n < 3 || n > 8 || !all(s, n, 1, 1)) return 0; if (!s[n]) return 1; s += n + 1; }
 }
 static int same_text(const char *a, const char *b, int n) { for (; n; n--, a++, b++) if (lower(*a) != lower(*b)) return 0; return 1; }
-/* Le idioma, escrita, regiao e variantes a partir de *p; em *p fica o que sobrou (inicio de um pedaco, ou o fim). */
+/* Reads language, script, region and variants from *p; *p is left at what remains (the start of a subtag, or the end). */
 static int scan_language(const char **p)
 {
     const char *s = *p, *first = NULL; int n = (int)strcspn(s, "-");
@@ -55,7 +55,7 @@ static int tag_valid(const char *s)
 static int tag_error(JSContext *ctx, const char *s) { JS_ThrowRangeError(ctx, "invalid language tag: %s", s); return -1; }
 static const char *tag_ext(const char *s, char c, int *n);
 static void tag_set_key(char *s, const char *key, const char *val);
-/* O ICU troca "yes" por "true" em toda chave -u-; pela UTS 35, isso so vale em cinco. */
+/* ICU replaces "yes" with "true" in every -u- key; by UTS 35, that only applies to five. */
 static void keep_yes(const char *low, char *out)
 {
     int n, k; const char *u = tag_ext(low, 'u', &n), *e; char key[3] = "", old[TAG_MAX];
@@ -77,8 +77,8 @@ static int tag_canonical(JSContext *ctx, const char *s, char *out)   /* out[TAG_
     keep_yes(low, out); return 0;
 }
 
-/* ---------- pedacos de uma tag canonica ---------- */
-static const char *tag_ext(const char *s, char c, int *n)   /* o conteudo depois de "-c-" */
+/* ---------- pieces of a canonical tag ---------- */
+static const char *tag_ext(const char *s, char c, int *n)   /* the content after "-c-" */
 {
     const char *p = NULL; int k;
     for (;; s += k + 1) {
@@ -88,7 +88,7 @@ static const char *tag_ext(const char *s, char c, int *n)   /* o conteudo depois
     }
 }
 static int tag_base(const char *s) { const char *t = s; for (;;) { int k = (int)strcspn(t, "-"); if (k == 1) return (int)(t - 1 - s); if (!t[k]) return (int)(t + k - s); t += k + 1; } }   /* tamanho sem as extensoes */
-static int tag_key(const char *s, const char *key, char *out, int size)   /* 1 se a chave -u- existe; out pode ficar vazio */
+static int tag_key(const char *s, const char *key, char *out, int size)   /* 1 if the -u- key exists; out may be left empty */
 {
     int n, k; const char *p = tag_ext(s, 'u', &n), *e, *v = NULL;
     if (!p) return 0;
@@ -99,7 +99,7 @@ static int tag_key(const char *s, const char *key, char *out, int size)   /* 1 s
     if (!v) return 0;
     n = v < p ? (int)(p - 1 - v) : 0; snprintf(out, size, "%.*s", n, v); return 1;
 }
-static void tag_set_key(char *s, const char *key, const char *val)   /* troca ou inclui a chave; val NULL so tira. A ordem final e a do ICU */
+static void tag_set_key(char *s, const char *key, const char *val)   /* replaces or adds the key; a NULL val only removes it. The final order is ICU's */
 {
     char out[TAG_MAX], rest[TAG_MAX]; int n, k, base, len = 0; const char *u = tag_ext(s, 'u', &n), *p, *e, *key0 = NULL, *key1 = NULL;
     if (u) {
@@ -116,22 +116,22 @@ static void tag_set_key(char *s, const char *key, const char *val)   /* troca ou
 static void tag_to_icu(const char *tag, char *id, int size) { UErrorCode e = U_ZERO_ERROR; uloc_forLanguageTag(tag, id, size, NULL, &e); if (U_FAILURE(e) || e == U_STRING_NOT_TERMINATED_WARNING) *id = 0; }
 static void icu_to_tag(const char *id, char *tag, int size) { UErrorCode e = U_ZERO_ERROR; uloc_toLanguageTag(id, tag, size, 0, &e); if (U_FAILURE(e) || e == U_STRING_NOT_TERMINATED_WARNING) *tag = 0; }
 
-/* ---------- localidades disponiveis ---------- */
+/* ---------- available locales ---------- */
 static int listed(int kind, const char *id)
 {
     int lo = 0, hi = kind == I_COLLATOR ? ucol_countAvailable() : uloc_countAvailable();
     while (lo < hi) { int m = (lo + hi) / 2, c = strcmp(id, kind == I_COLLATOR ? ucol_getAvailable(m) : uloc_getAvailable(m)); if (!c) return 1; if (c < 0) hi = m; else lo = m + 1; }
     return 0;
 }
-static int available(int kind, const char *tag, int n)   /* tag[0..n): idioma, escrita e regiao */
+static int available(int kind, const char *tag, int n)   /* tag[0..n): language, script and region */
 {
     char t[LOC_MAX], id[LOC_MAX], full[LOC_MAX], script[8], region[8]; UErrorCode e = U_ZERO_ERROR;
     if (n >= LOC_MAX) return 0;
     memcpy(t, tag, n); t[n] = 0; tag_to_icu(t, id, sizeof id);
     if (!*id) return 0;
     if (listed(kind, id)) return 1;
-    if (kind == I_COLLATOR && !strcmp(id, uloc_getDefault()) && listed(I_NUMBER, id)) return 1;   /* a localidade padrao vale em todos os servicos */
-    /* zh-TW existe como zh_Hant_TW */
+    if (kind == I_COLLATOR && !strcmp(id, uloc_getDefault()) && listed(I_NUMBER, id)) return 1;   /* the default locale is valid in every service */
+    /* zh-TW exists as zh_Hant_TW */
     if (!uloc_getCountry(id, region, sizeof region, &e) || uloc_getScript(id, script, sizeof script, &e)) return 0;
     uloc_addLikelySubtags(id, full, sizeof full, &e); return U_SUCCESS(e) && listed(kind, full);
 }
@@ -150,7 +150,7 @@ static void default_locale(char *out, int size)
 /* ---------- CanonicalizeLocaleList ---------- */
 typedef struct { char tag[TAG_MAX]; } Locale;
 static JSValue locale_text(JSContext *ctx, JSValueConst v) { Locale *l = JS_GetOpaque(v, intl_id(I_LOCALE)); return l ? JS_NewString(ctx, l->tag) : JS_ToString(ctx, v); }
-static int list_add(JSContext *ctx, Texts *t, JSValue v)   /* consome v, um texto */
+static int list_add(JSContext *ctx, Texts *t, JSValue v)   /* consumes v, a string */
 {
     char tag[TAG_MAX]; size_t n; const char *s = JS_IsException(v) ? NULL : JS_ToCStringLen(ctx, &n, v); int k;
     JS_FreeValue(ctx, v); if (!s) return -1;
@@ -191,7 +191,7 @@ static JSValue supported_locales_of(JSContext *ctx, JSValueConst this_, int argc
 #define SUPPORTED(name, kind) static const JSCFunctionListEntry supported_of_##name[] = { JS_CFUNC_MAGIC_DEF("supportedLocalesOf", 1, supported_locales_of, kind) }
 
 /* ---------- ResolveLocale ---------- */
-/* Uma chave -u- que o servico usa. opt: a opcao pedida ("" se nao houver); val: o que valeu ("" = nenhum). */
+/* A -u- key that the service uses. opt: the requested option ("" if none); val: what applied ("" = none). */
 typedef struct { char key[3], opt[40], val[40]; } Key;
 static int numbering_ok(const char *s)
 {
@@ -199,7 +199,7 @@ static int numbering_ok(const char *s)
     if (n) unumsys_close(n);
     return ok;
 }
-/* Valores de uma chave no ICU, ja com nomes BCP 47. common: so os usados na localidade. */
+/* The values of a key in ICU, already with BCP 47 names. common: only those used in the locale. */
 static void keyword_values(Texts *t, const char *key, const char *id, int common)
 {
     UErrorCode e = U_ZERO_ERROR; const char *s; UEnumeration *u;
@@ -220,7 +220,7 @@ static int key_ok(const char *id, const char *key, const char *v)
     for (int i = 0; i < t.n; i++) ok |= !strcmp(t.s[i], v);
     texts_free(&t); return ok;
 }
-/* Consome t. Em locale fica a tag que resolvedOptions mostra; em id, o nome do ICU sem as chaves. */
+/* Consumes t. locale gets the tag that resolvedOptions shows; id, the ICU name without the keys. */
 static int resolve_locale(JSContext *ctx, int kind, Texts *t, Key *keys, int nkeys, char *locale, char *id)
 {
     const char *tag = NULL; int n = 0;
@@ -243,10 +243,10 @@ static int resolve_locale(JSContext *ctx, int kind, Texts *t, Key *keys, int nke
         }
         if (from) tag_set_key(locale, k->key, strcmp(k->val, "true") ? k->val : "");
     }
-    if (strchr(locale, '-') && nkeys > 1) { char c[TAG_MAX]; if (quickintl_canonicalize(locale, c, sizeof c) > 0) snprintf(locale, LOC_MAX, "%s", c); }   /* ordem das chaves */
+    if (strchr(locale, '-') && nkeys > 1) { char c[TAG_MAX]; if (quickintl_canonicalize(locale, c, sizeof c) > 0) snprintf(locale, LOC_MAX, "%s", c); }   /* the order of the keys */
     texts_free(t); return 0;
 }
-/* Opcao que precisa ter a forma de um tipo -u- (calendar, numberingSystem, collation). */
+/* An option that must have the shape of a -u- type (calendar, numberingSystem, collation). */
 static int opt_type(JSContext *ctx, JSValueConst o, const char *name, char *out, int size)
 {
     int err; const char *s = opt_text(ctx, o, name, &err); *out = 0;
@@ -273,7 +273,7 @@ static JSValue locale_wrap(JSContext *ctx, JSValueConst target, const char *tag)
     strcpy(l->tag, tag); JS_SetOpaque(o, l); return o;
 }
 static int part_error(JSContext *ctx, const char *name) { JS_ThrowRangeError(ctx, "%s is not a well-formed %s value", name, name); return -1; }
-/* UpdateLanguageId: troca idioma, escrita, regiao e variantes. */
+/* UpdateLanguageId: replaces language, script, region and variants. */
 static int locale_parts(JSContext *ctx, JSValueConst o, char *tag)
 {
     static const char *const names[] = { "language", "script", "region", "variants" };
@@ -351,7 +351,7 @@ static JSValue locale_get(JSContext *ctx, JSValueConst this_, int what)
 #undef STEP
     return s < e ? JS_NewStringLen(ctx, s, e - s) : JS_UNDEFINED;
 }
-static void zone_name(const char *id, char *out)   /* nome principal da IANA; out de 64 */
+static void zone_name(const char *id, char *out)   /* the primary IANA name; out of 64 */
 {
     UChar u[64], v[64]; UErrorCode e = U_ZERO_ERROR; int n; u_charsToUChars(id, u, (int)strlen(id) + 1);
     n = ucal_getIanaTimeZoneID(u, -1, v, 64, &e); if (U_FAILURE(e) || n >= 64) snprintf(out, 64, "%s", id); else u_UCharsToChars(v, out, n + 1);
@@ -363,7 +363,7 @@ static void time_zones(Texts *t, USystemTimeZoneType type, const char *region)
     while (U_SUCCESS(e) && (s = uenum_next(u, NULL, &e))) { char b[64]; zone_name(s, b); if (strcmp(b, "Etc/Unknown") && strncmp(b, "SystemV", 7) && (strchr(b, '/') || !strcmp(b, "UTC"))) texts_add(t, b); }
     if (u) uenum_close(u);
 }
-/* A regiao que decide preferencias: -u-rg-, a da tag, -u-sd-; as que faltam o proprio ICU deduz. */
+/* The region that decides preferences: -u-rg-, the tag's, -u-sd-; ICU itself infers the missing ones. */
 static void region_preference(const char *tag, char *id, int size)
 {
     char v[64], r[8] = "", b[LOC_MAX]; UErrorCode e = U_ZERO_ERROR; int n;
@@ -377,7 +377,7 @@ static void region_preference(const char *tag, char *id, int size)
     if (!*r) return;
     n = (int)strcspn(tag, "-"); snprintf(b, sizeof b, "%.*s", n, tag); n = uloc_getScript(id, v, 16, &e); snprintf(id, size, "%s%s%s_%s", b, n ? "_" : "", n ? v : "", r);
 }
-static int text_direction(const char *id)   /* 1 = da direita para a esquerda; -1 = a escrita nao diz */
+static int text_direction(const char *id)   /* 1 = right to left; -1 = the script does not say */
 {
     char full[TAG_MAX], s[16] = ""; UErrorCode e = U_ZERO_ERROR; UScriptCode c = USCRIPT_INVALID_CODE; UChar sample[8];
     if (!uloc_getScript(id, s, sizeof s, &e)) { uloc_addLikelySubtags(id, full, sizeof full, &e); if (!uloc_getScript(full, s, sizeof s, &e)) return -1; }
@@ -423,7 +423,7 @@ static const JSCFunctionListEntry locale_proto[] = {
 };
 
 /* ---------- supportedValuesOf ---------- */
-/* As unidades simples da especificacao, em ordem. */
+/* The specification's simple units, in order. */
 static const char units[] = "acre|bit|byte|celsius|centimeter|day|degree|fahrenheit|fluid-ounce|foot|gallon|gigabit|gigabyte|gram|hectare|hour|inch|kilobit|kilobyte|kilogram|kilometer|liter|megabit|megabyte|meter|microsecond|mile|mile-scandinavian|milliliter|millimeter|millisecond|minute|month|nanosecond|ounce|percent|petabyte|pound|second|stone|terabit|terabyte|week|yard|year";
 static JSValue supported_values_of(JSContext *ctx, JSValueConst this_, int argc, JSValueConst *a)
 {

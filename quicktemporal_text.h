@@ -1,4 +1,4 @@
-/* Os textos ISO 8601 / RFC 9557 que Temporal le e escreve. */
+/* The ISO 8601 / RFC 9557 strings that Temporal reads and writes. */
 
 typedef struct {
     int has_date, has_year, has_time, z, has_offset, offset_seconds, has_zone, has_cal;
@@ -13,7 +13,7 @@ static int digits(const char **p, int n, int *out)
     int v = 0; const char *s = *p; for (int i = 0; i < n; i++) { if (!digit(s[i])) return 0; v = v * 10 + s[i] - '0'; } *p = s + n; *out = v; return 1;
 }
 static int range2(const char **p, int min, int max, int *out) { const char *s = *p; if (!digits(&s, 2, out) || *out < min || *out > max) return 0; *p = s; return 1; }
-static int fraction(const char **p, int *ns)   /* .123 ou ,123: de 1 a 9 digitos */
+static int fraction(const char **p, int *ns)   /* .123 or ,123: 1 to 9 digits */
 {
     const char *s = *p; int n = 0, v = 0; *ns = 0;
     if (*s != '.' && *s != ',') return 1;
@@ -70,7 +70,7 @@ static int parse_time(const char **p, TTime *t)
     }
     *t = x; *p = s; return 1;
 }
-static int parse_offset(const char **p, int64_t *ns, int *seconds)   /* seconds NULL: so ate os minutos */
+static int parse_offset(const char **p, int64_t *ns, int *seconds)   /* seconds NULL: only up to the minutes */
 {
     const char *s = *p; int h, m = 0, c = 0, f = 0, sep, neg = *s == '-';
     if (*s != '+' && *s != '-') return 0;
@@ -82,7 +82,7 @@ static int parse_offset(const char **p, int64_t *ns, int *seconds)   /* seconds 
     } else if (seconds) *seconds = 0;
     *ns = ((h * INT64_C(3600) + m * 60 + c) * 1000000000 + f) * (neg ? -1 : 1); *p = s; return 1;
 }
-/* O nome de um fuso: partes de letras, digitos e ._+- separadas por '/', ou +hh:mm */
+/* The name of a time zone: parts of letters, digits and ._+- separated by '/', or +hh:mm */
 static int parse_zone_name(const char **p, char *out)
 {
     const char *s = *p, *b = s; int64_t ns; int first = 1;
@@ -98,7 +98,7 @@ static int parse_zone_name(const char **p, char *out)
 static int parse_annotations(const char **p, Parsed *r)
 {
     const char *s = *p; int calendars = 0, critical_cal = 0;
-    if (*s == '[') {   /* o fuso, se houver, vem primeiro */
+    if (*s == '[') {   /* the zone, if any, comes first */
         const char *q = s + 1; if (*q == '!') q++;
         if (parse_zone_name(&q, r->zone) && *q == ']') { r->has_zone = 1; s = q + 1; }
     }
@@ -117,7 +117,7 @@ static int parse_annotations(const char **p, Parsed *r)
     if (calendars > 1 && critical_cal) return 0;
     *p = s; return 1;
 }
-enum { P_ZONED = 1, P_Z = 2, P_TIME = 4 };   /* exige o fuso entre colchetes; aceita Z; exige a hora */
+enum { P_ZONED = 1, P_Z = 2, P_TIME = 4 };   /* requires the zone in brackets; accepts Z; requires the time */
 static int parse_datetime(const char *s, Parsed *r, int flags)
 {
     memset(r, 0, sizeof *r);
@@ -140,7 +140,7 @@ static int parse_plain_time(const char *s, Parsed *r)
         r->has_time = 1; if (*s == '+' || *s == '-') { if (!parse_offset(&s, &r->offset, &r->offset_seconds)) goto other; r->has_offset = 1; }
         q = s;
         if (parse_annotations(&s, r) && !*s) {
-            if (digit(*b)) {   /* sem T, nao pode parecer um mes e dia nem um ano e mes */
+            if (digit(*b)) {   /* without T, it must not look like a month and day or a year and month */
                 const char *p = b; memset(&x, 0, sizeof x);
                 if (parse_month_day(&p, &x) && p == q) return 0;
                 p = b; if (parse_year_month(&p, &x) && p == q) return 0;
@@ -164,7 +164,7 @@ static int parse_plain_month_day(const char *s, Parsed *r)
     if (parse_month_day(&p, r) && parse_annotations(&p, r) && !*p) { r->has_year = 0; return iso_calendar(r); }
     return parse_datetime(s, r, 0);
 }
-/* P1Y2M3W4DT5H6M7.5S. dur: de anos a nanossegundos. */
+/* P1Y2M3W4DT5H6M7.5S. dur: from years to nanoseconds. */
 static int parse_duration(const char *s, double *dur)
 {
     static const char names[] = "ymwdhms"; int neg = 0, next = 0, any = 0, time = 0, i; memset(dur, 0, 10 * sizeof *dur);
@@ -194,8 +194,8 @@ static int parse_duration(const char *s, double *dur)
     return 1;
 }
 
-/* ---------- escrita ---------- */
-enum { P_AUTO = -1, P_MINUTE = -2 };   /* precisao dos segundos: 0 a 9 digitos, o que for preciso, ou nem os segundos */
+/* ---------- writing ---------- */
+enum { P_AUTO = -1, P_MINUTE = -2 };   /* the precision of the seconds: 0 to 9 digits, as many as needed, or no seconds at all */
 static char *put_year(char *o, int64_t y) { return o + (y < 0 || y > 9999 ? sprintf(o, "%c%06d", y < 0 ? '-' : '+', (int)(y < 0 ? -y : y)) : sprintf(o, "%04d", (int)y)); }
 static char *put_date(char *o, TDate d) { o = put_year(o, d.y); return o + sprintf(o, "-%02d-%02d", d.m, d.d); }
 static char *put_fraction(char *o, int ns, int precision)
@@ -210,7 +210,7 @@ static char *put_time(char *o, TTime t, int precision)
     o += sprintf(o, "%02d:%02d", t.h, t.mi); if (precision == P_MINUTE) return o;
     o += sprintf(o, ":%02d", t.s); return put_fraction(o, t.ms * 1000000 + t.us * 1000 + t.ns, precision);
 }
-static char *put_offset(char *o, int64_t ns, int seconds)   /* sem seconds, arredonda ao minuto */
+static char *put_offset(char *o, int64_t ns, int seconds)   /* without seconds, rounds to the minute */
 {
     int neg = ns < 0; int64_t a = neg ? -ns : ns; if (!seconds) a = (a + 30000000000) / 60000000000 * 60000000000;
     o += sprintf(o, "%c%02d:%02d", neg ? '-' : '+', (int)(a / 3600000000000), (int)(a / 60000000000 % 60));

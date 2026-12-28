@@ -1,2 +1,2 @@
-# Os testes comparam bytes: nada de trocar fins de linha.
+# The tests compare bytes: never convert line endings.
 * -text

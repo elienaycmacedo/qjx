@@ -1,8 +1,8 @@
-/* Opcoes, fusos, conversao de valores e as contas com duracoes: o que as classes usam. */
+/* Options, time zones, value conversion and duration arithmetic: what the classes use. */
 
-typedef struct { double d[4]; TInt time; } Internal;   /* InternalDurationRecord: anos, meses, semanas, dias; e o tempo em ns */
+typedef struct { double d[4]; TInt time; } Internal;   /* InternalDurationRecord: years, months, weeks, days; and the time in ns */
 
-/* ---------- objetos ---------- */
+/* ---------- objects ---------- */
 static JSClassID class_id(int kind) { return JS_GetTemporalClassID() + kind; }
 static Temporal *as(JSValueConst v, int kind) { return JS_GetClassID(v) == class_id(kind) ? JS_GetOpaque(v, class_id(kind)) : NULL; }
 static Temporal *as_any(JSValueConst v)
@@ -43,14 +43,14 @@ static JSValue make_zoned(JSContext *ctx, JSValueConst target, TInt ns, const ch
     Temporal t = { .kind = T_ZONED, .cal = (uint8_t)cal, .ns = ns }; if (!ns_valid(ns)) { out_of_range(ctx); return JS_EXCEPTION; } strcpy(t.u.zone, zone); return wrap(ctx, target, &t);
 }
 
-/* ---------- opcoes ---------- */
+/* ---------- options ---------- */
 static int opt_object(JSContext *ctx, JSValueConst v) { return JS_IsUndefined(v) || JS_IsObject(v) ? 0 : type_error(ctx, "options must be an object"); }
-static int option_text(JSContext *ctx, JSValueConst v, char *out)   /* 24 bytes; um texto longo ou com NUL nao e opcao nenhuma */
+static int option_text(JSContext *ctx, JSValueConst v, char *out)   /* 24 bytes; a long string or one with a NUL is no option at all */
 {
     size_t n; const char *s = JS_ToCStringLen(ctx, &n, v); if (!s) return -1;
     snprintf(out, 24, "%s", n != strlen(s) ? "?" : s); JS_FreeCString(ctx, s); return 0;
 }
-static int opt_text(JSContext *ctx, JSValueConst o, const char *name, char *out)   /* 24 bytes; 1 se a opcao veio */
+static int opt_text(JSContext *ctx, JSValueConst o, const char *name, char *out)   /* 24 bytes; 1 if the option was given */
 {
     JSValue v; int r; *out = 0; if (JS_IsUndefined(o)) return 0;
     v = JS_GetPropertyStr(ctx, o, name); if (JS_IsException(v)) return -1; if (JS_IsUndefined(v)) return 0;
@@ -107,7 +107,7 @@ static int opt_digits(JSContext *ctx, JSValueConst o, int *out)
     JS_ToFloat64(ctx, &d, v); JS_FreeValue(ctx, v); if (!isfinite(d) || floor(d) < 0 || floor(d) > 9) return range_error(ctx, "fractionalSecondDigits must be auto or 0 to 9");
     *out = (int)floor(d); return 0;
 }
-/* ToSecondsStringPrecisionRecord: precisao do texto e o passo do arredondamento, em ns */
+/* ToSecondsStringPrecisionRecord: the precision of the string and the rounding increment, in ns */
 static int seconds_precision(JSContext *ctx, int unit, int digits, int *precision, int64_t *step)
 {
     static const int64_t ten[] = { 1000000000, 100000000, 10000000, 1000000, 100000, 10000, 1000, 100, 10, 1 };
@@ -134,7 +134,7 @@ static int difference_settings(JSContext *ctx, JSValueConst o, int since, int ma
     return unit_max[s->smallest] ? check_increment(ctx, s->inc, unit_max[s->smallest], 0) : 0;
 }
 
-/* ---------- fusos ---------- */
+/* ---------- time zones ---------- */
 static int zone_fixed(const char *z, int64_t *ns)
 {
     *ns = 0; if (*z == '+' || *z == '-') return parse_offset(&z, ns, NULL); return !strcmp(z, "UTC");
@@ -148,7 +148,7 @@ static int zone_offset(JSContext *ctx, const char *z, TInt ns, int64_t *off)
 }
 static int zone_local(JSContext *ctx, const char *z, TInt ns, TDate *d, TTime *t) { int64_t off; if (zone_offset(ctx, z, ns, &off)) return -1; ns_utc(i_add(ns, i_of(off)), d, t); return 0; }
 static int check_ns(JSContext *ctx, TInt ns) { return ns_valid(ns) ? 0 : out_of_range(ctx); }
-static int zone_possible(JSContext *ctx, const char *z, TInt utc, TInt *out)   /* GetPossibleEpochNanoseconds, do menor ao maior; quantos, ou -1 */
+static int zone_possible(JSContext *ctx, const char *z, TInt utc, TInt *out)   /* GetPossibleEpochNanoseconds, from smallest to largest; how many, or -1 */
 {
     int64_t off, o[3]; int n = 0, i; const JSTemporalHost *h = host_of(ctx);
     if (zone_fixed(z, &off)) { out[0] = i_sub(utc, i_of(off)); return check_ns(ctx, out[0]) ? -1 : 1; }
@@ -224,7 +224,7 @@ static int zone_from_text(JSContext *ctx, const char *s, char *out, int iso)
     }
     JS_ThrowRangeError(ctx, "invalid time zone: %s", s); return -1;
 }
-static const char *get_text(JSContext *ctx, JSValueConst v, const char *what)   /* so textos; TypeError para o resto */
+static const char *get_text(JSContext *ctx, JSValueConst v, const char *what)   /* strings only; TypeError for the rest */
 {
     if (!JS_IsString(v)) { JS_ThrowTypeError(ctx, "%s must be a string", what); return NULL; }
     return to_text(ctx, v, what);
@@ -242,9 +242,9 @@ static int zone_equal(JSContext *ctx, const char *a, const char *b)
     return *a != '+' && *a != '-' && *b != '+' && *b != '-' && h && h->zone_same(ctx, a, b);
 }
 
-/* ---------- calendario de um valor ---------- */
+/* ---------- the calendar of a value ---------- */
 static int cal_from_parsed(JSContext *ctx, const Parsed *r) { return r->has_cal ? cal_find(ctx, r->cal) : TCAL_ISO; }
-static int cal_from_value(JSContext *ctx, JSValueConst v)   /* ToTemporalCalendarIdentifier; -1 com excecao */
+static int cal_from_value(JSContext *ctx, JSValueConst v)   /* ToTemporalCalendarIdentifier; -1 with an exception */
 {
     Temporal *t = as_any(v); const char *s; Parsed r; int c;
     if (has_calendar(t)) return t->cal;
@@ -252,7 +252,7 @@ static int cal_from_value(JSContext *ctx, JSValueConst v)   /* ToTemporalCalenda
     if (parse_datetime(s, &r, P_Z) || parse_plain_time(s, &r) || parse_plain_year_month(s, &r) || parse_plain_month_day(s, &r)) c = cal_from_parsed(ctx, &r); else c = cal_find(ctx, s);
     JS_FreeCString(ctx, s); return c;
 }
-static int cal_argument(JSContext *ctx, JSValueConst v)   /* o calendario passado a um construtor */
+static int cal_argument(JSContext *ctx, JSValueConst v)   /* the calendar passed to a constructor */
 {
     const char *s; int c; if (JS_IsUndefined(v)) return TCAL_ISO; if (!(s = get_text(ctx, v, "calendar"))) return -1; c = cal_find(ctx, s); JS_FreeCString(ctx, s); return c;
 }
@@ -264,7 +264,7 @@ static int cal_of_object(JSContext *ctx, JSValueConst o)   /* GetTemporalCalenda
 }
 static int bad_text(JSContext *ctx, const char *s, const char *what) { JS_ThrowRangeError(ctx, "cannot parse %s: %s", what, s); JS_FreeCString(ctx, s); return -1; }
 
-/* ---------- valor -> data, hora... ---------- */
+/* ---------- value -> date, time... ---------- */
 static int to_date(JSContext *ctx, JSValueConst v, JSValueConst options, TDate *d, int *cal)   /* ToTemporalDate */
 {
     int reject; TTime h; Fields f; Parsed r; const char *s; Temporal *t;
@@ -368,9 +368,9 @@ static int to_zoned(JSContext *ctx, JSValueConst v, JSValueConst options, Tempor
     memset(out, 0, sizeof *out); out->kind = T_ZONED; out->cal = (uint8_t)cal; out->ns = ns; strcpy(out->u.zone, zone); return 0;
 }
 
-/* ---------- duracoes ---------- */
+/* ---------- durations ---------- */
 static const char *const dur_names[] = { "years", "months", "weeks", "days", "hours", "minutes", "seconds", "milliseconds", "microseconds", "nanoseconds" };
-static TInt dur_time(const double *d, int from)   /* de uma unidade em diante, em ns */
+static TInt dur_time(const double *d, int from)   /* from a unit on, in ns */
 {
     TInt t = i_of(0); for (int i = from; i < 10; i++) t = i_add(t, i_mul64(i_of_double(d[i]), unit_ns[i])); return t;
 }
@@ -394,7 +394,7 @@ static Internal dur_internal(const double *d) { Internal r = { { d[0], d[1], d[2
 static Internal dur_internal_24(const double *d) { Internal r = { { d[0], d[1], d[2], 0 }, dur_time(d, U_DAY) }; return r; }
 static int internal_sign(const Internal *r) { for (int i = 0; i < 4; i++) if (r->d[i]) return r->d[i] < 0 ? -1 : 1; return i_sign(r->time); }
 static int check_time(JSContext *ctx, TInt t) { return i_cmp(i_abs(t), dur_max()) < 0 ? 0 : dur_invalid(ctx); }
-static void dur_from_internal(const Internal *r, int largest, double *d)   /* TemporalDurationFromInternal; a validade fica para quem cria */
+static void dur_from_internal(const Internal *r, int largest, double *d)   /* TemporalDurationFromInternal; validity is up to the creator */
 {
     TInt a = i_abs(r->time), q; int s = i_sign(r->time), i; memset(d, 0, 10 * sizeof *d); memcpy(d, r->d, sizeof r->d);
     for (i = largest <= U_DAY ? U_DAY : largest; i < 10; i++) { q = i_div(a, i_of(unit_ns[i]), &a); d[i] += s * i_double(q); }
@@ -403,7 +403,7 @@ static JSValue internal_duration(JSContext *ctx, const Internal *r, int largest,
 {
     double d[10]; dur_from_internal(r, largest, d); if (negate) for (int i = 0; i < 10; i++) d[i] = -d[i]; return make_duration(ctx, JS_UNDEFINED, d);
 }
-static int read_duration(JSContext *ctx, JSValueConst o, double *d)   /* ToTemporalPartialDurationRecord sobre d */
+static int read_duration(JSContext *ctx, JSValueConst o, double *d)   /* ToTemporalPartialDurationRecord over d */
 {
     static const uint8_t order[] = { 3, 4, 8, 7, 5, 1, 9, 6, 2, 0 }; int any = 0;
     if (!JS_IsObject(o)) return type_error(ctx, "duration must be an object");
@@ -425,8 +425,8 @@ static int to_duration(JSContext *ctx, JSValueConst v, double *d)
     JS_FreeCString(ctx, s); return 0;
 }
 
-/* ---------- diferencas e arredondamento relativo a uma data ---------- */
-typedef struct { TDate d; TTime t; const char *zone; int cal; } Origin;   /* zone NULL: sem fuso */
+/* ---------- differences and rounding relative to a date ---------- */
+typedef struct { TDate d; TTime t; const char *zone; int cal; } Origin;   /* zone NULL: no time zone */
 static int origin_epoch(JSContext *ctx, const Origin *o, TDate d, TInt *ns) { if (o->zone) return zone_epoch(ctx, o->zone, d, o->t, D_COMPATIBLE, ns); *ns = utc_ns(d, o->t); return 0; }
 static int day_shift(JSContext *ctx, TDate d, int64_t n, TDate *out) { return day_to_iso(ctx, date_days(d) + n, out); }
 
@@ -434,7 +434,7 @@ static int window_side(JSContext *ctx, const Origin *o, const double *d, int zer
 {
     TDate t; if (zero) { *ns = origin; return 0; } return cal_add(ctx, o->cal, o->d, d, 0, &t) || origin_epoch(ctx, o, t, ns) ? -1 : 0;
 }
-/* NudgeToCalendarUnit; total: num / den, sem perda */
+/* NudgeToCalendarUnit; total: num / den, without loss */
 static int nudge_calendar(JSContext *ctx, int sign, Internal *r, TInt origin, TInt dest, const Origin *o, int64_t inc, int unit, int mode, TInt *nudged, int *expand, double *total)
 {
     double a[4] = { 0 }, b[4], w; int64_t r1, r2, v; int shift, up, i; TInt s, e, num, den;
@@ -497,7 +497,7 @@ static int difference_datetime(JSContext *ctx, const Origin *o, TDate d, TTime t
     if (largest > U_DAY) { r->time = i_add(r->time, i_mul64(i_of(DAY_NS), (int64_t)r->d[3])); r->d[3] = 0; }
     return 0;
 }
-static int difference_datetime_run(JSContext *ctx, const Origin *o, TDate d, TTime t, const Settings *st, int unit, Internal *r, double *total)   /* ...WithRounding, ou ...WithTotal */
+static int difference_datetime_run(JSContext *ctx, const Origin *o, TDate d, TTime t, const Settings *st, int unit, Internal *r, double *total)   /* ...WithRounding, or ...WithTotal */
 {
     memset(r, 0, sizeof *r); if (total) *total = 0;
     if (!date_cmp(o->d, d) && !time_cmp(o->t, t)) return 0;
@@ -506,7 +506,7 @@ static int difference_datetime_run(JSContext *ctx, const Origin *o, TDate d, TTi
     if (total) return total_relative(ctx, r, utc_ns(o->d, o->t), utc_ns(d, t), o, unit, total);
     return st->smallest == U_NS && st->inc == 1 ? 0 : round_relative(ctx, r, utc_ns(o->d, o->t), utc_ns(d, t), o, st);
 }
-static int difference_zoned(JSContext *ctx, Origin *o, TInt a, TInt b, int largest, Internal *r)   /* DifferenceZonedDateTime; preenche a data de o */
+static int difference_zoned(JSContext *ctx, Origin *o, TInt a, TInt b, int largest, Internal *r)   /* DifferenceZonedDateTime; fills in the date of o */
 {
     TDate d, m = { 0 }; TTime t; int sign = i_cmp(b, a), k = 0, max = sign > 0 ? 2 : 1; int64_t n; TInt x;
     memset(r, 0, sizeof *r); if (zone_local(ctx, o->zone, a, &o->d, &o->t)) return -1; if (!sign) return 0;
@@ -545,7 +545,7 @@ static int round_datetime(TDate *d, TTime *t, int64_t inc, int unit, int mode)  
     TInt n = i_round(i_of(time_ns(*t)), i_mul64(i_of(unit_ns[unit]), inc), mode); int64_t days; add_time(midnight, n, t, &days); *d = days_date(date_days(*d) + days); return datetime_valid(*d, *t);
 }
 
-/* relativeTo: 0 nao veio, 1 data (out->date, out->cal), 2 data com fuso */
+/* relativeTo: 0 not given, 1 a date (out->date, out->cal), 2 a date with a zone */
 static int opt_relative(JSContext *ctx, JSValueConst o, Temporal *out)
 {
     JSValue v; Temporal *t; Fields f; Parsed r; const char *s; char zone[ZONE_MAX] = ""; TDate d; TTime h = { 0 }; int cal, has_time = 1, behaviour = B_OPTION, minutes = 0, ret = -1; int64_t offset = 0;

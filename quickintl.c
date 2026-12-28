@@ -1,5 +1,5 @@
-/* Intl (ECMA-402) sobre a API C do ICU. Uma so unidade de compilacao: as partes ficam nos quickintl_*.h.
-   Sem estado global: tudo pertence ao contexto (prototipos) ou ao objeto (formatadores do ICU). */
+/* Intl (ECMA-402) over the C API of ICU. A single compilation unit: the parts live in quickintl_*.h.
+   No global state: everything belongs to the context (prototypes) or to the object (ICU formatters). */
 #include <math.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -26,27 +26,27 @@
 
 #define TAG(s) JS_PROP_STRING_DEF("[Symbol.toStringTag]", s, JS_PROP_CONFIGURABLE)
 #define countof(x) (sizeof(x) / sizeof((x)[0]))
-enum { I_COLLATOR, I_NUMBER, I_PLURAL, I_DATE, I_RELATIVE, I_LIST, I_NAMES, I_SEGMENTER, I_DURATION, I_LOCALE, I_SEGMENTS, I_SEGMENT_ITER, I_COUNT, I_CACHE, I_ITERATOR };   /* os tres ultimos nao sao classes: o simbolo legado, os formatadores guardados e Symbol.iterator */
+enum { I_COLLATOR, I_NUMBER, I_PLURAL, I_DATE, I_RELATIVE, I_LIST, I_NAMES, I_SEGMENTER, I_DURATION, I_LOCALE, I_SEGMENTS, I_SEGMENT_ITER, I_COUNT, I_CACHE, I_ITERATOR };   /* the last three are not classes: the legacy symbol, the cached formatters and Symbol.iterator */
 static JSClassID intl_id(int kind) { return JS_GetIntlClassID() + kind; }
 int quickintl_canonicalize(const char *tag, char *out, int size);
 
-/* ---------- valores e opcoes ---------- */
-#define TAG_MAX 1024   /* tag inteira, com extensoes */
-#define LOC_MAX 160    /* idioma-escrita-regiao e as chaves -u- que valem */
+/* ---------- values and options ---------- */
+#define TAG_MAX 1024   /* the whole tag, with extensions */
+#define LOC_MAX 160    /* language-script-region and the -u- keys that apply */
 enum { NONE = -1, FAIL = -2 };
 
 static void put(JSContext *ctx, JSValue o, const char *k, JSValue v) { JS_DefinePropertyValueStr(ctx, o, k, v, JS_PROP_C_W_E); }
 static void put_str(JSContext *ctx, JSValue o, const char *k, const char *s) { put(ctx, o, k, JS_NewString(ctx, s)); }
 static JSValue u16(JSContext *ctx, const UChar *s, int n) { return JS_NewStringUTF16(ctx, (const uint16_t *)s, n); }
 static JSValue icu_error(JSContext *ctx, UErrorCode e) { return e == U_MEMORY_ALLOCATION_ERROR ? JS_ThrowOutOfMemory(ctx) : JS_ThrowRangeError(ctx, "ICU: %s", u_errorName(e)); }
-/* GetOptionsObject; com coerce, CoerceOptionsToObject */
+/* GetOptionsObject; with coerce, CoerceOptionsToObject */
 static JSValue options_object(JSContext *ctx, JSValueConst v, int coerce)
 {
     if (JS_IsUndefined(v)) return JS_NewObjectProto(ctx, JS_NULL);
     if (JS_IsObject(v)) return JS_DupValue(ctx, v);
     return coerce ? JS_ToObject(ctx, v) : JS_ThrowTypeError(ctx, "options argument is not an object or undefined");
 }
-/* Uma lista de nomes e um texto so, "a|b|c"; as funcoes trabalham com a posicao. */
+/* A list of names is a single string, "a|b|c"; the functions work with the position. */
 static int enum_find(const char *list, const char *s, size_t n)
 {
     for (int i = 0; ; i++) {
@@ -56,7 +56,7 @@ static int enum_find(const char *list, const char *s, size_t n)
         list = e + 1;
     }
 }
-static const char *enum_name(const char *list, int i, char *buf)   /* buf de pelo menos 32 */
+static const char *enum_name(const char *list, int i, char *buf)   /* buf of at least 32 */
 {
     const char *e; for (; i; i--) list = strchr(list, '|') + 1;
     e = strchr(list, '|'); snprintf(buf, 32, "%.*s", (int)(e ? e - list : (int)strlen(list)), list); return buf;
@@ -70,7 +70,7 @@ static int enum_error(JSContext *ctx, const char *name, const char *list)   /* x
     for (i = 0; i < count; i++) n += snprintf(m + n, sizeof m - n, "%s\"%s\"", !i ? "" : i < count - 1 ? ", " : count > 2 ? ", or " : " or ", enum_name(list, i, b));
     JS_ThrowRangeError(ctx, "%s", m); return FAIL;
 }
-/* Texto de uma opcao: NULL e *err = 0 se for undefined. Liberar com JS_FreeCString. */
+/* The string of an option: NULL and *err = 0 if it is undefined. Free it with JS_FreeCString. */
 static const char *opt_text(JSContext *ctx, JSValueConst o, const char *name, int *err)
 {
     JSValue v = JS_GetPropertyStr(ctx, o, name); const char *s = NULL; size_t n;
@@ -90,7 +90,7 @@ static int opt_bool(JSContext *ctx, JSValueConst o, const char *name, int def)
     if (JS_IsException(v)) return FAIL;
     b = JS_IsUndefined(v) ? def : JS_ToBool(ctx, v); JS_FreeValue(ctx, v); return b;
 }
-static int number_in(JSContext *ctx, JSValue v, const char *name, int min, int max, int def)   /* DefaultNumberOption; consome v */
+static int number_in(JSContext *ctx, JSValue v, const char *name, int min, int max, int def)   /* DefaultNumberOption; consumes v */
 {
     double d;
     if (JS_IsException(v)) return FAIL;
@@ -103,7 +103,7 @@ static int number_in(JSContext *ctx, JSValue v, const char *name, int min, int m
 static int opt_num(JSContext *ctx, JSValueConst o, const char *name, int min, int max, int def) { return number_in(ctx, JS_GetPropertyStr(ctx, o, name), name, min, max, def); }
 
 static int by_text(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
-/* Lista de textos que vira um array JS, ordenada e sem repeticao se pedido. */
+/* A list of strings that becomes a JS array, sorted and without duplicates if asked. */
 typedef struct { char **s; int n, max, oom; } Texts;
 static void texts_add(Texts *t, const char *s)
 {
@@ -111,7 +111,7 @@ static void texts_add(Texts *t, const char *s)
     if ((t->s[t->n] = malloc(strlen(s) + 1))) strcpy(t->s[t->n++], s); else t->oom = 1;
 }
 static void texts_free(Texts *t) { while (t->n) free(t->s[--t->n]); free(t->s); memset(t, 0, sizeof *t); }
-static JSValue texts_array(JSContext *ctx, Texts *t, int sort)   /* consome t */
+static JSValue texts_array(JSContext *ctx, Texts *t, int sort)   /* consumes t */
 {
     JSValue a = t->oom ? JS_ThrowOutOfMemory(ctx) : JS_NewArray(ctx); int k = 0;
     if (sort && t->n) qsort(t->s, t->n, sizeof *t->s, by_text);
@@ -125,8 +125,8 @@ static JSValue texts_array(JSContext *ctx, Texts *t, int sort)   /* consome t */
 #include "quickintl_text.h"
 #include "quickintl_duration.h"
 
-/* ---------- registro ---------- */
-typedef struct { const char *name; int len; JSCFunction *ctor; const JSCFunctionListEntry *proto, *statics; uint8_t nproto, nstatics; JSClassFinalizer *fin; JSClassGCMark *mark; int call; } Service;   /* call: vale sem new */
+/* ---------- registration ---------- */
+typedef struct { const char *name; int len; JSCFunction *ctor; const JSCFunctionListEntry *proto, *statics; uint8_t nproto, nstatics; JSClassFinalizer *fin; JSClassGCMark *mark; int call; } Service;   /* call: allowed without new */
 static const Service services[I_COUNT] = {
     [I_LOCALE] = { "Locale", 1, locale_new, locale_proto, NULL, countof(locale_proto), 0, locale_free },
     [I_NUMBER] = { "NumberFormat", 0, number_new, number_proto, supported_of_number, countof(number_proto), 1, number_free, number_mark, 1 },
@@ -144,7 +144,7 @@ static const JSCFunctionListEntry intl_funcs[] = {
     JS_CFUNC_DEF("getCanonicalLocales", 1, get_canonical_locales),
     JS_CFUNC_DEF("supportedValuesOf", 1, supported_values_of), TAG("Intl"),
 };
-/* Os metodos que ja existem no motor e que a ECMA-402 redefine. */
+/* The methods that already exist in the engine and that ECMA-402 redefines. */
 static const struct { const char *owner, *name; JSCFunctionMagic *f; uint8_t len, magic; } methods[] = {
     { "Number", "toLocaleString", number_locale_string, 0, 0 }, { "BigInt", "toLocaleString", number_locale_string, 0, 1 },
     { "Date", "toLocaleString", date_locale_string, 0, 0 }, { "Date", "toLocaleDateString", date_locale_string, 0, 1 }, { "Date", "toLocaleTimeString", date_locale_string, 0, 2 },

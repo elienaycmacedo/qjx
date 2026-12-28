@@ -1,16 +1,16 @@
-/* Intl.DateTimeFormat e os toLocale*String de Date. */
+/* Intl.DateTimeFormat and the toLocale*String methods of Date. */
 #include "unicode/udat.h"
 #include "unicode/udateintervalformat.h"
 #include "unicode/ufieldpositer.h"
 
-/* ---------- fusos ---------- */
-/* O nome como a IANA o escreve, ou "+hh:mm"; em icu, como o ICU o entende. */
-static int zone_listed(const char *s)   /* o nome do ICU e tambem da IANA? */
+/* ---------- time zones ---------- */
+/* The name as the IANA writes it, or "+hh:mm"; in icu, as ICU understands it. */
+static int zone_listed(const char *s)   /* is the ICU name also an IANA one? */
 {
-    static const char iana[] = "CET|EET|EST|GMT|HST|MET|MST|PRC|ROC|ROK|UCT|UTC|WET";   /* os outros nomes de tres letras sao so do ICU */
+    static const char iana[] = "CET|EET|EST|GMT|HST|MET|MST|PRC|ROC|ROK|UCT|UTC|WET";   /* the other three-letter names are ICU only */
     return !(strlen(s) == 3 && enum_find(iana, s, 3) < 0) && strncmp(s, "SystemV/", 8) && strcmp(s, "Etc/Unknown");
 }
-static int zone_find(const char *s, char *out, char *icu)   /* os dois de 64 */
+static int zone_find(const char *s, char *out, char *icu)   /* both of 64 */
 {
     UErrorCode e = U_ZERO_ERROR; UEnumeration *u; const char *z; int found = 0;
     if (*s == '+' || *s == '-') {
@@ -37,11 +37,11 @@ static void zone_default(JSContext *ctx, char *out, char *icu)
 
 #include "quickintl_temporal.h"
 
-/* ---------- fuso local de Date ---------- */
-/* Um por runtime. Entre duas mudancas de hora a diferenca e a mesma: guarda o ultimo trecho. */
-typedef struct { UCalendar *c; char own[64]; uint32_t seen; double from, to; int offset, dst, failed; struct { char id[TAG_MAX]; UDateTimePatternGenerator *g; } pg[4]; unsigned next; TemporalData temporal; } LocalZone;   /* pg: abrir um gerador de padroes custa centenas de microssegundos */
-/* O fuso pedido vale para o processo inteiro, como a variavel TZ: vazio e o do sistema. Cada runtime guarda uma copia
-   (own) e a renova quando zone_change anda. */
+/* ---------- the local time zone of Date ---------- */
+/* One per runtime. Between two clock changes the offset is the same: the last span is kept. */
+typedef struct { UCalendar *c; char own[64]; uint32_t seen; double from, to; int offset, dst, failed; struct { char id[TAG_MAX]; UDateTimePatternGenerator *g; } pg[4]; unsigned next; TemporalData temporal; } LocalZone;   /* pg: opening a pattern generator costs hundreds of microseconds */
+/* The requested zone applies to the whole process, like the TZ variable: empty is the system's. Each runtime keeps a copy
+   (own) and renews it when zone_change moves. */
 static char zone_asked[64]; static _Atomic(uint32_t) zone_change; static _Atomic(int) zone_busy;
 static void zone_lock(void) { while (atomic_exchange(&zone_busy, 1)) ; }
 static void zone_unlock(void) { atomic_store(&zone_busy, 0); }
@@ -53,17 +53,17 @@ int JS_SetLocalZone(const char *name)
     else {
         for (; name[n]; n++) if (n > 62 || (unsigned char)name[n] > 126) return 0;
         u_charsToUChars(name, u, n + 1); n = ucal_getCanonicalTimeZoneID(u, n, v, 64, &known, &e); if (U_FAILURE(e) || n >= 64) return 0;
-        if (!known) n = 0;   /* GMT+3 e parecidos: UTC, como no Bun */
+        if (!known) n = 0;   /* GMT+3 and the like: UTC, as in Bun */
     }
     if (n) u_UCharsToChars(v, s, n); s[n] = 0;
     if (name && *name && (!n || !zone_listed(s) || !strcmp(s, "GMT") || !strcmp(s, "Etc/GMT"))) strcpy(s, "UTC");
     for (n = 0; n < 4; n++) if (!strcmp(s, old[n][0])) strcpy(s, old[n][1]);
     zone_lock(); strcpy(zone_asked, s); atomic_fetch_add(&zone_change, 1); zone_unlock(); return 1;
 }
-static void zone_ask(LocalZone *z)   /* antes de usar z */
+static void zone_ask(LocalZone *z)   /* before using z */
 {
     uint32_t now = atomic_load(&zone_change);
-    if (!now) {   /* o primeiro uso do processo: vale a variavel TZ */
+    if (!now) {   /* the first use in the process: the TZ variable applies */
         const char *s = getenv("TZ"); if (!s || !*s || !JS_SetLocalZone(s)) { zone_lock(); if (!atomic_load(&zone_change)) atomic_store(&zone_change, 1); zone_unlock(); }
         now = atomic_load(&zone_change);
     }
@@ -71,7 +71,7 @@ static void zone_ask(LocalZone *z)   /* antes de usar z */
     zone_lock(); strcpy(z->own, zone_asked); z->seen = atomic_load(&zone_change); zone_unlock();
     if (z->c) ucal_close(z->c); z->c = NULL; z->failed = 0; z->from = z->to = 0;
 }
-static int local_zone(LocalZone *z, double t)   /* prepara o trecho de t, em UTC */
+static int local_zone(LocalZone *z, double t)   /* prepares the span of t, in UTC */
 {
     UErrorCode e = U_ZERO_ERROR; UDate d;
     zone_ask(z); if (t >= z->from && t < z->to) return 1;
@@ -86,7 +86,7 @@ static int64_t zone_offset(void *p, int64_t ms, bool local)
 {
     LocalZone *z = p; double t = ms > 8650000000000000 ? 8.65e15 : ms < -8650000000000000 ? -8.65e15 : (double)ms; UErrorCode e = U_ZERO_ERROR; int32_t raw, dst;
     if (!local) return local_zone(z, t) ? z->offset : 0;
-    zone_ask(z); if (z->to > z->from && t - z->offset >= z->from + 864e5 && t - z->offset < z->to - 864e5) return z->offset;   /* longe das mudancas */
+    zone_ask(z); if (z->to > z->from && t - z->offset >= z->from + 864e5 && t - z->offset < z->to - 864e5) return z->offset;   /* far from the changes */
     if (!local_zone(z, t)) return 0;
     ucal_setMillis(z->c, t, &e); ucal_getTimeZoneOffsetFromLocal(z->c, UCAL_TZ_LOCAL_FORMER, UCAL_TZ_LOCAL_FORMER, &raw, &dst, &e); return U_FAILURE(e) ? 0 : raw + dst;
 }
@@ -97,7 +97,7 @@ static int zone_text(void *p, int64_t ms, uint16_t *out, int size)
     n = ucal_getTimeZoneDisplayName(z->c, z->dst ? UCAL_DST : UCAL_STANDARD, uloc_getDefault(), (UChar *)out, size, &e); return U_FAILURE(e) || n >= size ? 0 : n;
 }
 static void zone_free(void *p) { LocalZone *z = p; if (z->c) ucal_close(z->c); for (int i = 0; i < 4; i++) if (z->pg[i].g) udatpg_close(z->pg[i].g); temporal_free(&z->temporal); free(z); }
-static UDateTimePatternGenerator *patterns(JSContext *ctx, const char *id, UErrorCode *e)   /* pertence ao runtime */
+static UDateTimePatternGenerator *patterns(JSContext *ctx, const char *id, UErrorCode *e)   /* belongs to the runtime */
 {
     LocalZone *z = JS_GetTimeZoneOpaque(JS_GetRuntime(ctx)); int i;
     for (i = 0; i < 4; i++) if (z->pg[i].g && !strcmp(z->pg[i].id, id)) return z->pg[i].g;
@@ -110,7 +110,7 @@ static const char *own_zone(JSContext *ctx) { LocalZone *z = JS_GetTimeZoneOpaqu
 static const JSTimeZone local_time = { zone_offset, zone_text, zone_free };
 static void use_local_zone(JSRuntime *rt) { LocalZone *z = calloc(1, sizeof *z); if (z && !JS_SetTimeZone(rt, &local_time, z)) free(z); }
 
-/* ---------- componentes ---------- */
+/* ---------- components ---------- */
 static const char hour_cycles[] = "h11|h12|h23|h24", date_styles[] = "full|long|medium|short";
 enum { D_WEEKDAY, D_ERA, D_YEAR, D_MONTH, D_DAY, D_PERIOD, D_HOUR, D_MINUTE, D_SECOND, D_FRACTION, D_ZONE, D_COUNT };
 static const struct { const char *name, *list, *skeleton; } comps[D_COUNT] = {
@@ -121,8 +121,8 @@ static const struct { const char *name, *list, *skeleton; } comps[D_COUNT] = {
 };
 #define PATTERN 512
 typedef struct {
-    char locale[LOC_MAX], id[TAG_MAX], cal[40], nu[40], zone[64], tz[64]; int comp[D_COUNT], want[D_COUNT], hc, date, time, islamic, h12, cycle;   /* islamic: mostra a era de um calendario da Hegira; want, h12 e cycle: o que foi pedido */
-    UChar pattern[PATTERN]; UDateFormat *f; UDateIntervalFormat *rf; UFormattedDateInterval *rr; JSValue bound; void *temporal[T_COUNT];   /* os formatos para cada classe de Temporal */
+    char locale[LOC_MAX], id[TAG_MAX], cal[40], nu[40], zone[64], tz[64]; int comp[D_COUNT], want[D_COUNT], hc, date, time, islamic, h12, cycle;   /* islamic: shows the era of a Hijri calendar; want, h12 and cycle: what was requested */
+    UChar pattern[PATTERN]; UDateFormat *f; UDateIntervalFormat *rf; UFormattedDateInterval *rr; JSValue bound; void *temporal[T_COUNT];   /* the formats for each Temporal class */
 } DateFormat;
 static void date_clear(JSRuntime *rt, DateFormat *f)
 {
@@ -134,14 +134,14 @@ static void date_clear(JSRuntime *rt, DateFormat *f)
 static void date_free(JSRuntime *rt, JSValueConst v) { date_clear(rt, JS_GetOpaque(v, intl_id(I_DATE))); }
 static void date_mark(JSRuntime *rt, JSValueConst v, JS_MarkFunc *mark) { DateFormat *f = JS_GetOpaque(v, intl_id(I_DATE)); if (f) JS_MarkValue(rt, f->bound, mark); }
 static int hour_cycle(int c) { return c == 'K' ? 0 : c == 'h' ? 1 : c == 'H' ? 2 : c == 'k' ? 3 : NONE; }
-/* Percorre as letras do padrao, fora das aspas; hc >= 0 troca a letra da hora. Devolve o ciclo encontrado. */
+/* Walks the letters of the pattern, outside quotes; hc >= 0 replaces the hour letter. Returns the cycle found. */
 static int pattern_hours(UChar *p, int hc)
 {
     int quoted = 0, found = NONE;
     for (; *p; p++) if (*p == '\'') quoted = !quoted; else if (!quoted && hour_cycle(*p) >= 0) { if (hc >= 0) *p = "KhHk"[hc]; found = hour_cycle(*p); }
     return found;
 }
-static void pattern_read(DateFormat *f)   /* o que o padrao mostra de fato */
+static void pattern_read(DateFormat *f)   /* what the pattern actually shows */
 {
     static const char same[] = "LMcEeEHhkhKhbB"; const UChar *p = f->pattern; int quoted = 0, n, i, era = f->comp[D_ERA], period = f->comp[D_PERIOD]; char run[8]; const char *q;
     for (i = 0; i < D_COUNT; i++) f->comp[i] = NONE;
@@ -154,10 +154,10 @@ static void pattern_read(DateFormat *f)   /* o que o padrao mostra de fato */
         i = n > 5 ? 5 : n; if (c == 'h') { c = 'j'; if (i > 2) i = 2; } if ((c == 'y' || c == 'd' || c == 'm' || c == 's') && i > 2) i = 1; if ((c == 'G' || c == 'B' || c == 'z') && i < 4) i = 1; if (c == 'E' && i < 3) i = 3;
         memset(run, c, i); for (int k = 0; k < D_COUNT; k++) { int at = enum_find(comps[k].skeleton, run, i); if (at >= 0) f->comp[k] = at; }
     }
-    if (era >= 0 && f->comp[D_ERA] >= 0) f->comp[D_ERA] = era;   /* a largura pedida, como no Bun: o padrao de algumas localidades so tem a estreita */
-    if (f->comp[D_PERIOD] < 0) f->comp[D_PERIOD] = period;   /* pedido, mas sem lugar nas 24 horas: o test262 quer ve-lo em resolvedOptions */
+    if (era >= 0 && f->comp[D_ERA] >= 0) f->comp[D_ERA] = era;   /* the requested width, as in Bun: some locales' patterns only have the narrow one */
+    if (f->comp[D_PERIOD] < 0) f->comp[D_PERIOD] = period;   /* requested, but with no place in 24 hours: test262 wants to see it in resolvedOptions */
 }
-/* Resolve as opcoes nos campos e no padrao. need e def: DATE, TIME ou os dois (any/all). */
+/* Resolves the options into fields and the pattern. need and def: DATE, TIME or both (any/all). */
 enum { DATE = 1, TIME = 2 };
 static int date_build(JSContext *ctx, DateFormat *f, const char *keep)
 {
@@ -166,17 +166,17 @@ static int date_build(JSContext *ctx, DateFormat *f, const char *keep)
         f->f = udat_open(f->time, f->date, f->id, NULL, 0, NULL, 0, &e); if (U_SUCCESS(e)) udat_toPattern(f->f, 0, f->pattern, PATTERN, &e);
         if (f->f) { udat_close(f->f); f->f = NULL; }
         i = pattern_hours(f->pattern, NONE); n = hour12 >= 0 ? hour12 : hc >= 0 ? hc < 2 : NONE;
-        if (i >= 0 && n >= 0 && n != (i < 2)) {   /* 12 x 24 horas muda mais que a letra: refaz pelo esqueleto */
+        if (i >= 0 && n >= 0 && n != (i < 2)) {   /* 12 vs 24 hours changes more than the letter: rebuilds from the skeleton */
             udatpg_getSkeleton(NULL, f->pattern, -1, u, PATTERN, &e); pattern_hours(u, n ? 1 : 2);
             g = patterns(ctx, f->id, &e); udatpg_getBestPatternWithOptions(g, u, -1, UDATPG_MATCH_HOUR_FIELD_LENGTH, f->pattern, PATTERN, &e);
         }
-        if (keep) {   /* so os campos que a classe tem */
+        if (keep) {   /* only the fields the class has */
             int m = 0; n = udatpg_getSkeleton(NULL, f->pattern, -1, u, PATTERN, &e); for (i = 0; i < n; i++) if (u[i] < 128 && strchr(keep, u[i])) u[m++] = u[i];
             if (m < n && U_SUCCESS(e)) { g = patterns(ctx, f->id, &e); udatpg_getBestPatternWithOptions(g, u, m, UDATPG_MATCH_HOUR_FIELD_LENGTH, f->pattern, PATTERN, &e); }
         }
     } else {
         g = patterns(ctx, f->id, &e);
-        if (f->comp[D_PERIOD] >= 0 && hc < 0 && hour12 < 0) { u[0] = 'j'; udatpg_getBestPattern(g, u, 1, f->pattern, PATTERN, &e); hc = pattern_hours(f->pattern, NONE); }   /* j ja traria o seu proprio AM/PM */
+        if (f->comp[D_PERIOD] >= 0 && hc < 0 && hour12 < 0) { u[0] = 'j'; udatpg_getBestPattern(g, u, 1, f->pattern, PATTERN, &e); hc = pattern_hours(f->pattern, NONE); }   /* j would already bring its own AM/PM */
         for (i = 0; i < D_COUNT; i++) if (f->comp[i] >= 0) {
             enum_name(comps[i].skeleton, f->comp[i], k); n = (int)strlen(k);
             if (i == D_HOUR && (hour12 >= 0 || hc >= 0)) memset(k, hour12 >= 0 ? hour12 ? 'h' : 'H' : "KhHk"[hc], n);
@@ -191,14 +191,14 @@ static int date_build(JSContext *ctx, DateFormat *f, const char *keep)
     }
     if (U_FAILURE(e)) { icu_error(ctx, e); return -1; }
     f->islamic = f->comp[D_ERA] >= 0 && !strncmp(f->cal, "islamic", 7);
-    if (!strcmp(f->cal, "coptic")) for (i = 0; i < 2; i++) { UDateFormatSymbolType type = i ? UDAT_ERA_NAMES : UDAT_ERAS; n = udat_getSymbols(f->f, type, 1, u, PATTERN, &e); if (U_SUCCESS(e)) udat_setSymbols(f->f, type, 0, u, n, &e); e = U_ZERO_ERROR; }   /* uma era so; o CLDR deixa a outra sem nome */
+    if (!strcmp(f->cal, "coptic")) for (i = 0; i < 2; i++) { UDateFormatSymbolType type = i ? UDAT_ERA_NAMES : UDAT_ERAS; n = udat_getSymbols(f->f, type, 1, u, PATTERN, &e); if (U_SUCCESS(e)) udat_setSymbols(f->f, type, 0, u, n, &e); e = U_ZERO_ERROR; }   /* a single era; CLDR leaves the other one unnamed */
     ucal_setGregorianChange((UCalendar *)udat_getCalendar(f->f), -8.65e15, &e);   /* so existe no gregoriano */
     return 0;
 }
 static int date_options(JSContext *ctx, DateFormat *f, JSValueConst locales, JSValueConst options, int need, int def)
 {
     Texts t; JSValue o; Key key[3] = { { "ca" }, { "nu" }, { "hc" } }; const char *s; int err, i, hour12, hc, any = 0; char b[TAG_MAX], zoned[64];
-    strcpy(zoned, f->zone);   /* ja preenchido: o fuso de um ZonedDateTime */
+    strcpy(zoned, f->zone);   /* already filled in: the zone of a ZonedDateTime */
     f->bound = JS_UNDEFINED;
     if (locale_list(ctx, locales, &t)) return -1;
     o = options_object(ctx, options, 1); if (JS_IsException(o)) { texts_free(&t); return -1; }
@@ -236,7 +236,7 @@ static int date_init(JSContext *ctx, DateFormat *f, JSValueConst l, JSValueConst
 static JSValue date_make(JSContext *ctx, JSValueConst target, int argc, JSValueConst *a) { return NEW(I_DATE, DateFormat, date_init); }
 static JSValue date_new(JSContext *ctx, JSValueConst target, int argc, JSValueConst *a) { return legacy_new(ctx, target, I_DATE, date_make, argc, a); }
 
-/* ---------- formatacao ---------- */
+/* ---------- formatting ---------- */
 static const char *date_part(const Span *s, const UChar *t, void *arg)
 {
     switch (s->field) {
@@ -256,7 +256,7 @@ static const char *date_part(const Span *s, const UChar *t, void *arg)
     default: return "literal";
     }
 }
-static int to_date(JSContext *ctx, JSValueConst v, double *d, const char *where)   /* ToNumber e TimeClip */
+static int to_date(JSContext *ctx, JSValueConst v, double *d, const char *where)   /* ToNumber and TimeClip */
 {
     if (JS_ToFloat64(ctx, d, v)) return -1;
     if (!(fabs(*d) <= 8.64e15)) {
@@ -281,7 +281,7 @@ static JSValue date_run(JSContext *ctx, DateFormat *f, double d, int parts, int 
     free(s); if (it) ufieldpositer_close(it); if (t != small) free(t);
     return r;
 }
-/* O ICU conta os anos antes da Hegira como negativos da propria era; aqui viram 1, 2, 3... da era anterior, que o CLDR ja nomeia. */
+/* ICU counts the years before the Hijra as negative years of the same era; here they become 1, 2, 3... of the previous era, which CLDR already names. */
 static JSValue date_before(JSContext *ctx, DateFormat *f, double d, int parts, int ranges, int year)
 {
     UErrorCode e = U_ZERO_ERROR; UDateFormat *g = udat_clone(f->f, &e); UFieldPositionIterator *it = ufieldpositer_open(&e); UChar t[1024], y[64]; int n, m, field, a, b, k = 0; Span s[32]; JSValue r; UNumberFormat *nf;
@@ -289,7 +289,7 @@ static JSValue date_before(JSContext *ctx, DateFormat *f, double d, int parts, i
     n = udat_formatForFields(g, d, t, 1024 - 64, it, &e); nf = unum_clone(udat_getNumberFormat(g), &e);
     if (U_SUCCESS(e) && f->comp[D_YEAR] == 0) { unum_setAttribute(nf, UNUM_MIN_INTEGER_DIGITS, 2); year %= 100; }
     if (U_SUCCESS(e)) while (k < 32 && (field = ufieldpositer_next(it, &a, &b)) >= 0) s[k++] = (Span){ a, b, UFIELD_CATEGORY_DATE, field, k };
-    for (int i = 0; i < k; i++) if (s[i].field == UDAT_YEAR_FIELD || (s[i].field == UDAT_ERA_FIELD && !f->comp[D_ERA])) {   /* da era estreita o ICU nao deixa trocar o nome: usa o curto */
+    for (int i = 0; i < k; i++) if (s[i].field == UDAT_YEAR_FIELD || (s[i].field == UDAT_ERA_FIELD && !f->comp[D_ERA])) {   /* ICU does not let the narrow era's name be replaced: the short one is used */
         m = s[i].field == UDAT_YEAR_FIELD ? unum_format(nf, year, y, 64, NULL, &e) : udat_getSymbols(g, UDAT_ERAS, 1, y, 64, &e); if (U_FAILURE(e)) break;
         a = s[i].start; b = s[i].end; memmove(t + a + m, t + b, (n - b) * sizeof *t); memcpy(t + a, y, m * sizeof *t); n += m - (b - a);
         for (int j = 0; j < k; j++) { if (s[j].start >= b) s[j].start += m - (b - a); if (s[j].end >= b) s[j].end += m - (b - a); }
@@ -298,8 +298,8 @@ static JSValue date_before(JSContext *ctx, DateFormat *f, double d, int parts, i
     if (nf) unum_close(nf); if (it) ufieldpositer_close(it); if (g) udat_close(g);
     return r;
 }
-/* ---------- objetos de Temporal ---------- */
-/* O formato para uma classe: so com os campos que ela tem, e em UTC, menos Instant. NULL com excecao. */
+/* ---------- Temporal objects ---------- */
+/* The format for a class: only with the fields it has, and in UTC, except Instant. NULL with an exception. */
 static DateFormat *date_temporal(JSContext *ctx, DateFormat *f, int kind)
 {
     enum { DAY = 1 << D_WEEKDAY | 1 << D_YEAR | 1 << D_MONTH | 1 << D_DAY, HOUR = 1 << D_PERIOD | 1 << D_HOUR | 1 << D_MINUTE | 1 << D_SECOND | 1 << D_FRACTION, ERA = 1 << D_ERA, HMS = 1 << D_HOUR | 1 << D_MINUTE | 1 << D_SECOND, YMD = 1 << D_YEAR | 1 << D_MONTH | 1 << D_DAY };
@@ -317,7 +317,7 @@ static DateFormat *date_temporal(JSContext *ctx, DateFormat *f, int kind)
     if (date_build(ctx, g, kinds[kind].keep)) { date_clear(JS_GetRuntime(ctx), g); return NULL; }
     return f->temporal[kind] = g;
 }
-static int date_moment(JSContext *ctx, DateFormat **f, const Temporal *t, double *ms)   /* o formato e o instante, em ms, de um objeto Temporal */
+static int date_moment(JSContext *ctx, DateFormat **f, const Temporal *t, double *ms)   /* the format and the instant, in ms, of a Temporal object */
 {
     int same;
     if (t->kind == T_ZONED) { JS_ThrowTypeError(ctx, "Temporal.ZonedDateTime is not supported here; use its toLocaleString()"); return -1; }
@@ -360,7 +360,7 @@ static JSValue date_range(JSContext *ctx, JSValueConst this_, int argc, JSValueC
     DateFormat *f = intl_this(ctx, this_, I_DATE); double x, y; UErrorCode e = U_ZERO_ERROR; UCalendar *c, *d; const UFormattedValue *u; JSValue r; const char *where = parts ? "formatRangeToParts" : "formatRange"; UConstrainedFieldPosition *p; int two; const Temporal *s = temporal_of(a[0]), *t = temporal_of(a[1]);
     if (!f) return JS_EXCEPTION;
     if (JS_IsUndefined(a[0]) || JS_IsUndefined(a[1])) return JS_ThrowTypeError(ctx, "startDate or endDate is undefined");
-    if (s || t) {   /* os dois da mesma classe */
+    if (s || t) {   /* both of the same class */
         DateFormat *g = f; if ((!s && JS_ToFloat64(ctx, &x, a[0])) || (!t && JS_ToFloat64(ctx, &y, a[1]))) return JS_EXCEPTION;
         if (!s || !t || s->kind != t->kind) return JS_ThrowTypeError(ctx, "%s needs two values of the same type", where);
         if (has_calendar(s) && s->cal != t->cal) return JS_ThrowRangeError(ctx, "%s needs two dates in the same calendar", where);
@@ -369,7 +369,7 @@ static JSValue date_range(JSContext *ctx, JSValueConst this_, int argc, JSValueC
     open_interval(f, &e); c = ucal_clone(udat_getCalendar(f->f), &e); d = ucal_clone(udat_getCalendar(f->f), &e);
     ucal_setMillis(c, x, &e); ucal_setMillis(d, y, &e); udtitvfmt_formatCalendarToResult(f->rf, c, d, f->rr, &e); u = udtitvfmt_resultAsValue(f->rr, &e);
     p = ucfpos_open(&e); ucfpos_constrainCategory(p, UFIELD_CATEGORY_DATE_INTERVAL_SPAN, &e); two = U_SUCCESS(e) && ufmtval_nextPosition(u, p, &e);
-    r = U_FAILURE(e) ? icu_error(ctx, e) : !two ? date_run(ctx, f, x, parts, 1) : parts ? value_parts(ctx, u, date_part, NULL, 1) : value_text(ctx, u, 1);   /* sem os dois lados, as datas sao iguais no que aparece */
+    r = U_FAILURE(e) ? icu_error(ctx, e) : !two ? date_run(ctx, f, x, parts, 1) : parts ? value_parts(ctx, u, date_part, NULL, 1) : value_text(ctx, u, 1);   /* without both sides, the dates are equal in what is shown */
     if (p) ucfpos_close(p); if (c) ucal_close(c); if (d) ucal_close(d);
     return r;
 }
@@ -394,7 +394,7 @@ static int date_init_all(JSContext *ctx, DateFormat *f, JSValueConst l, JSValueC
 static JSValue date_make_all(JSContext *ctx, JSValueConst target, int argc, JSValueConst *a) { return NEW(I_DATE, DateFormat, date_init_all); }
 static JSValue date_make_day(JSContext *ctx, JSValueConst target, int argc, JSValueConst *a) { return NEW(I_DATE, DateFormat, date_init_day); }
 static JSValue date_make_time(JSContext *ctx, JSValueConst target, int argc, JSValueConst *a) { return NEW(I_DATE, DateFormat, date_init_time); }
-static JSValue date_locale_string(JSContext *ctx, JSValueConst this_, int argc, JSValueConst *a, int what)   /* 0: tudo; 1: data; 2: hora */
+static JSValue date_locale_string(JSContext *ctx, JSValueConst this_, int argc, JSValueConst *a, int what)   /* 0: everything; 1: date; 2: time */
 {
     JSValue v = JS_IsDate(this_) ? JS_GetPrimitiveValue(ctx, this_) : JS_UNDEFINED, o, r; double d;
     if (!JS_IsNumber(v)) { JS_FreeValue(ctx, v); return JS_ThrowTypeError(ctx, "not a Date object"); }

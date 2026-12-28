@@ -1287,7 +1287,7 @@ static void unsetenv(const char *name)
 }
 #endif /* _WIN32 */
 
-/* o fuso de Date depois de uma troca de TZ; quem liga o Intl aponta para JS_SetLocalZone */
+/* the time zone of Date after TZ changes; whoever enables Intl points this at JS_SetLocalZone */
 int (*js_std_zone_changed)(const char *name);
 static void zone_changed(const char *name, const char *value)
 {
