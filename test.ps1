@@ -42,8 +42,17 @@ function Note([string]$text) { $Details.WriteLine($text); Write-Host $text }
 
 function Last-Line([string]$file) {
   if (-not (Test-Path $file)) { return '' }
-  $m = Select-String -Path $file -Pattern 'Result:|pass|parse:|run:|error' | Select-Object -Last 2
-  $t = ($m | ForEach-Object { $_.Line }) -join ' '
+  if (Select-String -Path $file -Pattern '^known failures:' -Quiet) {
+    # the TypeScript suite: its counts and new failures
+    $parts = foreach ($l in Get-Content $file) {
+      if ($l -match '^(parse|run): (\d+) of (\d+) [^(]*(\([0-9.]+%\))') { "$($Matches[1]) $($Matches[2])/$($Matches[3]) $($Matches[4])" }
+      elseif ($l -match '^known failures: \d+, (new: \d+)') { $Matches[1] }
+    }
+    $t = $parts -join ' '
+  } else {
+    $m = Select-String -Path $file -Pattern 'Result:|pass|parse:|run:|error' | Select-Object -Last 2
+    $t = ($m | ForEach-Object { $_.Line }) -join ' '
+  }
   if ($t.Length -gt 150) { $t = $t.Substring(0, 150) }
   return $t
 }

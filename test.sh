@@ -58,7 +58,14 @@ step() {
   note "===== $name: $result (exit $status, $((SECONDS - start))s)"
   return $status
 }
-last_line() { grep -E 'Result:|pass|parse:|run:|error' "$1" 2>/dev/null | tail -n 2 | tr '\n' ' ' | cut -c1-150; }
+# The short form of a step's result: for the TypeScript suite, its counts and new failures
+last_line() {
+  if grep -q '^known failures:' "$1" 2>/dev/null; then
+    sed -nE 's/^(parse|run): ([0-9]+) of ([0-9]+) [^(]*(\([0-9.]+%\)).*/\1 \2\/\3 \4/p; s/^known failures: [0-9]+, (new: [0-9]+).*/\1/p' "$1" | tr '\n' ' ' | cut -c1-150
+  else
+    grep -E 'Result:|pass|parse:|run:|error' "$1" 2>/dev/null | tail -n 2 | tr '\n' ' ' | cut -c1-150
+  fi
+}
 
 # run-test262 exits with 0 even when a test fails: read its summary instead.
 check_test262() { grep -q 'Result: ' "$1" && ! grep -E 'Result: .*(new|fixed)' "$1" >/dev/null; }
