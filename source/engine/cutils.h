@@ -1026,7 +1026,8 @@ static inline int js__has_suffix(const char *str, const char *suffix)
         return 0;
     for (str += len - slen; *suffix; str++, suffix++) {
         int c = *str >= 'A' && *str <= 'Z' ? *str + 32 : *str;
-        if (c != *suffix)
+        int d = *suffix >= 'A' && *suffix <= 'Z' ? *suffix + 32 : *suffix;
+        if (c != d)
             return 0;
     }
     return 1;

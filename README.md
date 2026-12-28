@@ -215,14 +215,26 @@ The engine tests are QuickJS-ng's:
 zig build suites
 binary/api-test
 binary/run-test262 -c suites/quickjs/tests.conf
-binary/run-test262 -c suites/test262/test262.conf   # needs the test262 submodule
 ```
 
-`run-test262` exits with 0 even when a test fails, so read its output: a clean run prints only
-the excluded files and the summary.
+test262 is a submodule that git does not fetch by itself. Fetch it once, at the commit the
+repository pins, then run it from `suites/test262`, where the list of known errors,
+`test262_errors.txt`, has its paths:
 
-The CI in `.github/workflows/ci.yml` runs all of this on Linux and Windows for every push to
-`main` and every pull request.
+```sh
+git submodule update --init --checkout --depth 1 suites/test262/test262
+cd suites/test262
+../../binary/run-test262 -c test262.conf -a
+```
+
+`run-test262` exits with 0 even when a test fails, so read its summary: a test that fails and
+is not in `test262_errors.txt` counts as new, and one in the list that passes counts as fixed.
+`-u` writes the list again. On Windows the runner does not set the time zone, so some `Date`
+tests can fail there.
+
+The CI in `.github/workflows/ci.yml` runs the command line tests, `api-test` and the build of
+the suites on Linux and Windows, and the quickjs-ng and test262 tests on Linux, for every push
+to `main` and every pull request.
 
 ## Credits
 

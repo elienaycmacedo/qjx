@@ -95,7 +95,7 @@ fn helper(b: *std.Build, name: []const u8, file: []const u8, target: std.Build.R
     m.addCMacro("CONFIG_VERSION", version);
     const exe = b.addExecutable(.{ .name = name, .root_module = m });
     if (target.result.os.tag == .windows) {
-        for ([_][]const u8{ "ws2_32", "advapi32" }) |lib| m.linkSystemLibrary(lib, .{});
+        for ([_][]const u8{ "oldnames", "ws2_32", "advapi32" }) |lib| m.linkSystemLibrary(lib, .{});
         exe.stack_size = 8 << 20;
     }
     return exe;
