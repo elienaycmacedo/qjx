@@ -81,6 +81,15 @@ tar xzf icu4c-79.1-sources.tgz -C vendor
 zig build -Dicu=vendor/icu/source
 ```
 
+In PowerShell, from the root of the repository, `curl` is another command, so call `curl.exe`:
+
+```powershell
+curl.exe -LO https://github.com/unicode-org/icu/releases/download/release-79.1/icu4c-79.1-sources.tgz
+tar -xzf icu4c-79.1-sources.tgz -C vendor
+Remove-Item icu4c-79.1-sources.tgz
+zig build -Dicu=vendor/icu/source
+```
+
 On Windows the default target uses the MSVC ABI.
 
 ## Using it
