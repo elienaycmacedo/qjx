@@ -177,7 +177,7 @@ qjx takes [Bun] 1.5.0 as its reference wherever the language leaves the behavior
 runtime: the output of `console` and the inspector, error messages and stack traces, the order
 of timers and immediates, and how a file is told apart as an ES module or CommonJS. When the
 two differ there, qjx is the one that changes. The command line tests check this against
-Bun's own output.
+Bun's output, kept in `suites/cli/bun/`.
 
 ## Differences from QuickJS-ng
 
@@ -192,12 +192,13 @@ Bun's own output.
 ## Tests
 
 ```sh
-bun --no-install suites/cli/run.js [qjs|qjx] [folder of the executables]
+binary/qjx suites/cli/run.js [qjs|qjx] [folder of the executables]
 ```
 
-`suites/cli/run.js` runs the command line tests with [Bun] 1.5.0 against the executables in
-`binary/`. Bun's output for the files it compares with is kept in `suites/cli/bun/`, and
-`QJX_BUN_REFRESH=1` writes it again.
+`suites/cli/run.js` runs the command line tests of `qjs` and `qjx` in `binary/`, and needs
+nothing but `qjx` itself to run. Some of them compare with Bun's own output, kept in
+`suites/cli/bun/`. `suites/cli/bun-refs.js` writes those files again with Bun, or with
+`--check` only says which ones a Bun version prints differently; the tests never run Bun.
 
 The engine tests are QuickJS-ng's:
 
