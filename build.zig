@@ -3,6 +3,7 @@
 //!   zig build                                 qjs, without Intl
 //!   zig build -Dicu=vendor/icu/source         also qjx, with Intl (ICU 79.1, see vendor/README.md)
 //!   zig build suites                          api-test and run-test262, for suites/
+//!   zig build suites -Dicu=vendor/icu/source  run-test262 with Intl and Temporal, for all of test262
 //!   zig build qjsc                            qjsc, which makes source/engine/builtin-*.h
 //!   zig build static                          the engine as objects, to link into other programs
 //!
@@ -69,9 +70,20 @@ pub fn build(b: *std.Build) void {
     const suites = b.step("suites", "Build api-test and run-test262 into binary/");
     const suites_out = b.addUpdateSourceFiles();
     suites.dependOn(&suites_out.step);
-    for ([_][2][]const u8{ .{ "api-test", "suites/quickjs/api-test.c" }, .{ "run-test262", "suites/test262/run-test262.c" } }) |t| {
-        put(b, suites_out, helper(b, t[0], t[1], host, host_flags, version));
+    put(b, suites_out, helper(b, "api-test", "suites/quickjs/api-test.c", host, host_flags, version));
+    const runner = helper(b, "run-test262", "suites/test262/run-test262.c", host, host_flags, version);
+    if (icu) |path| {
+        // With ICU, run-test262 has Intl and Temporal, as qjx has, so test262 can run whole.
+        const root = b.graph.cwdRelativePath(path);
+        const m = runner.root_module;
+        m.addCSourceFiles(.{ .files = &[_][]const u8{ "source/temporal/quicktemporal.c", "source/intl/quickintl.c" }, .flags = host_flags });
+        for ([_][]const u8{ "common", "i18n" }) |dir| m.addIncludePath(root.path(b, dir));
+        m.addCMacro("U_STATIC_IMPLEMENTATION", "1");
+        m.addCMacro("QJX_TEST262_INTL", "1");
+        const lib = intl(b, host, root);
+        if (host_windows) m.addObjectFile(lib.getEmittedBin()) else m.linkLibrary(lib);
     }
+    put(b, suites_out, runner);
     const qjsc = b.step("qjsc", "Build qjsc into binary/");
     const qjsc_out = b.addUpdateSourceFiles();
     qjsc.dependOn(&qjsc_out.step);

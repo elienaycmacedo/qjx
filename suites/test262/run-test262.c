@@ -46,6 +46,10 @@
 #include "quickjs.h"
 #include "quickjs-c-atomics.h"
 #include "quickjs-libc.h"
+#ifdef QJX_TEST262_INTL
+#include "quickintl.h"
+#include "quicktemporal.h"
+#endif
 
 #define CMD_NAME "run-test262"
 
@@ -612,6 +616,26 @@ static JSRuntime *new_runtime(void)
 static JSValue add_helpers1(JSContext *ctx);
 static void add_helpers(JSContext *ctx);
 
+/* Settles the Atomics.waitAsync waiters that were notified or timed out. Returns
+   true when jobs are ready or a waiter is left, after a short sleep in the
+   second case, so that the caller runs its jobs again. */
+static bool wait_async(JSRuntime *rt)
+{
+    int64_t ms = JS_PollAsyncWaiters(rt);
+
+    if (JS_IsJobPending(rt))
+        return true;
+    if (ms < 0)
+        return false;
+    ms = ms < 5 ? ms : 5;   /* another agent may notify sooner */
+#ifdef _WIN32
+    Sleep((DWORD)ms);
+#else
+    usleep((useconds_t)ms * 1000);
+#endif
+    return true;
+}
+
 static void agent_start(void *arg)
 {
     ThreadLocalStorage *tls;
@@ -654,6 +678,9 @@ static void agent_start(void *arg)
             break;
         } else if (ret == 0) {
             if (JS_IsUndefined(agent->broadcast_func)) {
+                /* done, unless an Atomics.waitAsync still waits */
+                if (wait_async(JS_GetRuntime(ctx)))
+                    continue;
                 break;
             } else {
                 JSValue args[2];
@@ -906,13 +933,15 @@ static JSValue js_new_agent(JSContext *ctx)
     return agent;
 }
 
+JSContext *JS_NewCustomContext(JSRuntime *rt);
+
 static JSValue js_createRealm(JSContext *ctx, JSValueConst this_val,
                               int argc, JSValueConst *argv)
 {
     JSContext *ctx1;
     JSValue ret;
 
-    ctx1 = JS_NewContext(JS_GetRuntime(ctx));
+    ctx1 = JS_NewCustomContext(JS_GetRuntime(ctx));   /* with Intl and Temporal, as the first realm */
     if (!ctx1)
         return JS_ThrowOutOfMemory(ctx);
     ret = add_helpers1(ctx1);
@@ -957,6 +986,10 @@ static JSValue add_helpers1(JSContext *ctx)
     JS_SetPropertyStr(ctx, obj262, "IsHTMLDDA", is_html_dda);
     JS_SetPropertyStr(ctx, obj262, "agent", js_new_agent(ctx));
     JS_SetPropertyStr(ctx, obj262, "global", JS_GetGlobalObject(ctx));
+    /* %AbstractModuleSource%, for source phase imports (INTERPRETING.md) */
+    static const char source_class[] = "(class AbstractModuleSource { constructor() { throw new TypeError('abstract') } get [Symbol.toStringTag]() { return undefined } })";
+    JS_SetPropertyStr(ctx, obj262, "AbstractModuleSource",
+                      JS_Eval(ctx, source_class, sizeof source_class - 1, "<host>", JS_EVAL_TYPE_GLOBAL));
     /* $262 special object used by the tests */
     JS_SetPropertyStr(ctx, global_obj, "$262", JS_DupValue(ctx, obj262));
     JS_FreeValue(ctx, global_obj);
@@ -980,11 +1013,35 @@ static char *load_file(const char *filename, size_t *lenp)
     return buf;
 }
 
+static int source_module_init(JSContext *ctx, JSModuleDef *m)
+{
+    return 0;
+}
+
+/* the module that has a source, an object made from $262.AbstractModuleSource */
+static JSModuleDef *source_module(JSContext *ctx)
+{
+    static const char make[] = "Object.create(Object.create($262.AbstractModuleSource.prototype))";
+    JSModuleDef *m = JS_NewCModule(ctx, "<module source>", source_module_init);
+    JSValue v;
+
+    if (!m)
+        return NULL;
+    v = JS_Eval(ctx, make, sizeof make - 1, "<host>", JS_EVAL_TYPE_GLOBAL);
+    if (JS_IsException(v))
+        return NULL;
+    JS_SetModuleSource(ctx, m, v);
+    return m;
+}
+
 static JSModuleDef *js_module_loader_test(JSContext *ctx,
                                           const char *module_name, void *opaque,
                                           JSValueConst attributes)
 {
     char *filename, *slash, path[1024];
+
+    if (!strcmp(module_name, "<module source>"))
+        return source_module(ctx);
 
     // interpret import("bar.js") from path/to/foo.js as
     // import("path/to/bar.js") but leave import("./bar.js") untouched
@@ -1379,6 +1436,8 @@ static int eval_buf(JSContext *ctx, const char *buf, size_t buf_len,
                 res_val = JS_EXCEPTION;
                 break;
             } else if (ret == 0) {
+                if (wait_async(JS_GetRuntime(ctx)))
+                    continue;
                 if (is_async) {
                     /* test if the test called $DONE() once */
                     if (tls->async_done != 1) {
@@ -1737,6 +1796,13 @@ JSContext *JS_NewCustomContext(JSRuntime *rt)
     JSValue obj;
 
     ctx = JS_NewContext(rt);
+#ifdef QJX_TEST262_INTL
+    /* Intl and Temporal, with the time zones and calendars of ICU */
+    if (ctx && (JS_AddIntrinsicIntl(ctx) || JS_AddIntrinsicTemporal(ctx, JS_GetIntlTemporalHost()))) {
+        JS_FreeContext(ctx);
+        return NULL;
+    }
+#endif
     if (ctx && local) {
         js_init_module_std(ctx, "qjs:std");
         js_init_module_os(ctx, "qjs:os");
