@@ -386,8 +386,19 @@ static bool is_module(JSContext *ctx, const char *name, const char *buf, size_t 
         JS_FreeValue(ctx, v);
         return jsx;
     }
+    /* .cts is CommonJS by its name, but as in Bun a file with import or export is an ES
+       module: it is a script only if it compiles as one */
+    if (*name != '<' && js__has_suffix(name, ".cts")) {
+        JSValue v = JS_Eval(ctx, buf, len, name, lang | JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
+        bool script = !JS_IsException(v);
+        if (script)
+            JS_FreeValue(ctx, v);
+        else
+            JS_FreeValue(ctx, JS_GetException(ctx));
+        return !script;
+    }
     if (*name != '<' && (lang || js__has_suffix(name, ".mjs")))
-        return !js__has_suffix(name, ".cts");
+        return true;
     return (*name == '<' && lang & JS_EVAL_FLAG_JSX) || JS_DetectModule(buf, len);
 }
 

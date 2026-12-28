@@ -113,9 +113,9 @@ const slash = name => name.replace(/\\/g, "/").replace(/^(\.\/|\/)+/, ""), base 
 const safe = name => name.replace(/\\/g, "/").split("/").filter(s => s && s !== "." && s !== ".." && !/:$/.test(s)).join(sep);
 // Whether qjx compiles a file of this name: TypeScript, JSX and JavaScript.
 const language = name => /\.[mc]?[jt]sx?$/i.test(name);
-// How qjx reads a file that it runs, for check.js: TypeScript and JSX files are modules, except
-// .cts (as in Bun), a .js file is a script unless it only compiles as a module.
-const mode = name => /\.c[jt]s$/i.test(name) ? "s" : /\.js$/i.test(name) ? "d" : "m";
+// How qjx reads a file that it runs, for check.js: TypeScript and JSX files are modules; .js, .cjs
+// and .cts files are scripts unless they only compile as modules, as in Bun.
+const mode = name => /\.c?[jt]s$/i.test(name) && !/\.ts$/i.test(name) ? "d" : "m";
 
 // The baselines of a folder, by the name of their case: "a.js", "a(target=es5).errors.txt", "a.types"...
 const listed = new Map();
