@@ -2086,6 +2086,14 @@ static int re_parse_term(REParseState *s, bool is_backward_dir)
             }
             p += 2;
             break;
+        case 'A':   /* regexp buffer boundaries: not affected by the 'm' flag */
+        case 'z':
+        case 'Z':
+            if (!s->is_unicode)
+                goto parse_class_atom;
+            re_emit_op(s, p[1] == 'A' ? REOP_line_start : p[1] == 'z' ? REOP_line_end : REOP_input_end);
+            p += 2;
+            break;
         case 'k':
             {
                 const uint8_t *p1;

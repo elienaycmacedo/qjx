@@ -72,7 +72,15 @@ static int temporal_find(JSContext *ctx, const char *name, char *out)
 }
 static const char *temporal_primary(JSContext *ctx, const char *id)
 {
-    struct ZoneName *z = zone_entry(ctx, id); char b[64]; if (!z) return id; if (!z->iana) { zone_name(id, b); z->iana = strdup(b); } return z->iana ? z->iana : id;
+    /* Since tzdata 2024b these are links, which CLDR, and so ICU, still keeps as zones of their own.
+       (CST6CDT, EST5EDT, MST7MDT and PST8PDT were links too, and are zones again since 2026d.) */
+    static const char *const links[][2] = { { "EST", "America/Panama" }, { "MST", "America/Phoenix" }, { "HST", "Pacific/Honolulu" } };
+    struct ZoneName *z = zone_entry(ctx, id); char b[64]; if (!z) return id;
+    if (!z->iana) {
+        zone_name(id, b); for (size_t i = 0; i < sizeof links / sizeof *links; i++) if (!strcmp(b, links[i][0])) { strcpy(b, links[i][1]); break; }
+        z->iana = strdup(b);
+    }
+    return z->iana ? z->iana : id;
 }
 static int temporal_same(JSContext *ctx, const char *a, const char *b) { return !strcmp(temporal_primary(ctx, a), temporal_primary(ctx, b)); }
 static void temporal_default(JSContext *ctx, char *out) { char icu[64]; zone_default(ctx, out, icu); }
