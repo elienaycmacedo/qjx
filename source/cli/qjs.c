@@ -33,6 +33,8 @@
 #include <fcntl.h>
 #include <time.h>
 
+#include <sys/stat.h>
+
 #include "cutils.h"
 #include "quickjs.h"
 #include "quickjs-libc.h"
@@ -265,6 +267,62 @@ static bool file_exists(const char *name)
         fclose(f);
     return f != NULL;
 }
+/* A regular file, not a folder, or a module of the program that runs, made with -c */
+static bool is_file(const char *name)
+{
+    struct stat st;
+    return (packed_count && find_packed(name)) || (stat(name, &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG);
+}
+
+/* A relative or absolute module specifier names its file as in Bun: when there is no file of that
+   name, "./a.js" may be a.ts, a.tsx or a.mts (".mjs" a.mts, ".cjs" a.cts, ".jsx" a.tsx or a.ts),
+   "./a" takes the first extension that exists, in Bun's order, and "./dir" dir/index with one.
+   The name of the module is the file found, so that every way to name it gives one module. */
+static char *qjs_normalize(JSContext *ctx, const char *base, const char *name, void *opaque)
+{
+    static const char *const exts[] = { ".tsx", ".jsx", ".mts", ".ts", ".mjs", ".js", ".cts", ".cjs", ".json" };
+    static const char *const from_js[] = { ".ts", ".tsx", ".mts", NULL }, *const from_jsx[] = { ".tsx", ".ts", NULL },
+        *const from_mjs[] = { ".mts", NULL }, *const from_cjs[] = { ".cts", NULL };
+    char *n = JS_DefaultModuleNormalize(ctx, base, name), *found = NULL;
+    const char *const *map = NULL;
+    size_t len, cap;
+
+    if (!n || !(name[0] == '.' || name[0] == '/') || is_file(n))
+        return n;
+    len = strlen(n);
+    cap = len + 16;
+    if (!(found = js_malloc(ctx, cap)))
+        goto done;
+    if (js__has_suffix(n, ".js")) map = from_js;
+    else if (js__has_suffix(n, ".jsx")) map = from_jsx;
+    else if (js__has_suffix(n, ".mjs")) map = from_mjs;
+    else if (js__has_suffix(n, ".cjs")) map = from_cjs;
+    for (; map && *map; map++) {
+        size_t stem = len - strlen(strrchr(n, '.'));
+        snprintf(found, cap, "%.*s%s", (int)stem, n, *map);
+        if (is_file(found))
+            goto use;
+    }
+    for (int i = 0; i < countof(exts); i++) {
+        snprintf(found, cap, "%s%s", n, exts[i]);
+        if (is_file(found))
+            goto use;
+    }
+    for (int i = 0; i < countof(exts); i++) {
+        snprintf(found, cap, "%s%sindex%s", n, len && n[len - 1] == '/' ? "" : "/", exts[i]);
+        if (is_file(found))
+            goto use;
+    }
+    js_free(ctx, found);
+    return n;
+ use:
+    js_free(ctx, n);
+    return found;
+ done:
+    js_free(ctx, n);
+    return NULL;
+}
+
 /* The runtime of a @jsxImportSource is requested without an extension: looks for one in 'path'. */
 static bool find_runtime(const char *name, char *path, size_t size)
 {
@@ -389,6 +447,17 @@ static bool is_module(JSContext *ctx, const char *name, const char *buf, size_t 
     /* .cts is CommonJS by its name, but as in Bun a file with import or export is an ES
        module: it is a script only if it compiles as one */
     if (*name != '<' && js__has_suffix(name, ".cts")) {
+        JSValue v = JS_Eval(ctx, buf, len, name, lang | JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
+        bool script = !JS_IsException(v);
+        if (script)
+            JS_FreeValue(ctx, v);
+        else
+            JS_FreeValue(ctx, JS_GetException(ctx));
+        return !script;
+    }
+    /* .ts and .tsx: as tsc reads them, a script unless they need module syntax
+       (import, export); .mts is always a module */
+    if (*name != '<' && (lang & JS_EVAL_FLAG_TYPESCRIPT) && !js__has_suffix(name, ".mts")) {
         JSValue v = JS_Eval(ctx, buf, len, name, lang | JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
         bool script = !JS_IsException(v);
         if (script)
@@ -823,7 +892,7 @@ static int run_test262(int argc, char **argv, int64_t stack_size)
     js_std_set_json_default_only(rt, true);
     if (!(ctx = JS_NewCustomContext(rt)))
         return 2;
-    JS_SetModuleLoaderFunc2(rt, NULL, qjs_loader, qjs_check_attributes, NULL);
+    JS_SetModuleLoaderFunc2(rt, qjs_normalize, qjs_loader, qjs_check_attributes, NULL);
     JS_SetCanBlock(rt, block);
     qjs_test = test262_new(ctx);
     for (int i = 1; i < argc && !r; i++) {
@@ -1277,7 +1346,7 @@ start:
     }
 
     /* loader for ES6 modules */
-    JS_SetModuleLoaderFunc2(rt, NULL, qjs_loader, qjs_check_attributes, NULL);
+    JS_SetModuleLoaderFunc2(rt, qjs_normalize, qjs_loader, qjs_check_attributes, NULL);
     JS_SetCanBlock(rt, true);
 
     /* exit on unhandled promise rejections */

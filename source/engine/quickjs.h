@@ -1458,6 +1458,10 @@ typedef JSModuleDef *JSModuleLoaderFunc2(JSContext *ctx,
 typedef int JSModuleCheckSupportedImportAttributes(JSContext *ctx, void *opaque,
                                                    JSValueConst attributes);
 
+/* The default module filename normalizer: `name` relative to `base_name`.
+   Returns a string allocated with js_malloc(), or NULL. */
+JS_EXTERN char *JS_DefaultModuleNormalize(JSContext *ctx, const char *base_name,
+                                          const char *name);
 /* module_normalize = NULL is allowed and invokes the default module
    filename normalizer */
 JS_EXTERN void JS_SetModuleLoaderFunc(JSRuntime *rt,

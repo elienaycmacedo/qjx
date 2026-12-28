@@ -1180,6 +1180,7 @@ struct JSModuleDef {
     bool has_tla; /* true if func_obj contains await */
     bool resolved;
     bool func_created;
+    bool ts; /* compiled from TypeScript: its imports of types are erased */
     JSModuleStatus status : 8;
     /* temp use during js_module_link() & js_module_evaluate() */
     int dfs_index, dfs_ancestor_index;
@@ -26841,6 +26842,8 @@ static __exception int ts_ns_check_local(JSParseState *s, JSFunctionDef *fd,
 /* An import and a declaration of the same name in a module. In TypeScript the
    imported name may be only a type, so a declaration at the top level replaces
    it; a hoisted 'var' of an inner block does not. */
+static void ts_drop_alias(JSParseState *s, JSAtom name);
+
 static __exception int check_import_conflict(JSParseState *s, JSFunctionDef *fd,
                                              JSAtom name, bool is_var)
 {
@@ -26866,6 +26869,9 @@ static int define_var(JSParseState *s, JSFunctionDef *fd, JSAtom name,
 
     if (fd->ts_ns && ts_ns_check_local(s, fd, name, var_def_type != JS_VAR_DEF_VAR))
         return -1;
+    /* `import name = A.B` before: tsc allows that only for a type alias */
+    if (s->ts && var_def_type != JS_VAR_DEF_WITH && var_def_type != JS_VAR_DEF_CATCH)
+        ts_drop_alias(s, name);
     if (s->is_module && !fd->parent && fd->scope_level == fd->body_scope &&
         var_def_type == JS_VAR_DEF_VAR) {
         /* 'function x() {} var x;': an error in a module, and it does not mean
@@ -33896,6 +33902,17 @@ JSValue JS_GetModulePrivateValue(JSContext *ctx, JSModuleDef *m)
     return js_dup(m->private_value);
 }
 
+static char *js_default_module_normalize_name(JSContext *ctx,
+                                              const char *base_name,
+                                              const char *name);
+
+/* the default normalizer, for a normalizer that builds on it */
+char *JS_DefaultModuleNormalize(JSContext *ctx, const char *base_name,
+                                const char *name)
+{
+    return js_default_module_normalize_name(ctx, base_name, name);
+}
+
 /* default module filename normalizer */
 static char *js_default_module_normalize_name(JSContext *ctx,
                                               const char *base_name,
@@ -35159,6 +35176,15 @@ static int js_inner_module_linking(JSContext *ctx, JSModuleDef *m,
             JSModuleDef *res_m, *m1;
             m1 = m->req_module_entries[me->u.req_module_idx].module;
             ret = js_resolve_export(ctx, &res_m, &res_me, m1, me->local_name);
+            if (ret == JS_RESOLVE_RES_NOT_FOUND && m->ts && m1->ts) {
+                /* TypeScript re-exports from TypeScript a name that is not
+                   exported: a type, which tsc erases from the export list */
+                JS_FreeAtom(ctx, me->local_name);
+                JS_FreeAtom(ctx, me->export_name);
+                m->export_entries[i] = m->export_entries[--m->export_entries_count];
+                i--;
+                continue;
+            }
             if (ret != JS_RESOLVE_RES_FOUND) {
                 // the binding is missing from m1, report that one
                 js_resolve_export_throw_error(ctx, ret, m1, me->local_name);
@@ -35222,6 +35248,16 @@ static int js_inner_module_linking(JSContext *ctx, JSModuleDef *m,
 
                 ret = js_resolve_export(ctx, &res_m,
                                         &res_me, m1, mi->import_name);
+                if (ret == JS_RESOLVE_RES_NOT_FOUND && m->ts && m1->ts) {
+                    /* TypeScript that imports from TypeScript a name that is
+                       not exported: a type, erased from both (tsc erases an
+                       import used only as a type, even by `export default`) */
+                    var_ref = js_create_module_var(ctx, false);
+                    if (!var_ref)
+                        goto fail;
+                    var_refs[mi->var_idx] = var_ref;
+                    continue;
+                }
                 if (ret != JS_RESOLVE_RES_FOUND && mi->ts_dead && !mi->ts_used) {
                     /* a type, named only in code that never runs */
                     var_ref = js_create_module_var(ctx, true);
@@ -36874,8 +36910,9 @@ static __exception int js_parse_with_clause(JSParseState *s, JSValue *pattribute
                 return -1;
         }
     }
-    /* check attributes validity if checker function provided */
-    if (!JS_IsUndefined(*pattributes) &&
+    /* check attributes validity if checker function provided; in TypeScript
+       only for the imports that stay (ts_elide_imports) */
+    if (!JS_IsUndefined(*pattributes) && !s->ts &&
         ctx->rt->module_check_attrs &&
         ctx->rt->module_check_attrs(ctx, ctx->rt->module_loader_opaque, *pattributes) < 0) {
         return -1;
@@ -37135,6 +37172,20 @@ static __exception int js_parse_export(JSParseState *s)
             if (r != 0)
                 return r < 0 ? -1 : 0;
         }
+        /* `export default N`, N a namespace erased for declaring only
+           types: tsc emits nothing */
+        if (s->ts && s->token.val == TOK_IDENT &&
+            ts_is_type_ns(s, s->token.u.ident.atom)) {
+            JSParsePos pos;
+            js_parse_get_pos(s, &pos);
+            if (next_token(s))
+                return -1;
+            if (s->token.val == ';' || s->token.val == '}' ||
+                s->token.val == TOK_EOF || s->got_lf)
+                return js_parse_expect_semi(s);
+            if (js_parse_seek_token(s, &pos))
+                return -1;
+        }
         if (ts_try_abstract_class(s) < 0)
             return -1;
         if (s->token.val == '@' && ts_parse_class_decorators(s))
@@ -37208,11 +37259,18 @@ static int add_import(JSParseState *s, JSModuleDef *m,
         for (i = 0; i < fd->var_count; i++) {
             if (fd->vars[i].var_name == local_name && fd->vars[i].is_lexical &&
                 fd->vars[i].scope_level == fd->body_scope)
-                goto redeclared;
+                goto declared;
         }
         if (find_global_var(fd, local_name)) {
+        declared:
+            /* TypeScript: the local declaration wins and the import, which
+               tsc only allows when it is not a value, has no binding (as in
+               ts_drop_shadowed_imports for a declaration after it) */
+            if (s->ts)
+                local_name = JS_ATOM_empty_string;
+            else
         redeclared:
-            return js_parse_error_prev_atom(s, "\"%s\" has already been declared", local_name);
+                return js_parse_error_prev_atom(s, "\"%s\" has already been declared", local_name);
         }
     }
 
@@ -37361,6 +37419,10 @@ static __exception int js_parse_import(JSParseState *s)
                 goto fail;
             JS_FreeAtom(ctx, local_name);
         } else if (s->token.val == '{') {
+            /* `import {} from "m"`: tsc erases it, as an import with nothing
+               used, and does not load the module */
+            if (s->ts)
+                has_names = true;
             if (next_token(s))
                 return -1;
 
@@ -37474,6 +37536,11 @@ static __exception int js_parse_source_element(JSParseState *s)
     } else if (s->token.val == TOK_EXPORT && fd->module) {
         s->esm = true;
         if (js_parse_export(s))
+            return -1;
+    } else if (s->ts && !fd->module && s->token.val == TOK_IMPORT &&
+               ts_import_equals_ahead(s)) {
+        /* `import x = A.B` in a TypeScript script */
+        if (next_token(s) || ts_parse_import_equals(s, false))
             return -1;
     } else if (s->token.val == TOK_IMPORT && (fd->module || ts_cjs_root(s)) &&
                ((tok = peek_token(s, false)) != '(' && tok != '.'))  {
@@ -42386,6 +42453,9 @@ static __exception int js_parse_function_decl2(JSParseState *s,
     if (fd->is_eval && fd->eval_type == JS_EVAL_TYPE_MODULE &&
         (func_type == JS_PARSE_FUNC_STATEMENT || func_type == JS_PARSE_FUNC_VAR)) {
         JSGlobalVar *hf;
+        /* `import x = A.B` before: tsc allows that only for a type alias */
+        if (s->ts)
+            ts_drop_alias(s, func_name);
         hf = find_global_var(fd, func_name);
         /* XXX: should check scope chain */
         if (hf && hf->scope_level == fd->scope_level) {
@@ -43174,7 +43244,9 @@ static JSValue js_eval_source(JSContext *ctx, JSValueConst this_obj,
         sf = NULL;
         b = NULL;
         var_refs = NULL;
-        is_strict_mode = (flags & JS_EVAL_FLAG_STRICT) != 0;
+        /* tsc puts "use strict" at the top of every file that it does not
+           emit as an ES module, so TypeScript is always strict */
+        is_strict_mode = (flags & JS_EVAL_FLAG_STRICT) != 0 || s->ts;
         if (eval_type == JS_EVAL_TYPE_MODULE && !s->cjs) {
             JSAtom module_name = JS_NewAtom(ctx, filename);
             if (module_name == JS_ATOM_NULL)
@@ -43182,6 +43254,7 @@ static JSValue js_eval_source(JSContext *ctx, JSValueConst this_obj,
             m = js_new_module_def(ctx, module_name);
             if (!m)
                 return JS_EXCEPTION;
+            m->ts = s->ts;
             is_strict_mode = true;
         }
     }
@@ -43405,12 +43478,54 @@ static JSValue js_eval_source_cjs(JSContext *ctx, JSValueConst this_obj,
     return err;
 }
 
+/* A source in UTF-16, with its byte order mark, as tsc and Bun read it: the
+   bytes FF FE or FE FF cannot start UTF-8 text. Returns the text in UTF-8,
+   without the mark, ending with a null byte; NULL if out of memory. */
+static char *js_utf16_source(JSContext *ctx, const char *input, size_t input_len,
+                             size_t *plen)
+{
+    const uint8_t *p = (const uint8_t *)input + 2;
+    size_t n = (input_len - 2) / 2, i, len = 0;
+    bool le = (uint8_t)input[0] == 0xFF;
+    uint8_t *buf;
+
+    buf = js_malloc(ctx, n * 3 + 1);
+    if (!buf)
+        return NULL;
+    for (i = 0; i < n; i++) {
+        uint32_t c = le ? p[2 * i] | p[2 * i + 1] << 8 : p[2 * i] << 8 | p[2 * i + 1];
+        if (is_hi_surrogate(c) && i + 1 < n) {
+            uint32_t d = le ? p[2 * i + 2] | p[2 * i + 3] << 8 : p[2 * i + 2] << 8 | p[2 * i + 3];
+            if (is_lo_surrogate(d)) {
+                c = from_surrogate(c, d);
+                i++;
+            }
+        }
+        if (is_surrogate(c))
+            c = 0xFFFD;
+        len += utf8_encode(buf + len, c);
+    }
+    buf[len] = '\0';
+    *plen = len;
+    return (char *)buf;
+}
+
 static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
                                  const char *input, size_t input_len,
                                  const char *filename, int line, int flags, int scope_idx)
 {
     JSValue ret, conflict = JS_UNDEFINED;
 
+    if (input_len >= 2 && (((uint8_t)input[0] == 0xFF && (uint8_t)input[1] == 0xFE) ||
+                           ((uint8_t)input[0] == 0xFE && (uint8_t)input[1] == 0xFF))) {
+        size_t len;
+        char *text = js_utf16_source(ctx, input, input_len, &len);
+        if (!text)
+            return JS_EXCEPTION;
+        ret = __JS_EvalInternal(ctx, this_obj, text, len, filename, line, flags, scope_idx);
+        js_free(ctx, text);
+        return ret;
+    }
     if (!(flags & JS_EVAL_FLAG_COMMONJS))
         return js_eval_source(ctx, this_obj, input, input_len, filename, line,
                               flags, scope_idx, NULL, NULL, NULL, NULL);
