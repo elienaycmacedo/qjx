@@ -1313,7 +1313,7 @@ function test_proxy_is_array()
   } catch(e) {
     /* With ASAN expect RangeError "Maximum call stack size exceeded" to be raised */
     if (e instanceof RangeError) {
-      assert(e.message, "Maximum call stack size exceeded", "Stack overflow error was not raised")
+      assert(e.message, "Maximum call stack size exceeded.", "Stack overflow error was not raised")
     } else {
       throw e;
     }
