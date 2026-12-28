@@ -1,0 +1,10 @@
+<Revoked Proxy> <Revoked Proxy> <Revoked Proxy> {
+  a: <Revoked Proxy>,
+  f: <Revoked Proxy>,
+} [
+  <Revoked Proxy>
+]
+<Revoked Proxy> 1
+<Revoked Proxy>
+[class Q] [Function: w]
+A {} B {} C {} D {} E1 {} F {} H {} T2 {} an {} anx {} [class A] [class B] [class C] [class D] [class E1] [Function: F] [class H extends A] [class T2] [class an] [class anx extends A] [Function: arrow] [class (anonymous)] [Function] [Function: FF] [Function: Z]

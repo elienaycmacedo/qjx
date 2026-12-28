@@ -1,0 +1,144 @@
+# null
+{
+  a: {
+    b: {
+      c: {
+        d: {
+          e: {
+            f: 1,
+          },
+        },
+      },
+    },
+  },
+}
+# undefined
+{
+  a: {
+    b: {
+      c: [Object ...],
+    },
+  },
+}
+# Infinity
+{
+  a: {
+    b: {
+      c: {
+        d: {
+          e: {
+            f: 1,
+          },
+        },
+      },
+    },
+  },
+}
+# -1
+{
+  a: [Object ...],
+}
+# 0
+{
+  a: [Object ...],
+}
+# 1
+{
+  a: {
+    b: [Object ...],
+  },
+}
+# 2
+{
+  a: {
+    b: {
+      c: [Object ...],
+    },
+  },
+}
+# 3
+{
+  a: {
+    b: {
+      c: {
+        d: [Object ...],
+      },
+    },
+  },
+}
+# 1
+{
+  a: {
+    b: {
+      c: [Object ...],
+    },
+  },
+}
+# NaN
+{
+  a: [Object ...],
+}
+# 1.5
+{
+  a: {
+    b: [Object ...],
+  },
+}
+undefined
+null
+a
+
+[
+  [
+    [Array ...]
+  ]
+]
+Map(1) {
+  "k": {
+    a: [Object ...],
+  },
+}
+[Function]
+%s
+1
+{
+  a: 1,
+} {
+  b: 2,
+}
+{
+  a: {
+    b: {
+      c: [Object ...],
+    },
+  },
+}
+txt
+1
+{
+  a: {
+    b: {
+      c: [Object ...],
+    },
+  },
+} 1 t
+undefined undefined undefined undefined
+g
+  {
+    a: {
+      b: {
+        c: [Object ...],
+      },
+    },
+  }
+trace function trace
+dir function dir
+dirxml function dirxml
+clear function clear
+profile function profile
+profileEnd function profileEnd
+timeStamp function timeStamp
+takeHeapSnapshot function takeHeapSnapshot
+record function record
+recordEnd function recordEnd
+screenshot function screenshot

@@ -1,0 +1,47 @@
+hide spread {"a":1,"c":3} a,c
+hide assign {"a":1,"c":3} a,c
+hide rest {"a":1} a
+hide assign full {"q":0,"a":1,"c":3} q,a,c
+hide entries [["a",1],["c",3]] [1,3] {"a":1,"b":2,"c":3}
+show spread {"a":1,"c":3,"b":2} a,c,b
+show assign {"a":1,"c":3,"b":2} a,c,b
+show rest {"a":1,"b":2} a,b
+show assign full {"q":0,"a":1,"c":3,"b":2} q,a,c,b
+show entries [["a",1],["c",3],["b",2]] [1,3,2] {"a":1,"c":3}
+remove spread {"a":1,"c":3} a,c
+remove assign {"a":1,"c":3} a,c
+remove rest {"a":1} a
+remove assign full {"q":0,"a":1,"c":3} q,a,c
+remove entries [["a",1],["c",3]] [1,3] {"a":1,"c":3}
+create spread {"a":1,"c":3} a,c
+create assign {"a":1,"c":3} a,c
+create rest {"a":1} a
+create assign full {"q":0,"a":1,"c":3} q,a,c
+create entries [["a",1],["c",3]] [1,3] {"a":1,"c":3}
+replace spread {"a":1,"b":7} a,b
+replace assign {"a":1,"b":7} a,b
+replace rest {"a":1,"b":7} a,b
+replace assign full {"q":0,"a":1,"b":7} q,a,b
+replace entries [["a",1],["b",7]] [1,7] {"a":1,"b":7}
+symbol spread {"a":1,"c":3} a,c
+symbol assign {"a":1,"c":3} a,c
+symbol rest {"a":1} a
+symbol assign full {"q":0,"a":1,"c":3} q,a,c
+symbol entries [["a",1],["c",3]] [1,3] {"a":1,"c":3}
+list spread {"0":0,"2":3} 0,2
+list assign {"0":0,"2":3} 0,2
+list rest {"0":0,"2":3} 0,2
+list assign full {"0":0,"2":3,"q":0} 0,2,q
+list entries [["0",0],["2",3]] [0,3] [0,2,3]
+function spread {"a":1} a
+function assign {"a":1} a
+function rest {"a":1} a
+function assign full {"q":0,"a":1} q,a
+function entries [["a",1]] [1] undefined
+setter a,c undefined 3
+setter remove a
+a,Symbol(s) keys,desc a,get a,desc b,desc Symbol(s),get Symbol(s)
+class {"x":1} x
+hidden {"x":1} x
+hidden assign {"k":1,"x":1} k,x
+a

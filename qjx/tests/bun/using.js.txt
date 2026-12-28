@@ -1,0 +1,5 @@
+function "" 0 undefined undefined
+function "" 0 undefined undefined
+function "" 0 undefined undefined
+false true true true
+end

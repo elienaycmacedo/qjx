@@ -1,0 +1,36 @@
+top
+Error: a
+    at stack.mjs:2:14
+function
+Error: b
+    at f (stack.mjs:3:27)
+    at stack.mjs:4:15
+new
+Error: e
+    at new K (stack.mjs:5:40)
+    at stack.mjs:6:14
+method
+Error: m
+    at m (stack.mjs:5:71)
+    at stack.mjs:6:42
+static
+Error: s
+    at s (stack.mjs:5:109)
+    at stack.mjs:6:62
+object
+Error: z
+    at z (stack.mjs:7:32)
+    at stack.mjs:7:48
+static
+Error: b
+    at <anonymous> (stack.mjs:10:36)
+    at stack.mjs:10:1
+await
+Error: tla
+    at stack.mjs:11:26
+async
+Error: as
+    at as (stack.mjs:8:43)
+timer
+Error: t
+    at <anonymous> (stack.mjs:9:65)

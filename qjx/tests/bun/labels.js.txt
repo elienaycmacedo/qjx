@@ -1,0 +1,59 @@
+count TypeError: Cannot convert a symbol to a string
+countReset TypeError: Cannot convert a symbol to a string
+time TypeError: Cannot convert a symbol to a string
+timeEnd TypeError: Cannot convert a symbol to a string
+timeLog TypeError: Cannot convert a symbol to a string
+Symbol(x)
+  group undefined
+  timeStamp undefined
+  profile TypeError: Cannot convert a symbol to a string
+  profileEnd TypeError: Cannot convert a symbol to a string
+  Symbol(x)
+  log undefined
+  assert undefined
+count RangeError: ts
+countReset RangeError: ts
+time RangeError: ts
+timeEnd RangeError: ts
+timeLog RangeError: ts
+a TypeError: The "properties" argument must be an instance of Array.
+1 TypeError: The "properties" argument must be an instance of Array.
+null TypeError: The "properties" argument must be an instance of Array.
+┌───┬───┬───┐
+│   │ a │ b │
+├───┼───┼───┤
+│ 0 │ 1 │ 2 │
+└───┴───┴───┘
+undefined undefined
+[object Object] TypeError: The "properties" argument must be an instance of Array.
+[object Object] TypeError: The "properties" argument must be an instance of Array.
+[object Set] TypeError: The "properties" argument must be an instance of Array.
+true TypeError: The "properties" argument must be an instance of Array.
+Symbol(q) TypeError: The "properties" argument must be an instance of Array.
+() => 1 TypeError: The "properties" argument must be an instance of Array.
+┌───┐
+│   │
+├───┤
+│ 0 │
+└───┘
+ undefined
+┌───┬───┐
+│   │ a │
+├───┼───┤
+│ 0 │ 1 │
+└───┴───┘
+a undefined
+┌───┬───┐
+│   │ 1 │
+├───┼───┤
+│ 0 │   │
+└───┴───┘
+1 undefined
+┌───┬────┐
+│   │ zz │
+├───┼────┤
+│ 0 │    │
+└───┴────┘
+zz undefined
+x
+TypeError: The "properties" argument must be an instance of Array. TypeError: The "properties" argument must be an instance of Array. undefined

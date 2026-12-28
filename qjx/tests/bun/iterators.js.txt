@@ -1,0 +1,172 @@
+{
+  b: 1,
+  [Symbol(Symbol.toStringTag)]: [Getter],
+} Data {
+  [Symbol(Symbol.toStringTag)]: "Data",
+} Proto {
+  [Symbol(Symbol.toStringTag)]: "Proto",
+} {
+  [Symbol(Symbol.toStringTag)]: [Getter],
+} Null {} A {
+  a: 1,
+  [Symbol(Symbol.toStringTag)]: "ProtoTag",
+} G {} H {
+  a: 1,
+} J {} Map(1) {
+  1: 2,
+}
+{} {} MapIterator { 
+  [ 1, 2 ],
+  [
+    {
+      a: 1,
+    }, "x"
+  ],
+} MapIterator { 
+  1,
+  {
+    a: 1,
+  },
+} MapIterator { 
+  2,
+  "x",
+} SetIterator { 
+  1,
+  "b",
+} SetIterator { 
+  [ 1, 1 ],
+  [ "b", "b" ],
+} MapIterator { } {} Array Iterator {
+  next: [Function: next],
+  toArray: [Function: toArray],
+  forEach: [Function: forEach],
+  some: [Function: some],
+  every: [Function: every],
+  find: [Function: find],
+  reduce: [Function: reduce],
+  map: [Function: map],
+  filter: [Function: filter],
+  take: [Function: take],
+  drop: [Function: drop],
+  flatMap: [Function: flatMap],
+  chunks: [Function: chunks],
+  windows: [Function: windows],
+  includes: [Function: includes],
+  join: [Function: join],
+  [Symbol(Symbol.iterator)]: [Function: [Symbol.iterator]],
+  [Symbol(Symbol.dispose)]: [Function: [Symbol.dispose]],
+} RegExp String Iterator {
+  next: [Function: next],
+  toArray: [Function: toArray],
+  forEach: [Function: forEach],
+  some: [Function: some],
+  every: [Function: every],
+  find: [Function: find],
+  reduce: [Function: reduce],
+  map: [Function: map],
+  filter: [Function: filter],
+  take: [Function: take],
+  drop: [Function: drop],
+  flatMap: [Function: flatMap],
+  chunks: [Function: chunks],
+  windows: [Function: windows],
+  includes: [Function: includes],
+  join: [Function: join],
+  [Symbol(Symbol.iterator)]: [Function: [Symbol.iterator]],
+  [Symbol(Symbol.dispose)]: [Function: [Symbol.dispose]],
+} Iterator {
+  next: [Function: next],
+  return: [Function: return],
+  toArray: [Function: toArray],
+  forEach: [Function: forEach],
+  some: [Function: some],
+  every: [Function: every],
+  find: [Function: find],
+  reduce: [Function: reduce],
+  map: [Function: map],
+  filter: [Function: filter],
+  take: [Function: take],
+  drop: [Function: drop],
+  flatMap: [Function: flatMap],
+  chunks: [Function: chunks],
+  windows: [Function: windows],
+  includes: [Function: includes],
+  join: [Function: join],
+  [Symbol(Symbol.iterator)]: [Function: [Symbol.iterator]],
+  [Symbol(Symbol.dispose)]: [Function: [Symbol.dispose]],
+} Iterator Helper {
+  next: [Function: next],
+  return: [Function: return],
+  toArray: [Function: toArray],
+  forEach: [Function: forEach],
+  some: [Function: some],
+  every: [Function: every],
+  find: [Function: find],
+  reduce: [Function: reduce],
+  map: [Function: map],
+  filter: [Function: filter],
+  take: [Function: take],
+  drop: [Function: drop],
+  flatMap: [Function: flatMap],
+  chunks: [Function: chunks],
+  windows: [Function: windows],
+  includes: [Function: includes],
+  join: [Function: join],
+  [Symbol(Symbol.iterator)]: [Function: [Symbol.iterator]],
+  [Symbol(Symbol.dispose)]: [Function: [Symbol.dispose]],
+} AsyncGenerator {
+  return: [Function: return],
+  throw: [Function: throw],
+  next: [Function: next],
+  [Symbol(Symbol.asyncIterator)]: [Function: [Symbol.asyncIterator]],
+  [Symbol(Symbol.asyncDispose)]: [Function: [Symbol.asyncDispose]],
+} Iterator {}
+{
+  a: {},
+  b: MapIterator { 
+    2,
+    "x",
+  },
+  c: {},
+  d: {
+    e: {
+      f: [SetIterator ...],
+    },
+  },
+} [
+  MapIterator { 
+    2,
+    "x",
+  }
+]
+P {
+  [Symbol(Symbol.iterator)]: [Function],
+} R {
+  a: 1,
+  [Symbol(Symbol.iterator)]: [Function],
+} Z {
+  [Symbol(g)]: [Getter],
+  [Symbol(m)]: [Function],
+} I2 {
+  next: [Function: next],
+  toArray: [Function: toArray],
+  forEach: [Function: forEach],
+  some: [Function: some],
+  every: [Function: every],
+  find: [Function: find],
+  reduce: [Function: reduce],
+  map: [Function: map],
+  filter: [Function: filter],
+  take: [Function: take],
+  drop: [Function: drop],
+  flatMap: [Function: flatMap],
+  chunks: [Function: chunks],
+  windows: [Function: windows],
+  includes: [Function: includes],
+  join: [Function: join],
+  [Symbol(Symbol.iterator)]: [Function: [Symbol.iterator]],
+  [Symbol(Symbol.dispose)]: [Function: [Symbol.dispose]],
+} {
+  [Symbol(Symbol.iterator)]: [Function],
+  [Symbol(k)]: 1,
+}

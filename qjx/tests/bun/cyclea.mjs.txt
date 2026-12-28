@@ -1,0 +1,24 @@
+Module {
+  f: [Function: f],
+  v: undefined,
+}
+{
+  ns: Module {
+    f: [Function: f],
+    v: undefined,
+  },
+} [
+  Module {
+    f: [Function: f],
+    v: undefined,
+  }
+]
+ReferenceError
+Module {
+  early: 1,
+  f: [Function: f],
+  late: {
+    a: 2,
+  },
+  v: 3,
+}

@@ -1,0 +1,38 @@
+{
+  f: [Function: f],
+} {
+  f: [Function: f],
+} {
+  f: [Function: f],
+} {
+  f: [Function: g],
+} {
+  f: [AsyncFunction: f],
+} {
+  f: [GeneratorFunction: f],
+} {
+  "a b": [Function: a b],
+} {
+  z1: [Function],
+} {
+  y1: [Function],
+} {
+  [Symbol(s)]: [Function],
+}
+{
+  h: [Function],
+} [Function: k] [Function: j] [
+  [Function]
+] [Function: m] {
+  q: [Function: q],
+}
+[Function: m] [Function: x]
+{
+  "1": [Function: 1],
+} {
+  "2": [Function: 2],
+} {
+  x: [Setter],
+} [Function]
+[Function: dd] [Function: ee] [Function: ff]
+[Function: gg]

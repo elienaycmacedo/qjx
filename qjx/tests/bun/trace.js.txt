@@ -1,0 +1,14 @@
+msg {
+  a: 1,
+} 2
+      at f (trace.js:1:24)
+      at trace.js:2:1
+a-1
+      at f (trace.js:1:59)
+      at trace.js:2:1
+g
+  inside
+      at f (trace.js:1:111)
+      at trace.js:2:1
+end
+      at trace.js:2:14
