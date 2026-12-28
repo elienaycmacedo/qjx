@@ -1,1 +1,1 @@
-print("antes"); await new Promise(() => {}); print("nunca"); export {}
+print("before"); await new Promise(() => {}); print("never"); export {}
