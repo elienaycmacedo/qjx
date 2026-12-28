@@ -309,7 +309,7 @@ function frames(stack) {
   const r = [];
   for (const l of stack.split("\n")) {
     const m = /^\s*at (?:(.*?) \()?(.*?)\)?$/.exec(l);
-    if (!m || m[2] === "native" || m[2].startsWith("wirch:")) continue;
+    if (!m || m[2] === "native" || m[2].startsWith("qjx:")) continue;
     const top = !m[1] || m[1] === "<eval>" || m[1] === "<module>";
     append(r, top ? m[2] : `${m[1]} (${m[2]})`);
   }

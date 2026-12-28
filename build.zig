@@ -38,7 +38,7 @@ pub fn build(b: *std.Build) void {
     const bytecode = b.addExecutable(.{ .name = "bytecode", .root_module = tool });
     bytecode.stack_size = 8 << 20;
     const embedded = b.addWriteFiles();
-    for ([_][2][]const u8{ .{ "repl", "<repl>" }, .{ "base", "wirch:base" }, .{ "console", "wirch:console" }, .{ "inspect", "wirch:inspect" } }) |s| {
+    for ([_][2][]const u8{ .{ "repl", "<repl>" }, .{ "base", "qjx:base" }, .{ "console", "qjx:console" }, .{ "inspect", "qjx:inspect" } }) |s| {
         const run = b.addRunArtifact(bytecode);
         run.addFileArg(b.path(b.fmt("source/cli/{s}.js", .{s[0]})));
         run.addArg(s[1]);
@@ -49,7 +49,7 @@ pub fn build(b: *std.Build) void {
     const out = b.addUpdateSourceFiles();
     b.getInstallStep().dependOn(&out.step);
     const small = program(b, "qjs", target, flags, version, embedded.getDirectory());
-    small.root_module.addCMacro("WIRCH_NO_INTL", "1");
+    small.root_module.addCMacro("QJX_NO_INTL", "1");
     put(b, out, small);
 
     if (icu) |path| {

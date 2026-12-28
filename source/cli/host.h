@@ -7,7 +7,7 @@
 #include "quickjs.h"
 #include "cutils.h"
 #include "quicktemporal.h"
-#ifdef WIRCH_NO_INTL
+#ifdef QJX_NO_INTL
 #define core_intrinsics(ctx) JS_AddIntrinsicTemporal(ctx, NULL)
 #else
 #include "quickintl.h"
