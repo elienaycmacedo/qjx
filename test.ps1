@@ -1,12 +1,13 @@
 # Builds QuickJX and runs every test suite on Windows, as test.sh does elsewhere: test.bat
 # calls this script. The first run downloads what the repository does not hold, at pinned
-# versions, and later runs use it again:
+# versions, to a cache outside the clone (see $Cache below), and copies it in; later runs and
+# other clones use the cache again:
 #   Zig 0.17.1             .deps\zig            (the PyPI wheel, checked by its SHA-256), unless
 #                          the zig on the PATH is already 0.17.1
 #   ICU 79.1               vendor\icu           (checked by its SHA-256)
-#   test262 3bdf15a        suites\test262\test262              (the git submodule)
+#   test262 3bdf15a        suites\test262\test262              (the submodule's commit)
 #   TypeScript 89f3317     suites\typescript\TypeScript        (a sparse checkout, about 330 MB)
-# It needs git, curl.exe and tar.exe, which Windows 10 and later have.
+# It needs git, and curl.exe, tar.exe and robocopy, which Windows 10 and later have.
 #
 # Every step runs even when an earlier one fails, unless it needs what that step built.
 # The log, quickjx-test-windows.log, starts with the commit and a summary, and the output of
@@ -23,6 +24,7 @@ $ZigWheelSha256 = '69c3dfc3aff6a297ec4017aa904782c0e450eb988982d7f675d83edce2752
 $IcuUrl = 'https://github.com/unicode-org/icu/releases/download/release-79.1/icu4c-79.1-sources.tgz'
 $IcuSha256 = '06fa63ecb521048f8082f12ad988f6b678d90cbd88aafce24cbc94902b191d99'
 $TsCommit = '89f33179f4362995cc4a9d523e49493f52127b31'
+$T262Commit = '3bdf15a6e251c469fea90cc613486b84272785a7'
 $TsPaths = @('tsc/testdata/tests/cases/compiler', 'tsc/testdata/tests/cases/conformance',
              'tsc/testdata/baselines/reference/compiler', 'tsc/testdata/baselines/reference/conformance')
 
@@ -98,51 +100,91 @@ function Native([string]$what) {
   if ($LASTEXITCODE -ne 0) { throw "$what failed (exit $LASTEXITCODE)" }
 }
 
+# Downloads are kept in a cache outside the repository, so that a fresh clone does not fetch
+# them again: QUICKJX_CACHE, or quickjx-deps in the Downloads folder. The script copies them
+# into the clone from there.
+if ($env:QUICKJX_CACHE) { $Cache = $env:QUICKJX_CACHE } else { $Cache = Join-Path $env:USERPROFILE 'Downloads\quickjx-deps' }
+
+# The file in the cache, downloaded and checked when it is missing: its path goes in $CachedPath
+function Cached-File([string]$name, [string]$url, [string]$sha) {
+  $f = Join-Path $Cache $name
+  if (-not (Test-Path $f) -or -not (Check-Sha256 $f $sha)) {
+    Write-Output "${name}: downloading to $Cache"
+    curl.exe -fsSL -o "$f.part" $url; Native "$name download"
+    if (-not (Check-Sha256 "$f.part" $sha)) { throw "${name}: wrong SHA-256" }
+    Move-Item -Force "$f.part" $f
+  }
+  $script:CachedPath = $f
+}
+
+# A checkout of a commit in the cache, only of the given paths if there are any
+function Cached-Git([string]$name, [string]$url, [string]$commit, $paths) {
+  $d = Join-Path $Cache $name
+  $marker = Join-Path $d '.quickjx-commit'
+  $have = ''
+  if (Test-Path $marker) { $have = (Get-Content $marker -Raw).Trim() }
+  if ($have -ne $commit) {
+    Write-Output "${name}: fetching $commit to $Cache"
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $d
+    git init -q $d; Native 'git init'
+    git -C $d config core.autocrlf false
+    git -C $d remote add origin $url
+    if ($paths) { git -C $d sparse-checkout set @paths; Native 'git sparse-checkout' }
+    git -C $d fetch -q --depth 1 --filter=blob:none origin $commit 2>&1 | Write-Output; Native "$name fetch"
+    git -C $d checkout -q FETCH_HEAD 2>&1 | Write-Output; Native "$name checkout"
+    [System.IO.File]::WriteAllText($marker, $commit)
+  }
+}
+
+# The folder `to` becomes a copy of `from`, without its .git
+function Copy-Tree([string]$from, [string]$to) {
+  Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $to
+  New-Item -ItemType Directory -Force -Path $to | Out-Null
+  robocopy $from $to /E /XD .git /NFL /NDL /NJH /NJS /NP /MT:16 | Out-Null
+  # robocopy: 0 to 7 mean success
+  if ($LASTEXITCODE -ge 8) { throw "copy of $from failed (robocopy exit $LASTEXITCODE)" }
+  $global:LASTEXITCODE = 0
+}
+
+function Commit-Of([string]$dir) {
+  $m = Join-Path $Root (Join-Path $dir '.quickjx-commit')
+  if (Test-Path $m) { return (Get-Content $m -Raw).Trim() }
+  return ''
+}
+
 function Get-Deps {
+  New-Item -ItemType Directory -Force -Path $Cache | Out-Null
+  Write-Output "cache: $Cache"
   $zig = $script:Zig
   if ($zig -eq '.deps\zig\zig.exe' -and -not (Test-Path (Join-Path $Root $zig))) {
-    Write-Output "Zig ${ZigVersion}: downloading"
-    $whl = Join-Path $Root '.deps\zig.whl'
-    curl.exe -fsSL -o $whl $ZigWheelUrl; Native 'Zig download'
-    if (-not (Check-Sha256 $whl $ZigWheelSha256)) { throw 'Zig wheel: wrong SHA-256' }
+    Cached-File "ziglang-$ZigVersion-windows-x86_64.whl" $ZigWheelUrl $ZigWheelSha256
+    $whl = $script:CachedPath
     $tmp = Join-Path $Root '.deps\zig-wheel'
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tmp, (Join-Path $Root '.deps\zig')
     New-Item -ItemType Directory -Force -Path $tmp | Out-Null
     tar.exe -xf $whl -C $tmp; Native 'Zig unpack'
     Move-Item (Join-Path $tmp 'ziglang') (Join-Path $Root '.deps\zig')
-    Remove-Item -Recurse -Force $tmp, $whl
+    Remove-Item -Recurse -Force $tmp
   }
   Write-Output ("Zig: " + (& $zig version) + " ($zig)")
   if (-not (Test-Path (Join-Path $Root 'vendor\icu\source'))) {
-    Write-Output 'ICU 79.1: downloading'
-    $tgz = Join-Path $Root '.deps\icu.tgz'
-    curl.exe -fsSL -o $tgz $IcuUrl; Native 'ICU download'
-    if (-not (Check-Sha256 $tgz $IcuSha256)) { throw 'ICU: wrong SHA-256' }
+    Cached-File 'icu4c-79.1-sources.tgz' $IcuUrl $IcuSha256
+    $tgz = $script:CachedPath
     tar.exe -xzf $tgz -C vendor; Native 'ICU unpack'
-    Remove-Item $tgz
   }
   Write-Output 'ICU: vendor\icu\source'
-  if (-not (Test-Path (Join-Path $Root 'suites\test262\test262\package.json'))) {
-    Write-Output 'test262: fetching the submodule'
-    # without CRLF: some tests read their own bytes
-    git -c core.autocrlf=false submodule update --init --checkout --depth 1 suites/test262/test262 2>&1 | Write-Output
-    Native 'test262 fetch'
+  if ((Commit-Of 'suites\test262\test262') -ne $T262Commit) {
+    Cached-Git "test262-$T262Commit" 'https://github.com/tc39/test262' $T262Commit $null
+    Write-Output 'test262: copying into suites\test262\test262'
+    Copy-Tree (Join-Path $Cache "test262-$T262Commit") (Join-Path $Root 'suites\test262\test262')
   }
-  Write-Output ("test262: " + (git -C suites/test262/test262 rev-parse --short HEAD))
-  $ts = 'suites/typescript/TypeScript'
-  $have = ''
-  if (Test-Path $ts) { $have = (git -C $ts rev-parse HEAD 2>$null) }
-  if ($have -ne $TsCommit) {
-    Write-Output 'TypeScript: fetching the suite (about 330 MB)'
-    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $ts
-    git init -q $ts; Native 'git init'
-    git -C $ts config core.autocrlf false
-    git -C $ts remote add origin https://github.com/microsoft/TypeScript
-    git -C $ts sparse-checkout set @TsPaths; Native 'git sparse-checkout'
-    git -C $ts fetch -q --depth 1 --filter=blob:none origin $TsCommit 2>&1 | Write-Output; Native 'TypeScript fetch'
-    git -C $ts checkout -q FETCH_HEAD 2>&1 | Write-Output; Native 'TypeScript checkout'
+  Write-Output "test262: $T262Commit"
+  if ((Commit-Of 'suites\typescript\TypeScript') -ne $TsCommit) {
+    Cached-Git "TypeScript-$TsCommit" 'https://github.com/microsoft/TypeScript' $TsCommit $TsPaths
+    Write-Output 'TypeScript: copying into suites\typescript\TypeScript (about 330 MB)'
+    Copy-Tree (Join-Path $Cache "TypeScript-$TsCommit") (Join-Path $Root 'suites\typescript\TypeScript')
   }
-  Write-Output ("TypeScript: " + (git -C $ts rev-parse --short HEAD))
+  Write-Output "TypeScript: $TsCommit"
 }
 
 function Run-Deps {

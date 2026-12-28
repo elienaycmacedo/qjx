@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Builds QuickJX and runs every test suite, in the order a change is checked, from a fresh
-# clone. The first run downloads what the repository does not hold, at pinned versions, and
-# later runs use it again:
+# clone. The first run downloads what the repository does not hold, at pinned versions, to a
+# cache outside the clone (see CACHE below), and copies it in; later runs and other clones use
+# the cache again:
 #   Zig 0.17.1             .deps/zig            (the PyPI wheel, checked by its SHA-256), unless
 #                          the zig on the PATH is already 0.17.1
 #   ICU 79.1               vendor/icu           (checked by its SHA-256)
-#   test262 3bdf15a        suites/test262/test262              (the git submodule)
+#   test262 3bdf15a        suites/test262/test262              (the submodule's commit)
 #   TypeScript 89f3317     suites/typescript/TypeScript        (a sparse checkout, about 330 MB)
 # It needs git, curl, tar, python3 (only to unpack the Zig wheel) and sha256sum.
 #
@@ -23,6 +24,7 @@ ZIG_WHEEL_SHA256=ea6cc5d87b033cf0aedfbc8f9549a908cae6c50ac31f1698188fa48a74524b5
 ICU_URL=https://github.com/unicode-org/icu/releases/download/release-79.1/icu4c-79.1-sources.tgz
 ICU_SHA256=06fa63ecb521048f8082f12ad988f6b678d90cbd88aafce24cbc94902b191d99
 TS_COMMIT=89f33179f4362995cc4a9d523e49493f52127b31
+T262_COMMIT=3bdf15a6e251c469fea90cc613486b84272785a7
 TS_PATHS="tsc/testdata/tests/cases/compiler tsc/testdata/tests/cases/conformance tsc/testdata/baselines/reference/compiler tsc/testdata/baselines/reference/conformance"
 
 STEPS="deps build cli typescript engine static test262"
@@ -65,44 +67,76 @@ check_engine() { ! grep -vE '^(ignoring |Result: |===== |\+ )' "$1" | grep -E '\
 
 sha256_of() { sha256sum "$1" | cut -d' ' -f1; }
 
+# Downloads are kept in a cache outside the repository, so that a fresh clone does not fetch
+# them again: QUICKJX_CACHE, or quickjx-deps in the Downloads folder (~/.cache without one).
+# The script copies them into the clone from there.
+if [ -n "${QUICKJX_CACHE:-}" ]; then CACHE=$QUICKJX_CACHE
+elif [ -d "$HOME/Downloads" ]; then CACHE="$HOME/Downloads/quickjx-deps"
+else CACHE="$HOME/.cache/quickjx-deps"; fi
+
+# cached_file NAME URL SHA256: the file in the cache, downloaded and checked when it is missing
+cached_file() {
+  local f="$CACHE/$1"
+  if [ ! -f "$f" ] || [ "$(sha256_of "$f")" != "$3" ]; then
+    echo "$1: downloading to $CACHE" >&2
+    curl -fsSL -o "$f.part" "$2" || return 1
+    [ "$(sha256_of "$f.part")" = "$3" ] || { echo "$1: wrong SHA-256" >&2; return 1; }
+    mv "$f.part" "$f"
+  fi
+  echo "$f"
+}
+# cached_git NAME URL COMMIT [PATH...]: a checkout of COMMIT in the cache (only PATH, if given)
+cached_git() {
+  local d="$CACHE/$1" url=$2 commit=$3; shift 3
+  if [ "$(cat "$d/.quickjx-commit" 2>/dev/null)" != "$commit" ]; then
+    echo "$1: fetching $commit to $CACHE"
+    rm -rf "$d"
+    git init -q "$d"
+    git -C "$d" config core.autocrlf false
+    git -C "$d" remote add origin "$url"
+    if [ $# -gt 0 ]; then git -C "$d" sparse-checkout set "$@"; fi
+    git -C "$d" fetch -q --depth 1 --filter=blob:none origin "$commit"
+    git -C "$d" checkout -q FETCH_HEAD
+    echo "$commit" > "$d/.quickjx-commit"
+  fi
+}
+# copy_tree FROM TO: TO becomes a copy of FROM, without its .git
+copy_tree() {
+  rm -rf "$2"; mkdir -p "$2"
+  tar -C "$1" --exclude=.git -cf - . | tar -C "$2" -xf -
+}
+
 deps() {
   set -e
+  mkdir -p "$CACHE"
+  echo "cache: $CACHE"
   if [ "$ZIG" = "$ROOT/.deps/zig/zig" ] && [ ! -x .deps/zig/zig ]; then
-    echo "Zig $ZIG_VERSION: downloading"
-    curl -fsSL -o .deps/zig.whl "$ZIG_WHEEL_URL"
-    [ "$(sha256_of .deps/zig.whl)" = "$ZIG_WHEEL_SHA256" ] || { echo "Zig wheel: wrong SHA-256"; exit 1; }
+    whl=$(cached_file "ziglang-$ZIG_VERSION-linux-x86_64.whl" "$ZIG_WHEEL_URL" "$ZIG_WHEEL_SHA256")
     rm -rf .deps/zig .deps/zig-wheel
-    python3 -c "import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" .deps/zig.whl .deps/zig-wheel
+    python3 -c "import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$whl" .deps/zig-wheel
     mv .deps/zig-wheel/ziglang .deps/zig
     chmod +x .deps/zig/zig
-    rm -rf .deps/zig.whl .deps/zig-wheel
+    rm -rf .deps/zig-wheel
   fi
   echo "Zig: $("$ZIG" version) ($ZIG)"
   if [ ! -d vendor/icu/source ]; then
-    echo "ICU 79.1: downloading"
-    curl -fsSL -o .deps/icu.tgz "$ICU_URL"
-    [ "$(sha256_of .deps/icu.tgz)" = "$ICU_SHA256" ] || { echo "ICU: wrong SHA-256"; exit 1; }
-    tar xzf .deps/icu.tgz -C vendor
-    rm .deps/icu.tgz
+    tgz=$(cached_file icu4c-79.1-sources.tgz "$ICU_URL" "$ICU_SHA256")
+    tar xzf "$tgz" -C vendor
   fi
   echo "ICU: vendor/icu/source"
-  if [ ! -e suites/test262/test262/package.json ]; then
-    echo "test262: fetching the submodule"
-    git -c core.autocrlf=false submodule update --init --checkout --depth 1 suites/test262/test262
+  if [ "$(cat suites/test262/test262/.quickjx-commit 2>/dev/null)" != "$T262_COMMIT" ]; then
+    cached_git "test262-$T262_COMMIT" https://github.com/tc39/test262 "$T262_COMMIT"
+    echo "test262: copying into suites/test262/test262"
+    copy_tree "$CACHE/test262-$T262_COMMIT" suites/test262/test262
   fi
-  echo "test262: $(git -C suites/test262/test262 rev-parse --short HEAD)"
-  if [ "$(git -C suites/typescript/TypeScript rev-parse HEAD 2>/dev/null)" != "$TS_COMMIT" ]; then
-    echo "TypeScript: fetching the suite (about 330 MB)"
-    rm -rf suites/typescript/TypeScript
-    git init -q suites/typescript/TypeScript
-    git -C suites/typescript/TypeScript config core.autocrlf false
-    git -C suites/typescript/TypeScript remote add origin https://github.com/microsoft/TypeScript
+  echo "test262: $T262_COMMIT"
+  if [ "$(cat suites/typescript/TypeScript/.quickjx-commit 2>/dev/null)" != "$TS_COMMIT" ]; then
     # shellcheck disable=SC2086
-    git -C suites/typescript/TypeScript sparse-checkout set $TS_PATHS
-    git -C suites/typescript/TypeScript fetch -q --depth 1 --filter=blob:none origin "$TS_COMMIT"
-    git -C suites/typescript/TypeScript checkout -q FETCH_HEAD
+    cached_git "TypeScript-$TS_COMMIT" https://github.com/microsoft/TypeScript "$TS_COMMIT" $TS_PATHS
+    echo "TypeScript: copying into suites/typescript/TypeScript (about 330 MB)"
+    copy_tree "$CACHE/TypeScript-$TS_COMMIT" suites/typescript/TypeScript
   fi
-  echo "TypeScript: $(git -C suites/typescript/TypeScript rev-parse --short HEAD)"
+  echo "TypeScript: $TS_COMMIT"
 }
 
 # Zig: the one on the PATH when it is the right version, otherwise the one in .deps
