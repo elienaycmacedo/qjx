@@ -33,7 +33,7 @@ void *test262_new(JSContext *ctx);
 void test262_free(JSContext *ctx, void *at);
 int test262_busy(void *at);   /* an agent is still running */
 extern void *qjs_test;
-#ifdef QJS_THREADS
+/* test262.c's agents use the engine's threads under libuv's names */
 #define uv_thread_t js_thread_t
 #define uv_mutex_t js_mutex_t
 #define uv_cond_t js_cond_t
@@ -53,6 +53,5 @@ extern void *qjs_test;
 #else
 #include <time.h>
 static inline void uv_sleep(unsigned ms) { struct timespec t = { ms / 1000, ms % 1000 * 1000000L }; nanosleep(&t, NULL); }
-#endif
 #endif
 #endif

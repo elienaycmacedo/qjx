@@ -1,4 +1,4 @@
-// Console and timers in the Bun 1.5.0 format: shared by wjs (wirch.js) and qjs, which calls it without hooks. N brings what is native.
+// Console and timers in the Bun 1.5.0 format: qjs calls it without hooks. N brings what is native.
 (function (N, G, hooks) {
 "use strict";
 const alone = !hooks; if (alone) delete Error.prototype.stack;   // it is a property of each error, as in Bun
