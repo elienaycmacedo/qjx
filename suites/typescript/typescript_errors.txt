@@ -1,0 +1,332 @@
+parse compiler/bom-utf16be.ts: SyntaxError: unexpected character (1:1)
+parse compiler/bom-utf16le.ts: SyntaxError: unexpected character (1:1)
+parse compiler/checkerInitializationCrash.ts [/node_modules/@types/react/index.d.ts]: SyntaxError: Unexpected namespace (2:11)
+parse compiler/checkerInitializationCrash.ts [/node_modules/preact/index.d.ts]: SyntaxError: Unexpected namespace (1:11)
+parse compiler/conditionalExportsNodeTypesFallback.ts [/node_modules/provider/types.d.ts]: SyntaxError: The constant "value" must be initialized (1:21)
+parse compiler/conditionalExportsRequireTypesFallback.ts [/index.cts]: SyntaxError: Expected "(" but found "{" (1:8)
+parse compiler/conditionalExportsRequireTypesFallback.ts [/node_modules/provider/index.d.ts]: SyntaxError: The constant "value" must be initialized (1:21)
+parse compiler/conflictingDeclarationsImportFromNamespace1.ts [node_modules/@types/lodash/index.d.ts]: SyntaxError: Unexpected namespace (3:11)
+parse compiler/conflictingDeclarationsImportFromNamespace2.ts [node_modules/@types/lodash/index.d.ts]: SyntaxError: Unexpected namespace (3:11)
+parse compiler/contentMapperOutputExtensionsResolutionDependentRewrite.ts [/generated/declaration.d.toml.ts]: SyntaxError: The constant "declaration" must be initialized (1:27)
+parse compiler/contentMapperOutputExtensionsUnsafeRewrite.ts [/ambient.d.astro.ts]: SyntaxError: The constant "ambient" must be initialized (1:23)
+parse compiler/ctsFileInEsnextHelpers.ts: SyntaxError: Unexpected export (1:1) {tsc: 2354}
+parse compiler/declarationEmitBundlerConditions.ts [/node_modules/pkg/index.d.cts]: SyntaxError: Unexpected export (1:1)
+parse compiler/declarationEmitForGlobalishSpecifierSymlink.ts [/p2/index.d.ts]: SyntaxError: The constant "a" must be initialized (1:42)
+parse compiler/declarationEmitForGlobalishSpecifierSymlink2.ts [/p2/index.d.ts]: SyntaxError: The constant "a" must be initialized (1:42)
+parse compiler/declarationsIndirectGeneratedAliasReference.ts [node_modules/mod/ctor.d.ts]: SyntaxError: The constant "Ctor" must be initialized (8:20)
+parse compiler/deduplicatePackages.ts [/node_modules/b/index.d.ts]: SyntaxError: The constant "b" must be initialized (2:17) {tsc: 2306}
+parse compiler/deduplicatePackages.ts [/node_modules/b/node_modules/x/index.d.ts]: SyntaxError: Expected ";" but found "not" (1:9)
+parse compiler/deduplicatePackages.ts [/node_modules/c/index.d.ts]: SyntaxError: The constant "c" must be initialized (2:17)
+parse compiler/duplicatePackage.ts [/node_modules/b/index.d.ts]: SyntaxError: The constant "b" must be initialized (2:17)
+parse compiler/duplicatePackage.ts [/node_modules/b/node_modules/x/index.d.ts]: SyntaxError: Expected ";" but found "not" (1:9)
+parse compiler/duplicatePackage.ts [/node_modules/c/index.d.ts]: SyntaxError: The constant "c" must be initialized (2:17)
+parse compiler/duplicatePackage_packageIdIncludesSubModule.ts [/node_modules/foo/Bar.d.ts]: SyntaxError: The constant "x" must be initialized (2:17)
+parse compiler/duplicatePackage_referenceTypes.ts [/node_modules/a/index.d.ts]: SyntaxError: The constant "foo" must be initialized (3:19)
+parse compiler/duplicatePackage_relativeImportWithinPackage.ts [/node_modules/a/index.d.ts]: SyntaxError: The constant "o" must be initialized (2:17)
+parse compiler/duplicatePackage_relativeImportWithinPackage_scoped.ts [/node_modules/a/index.d.ts]: SyntaxError: The constant "o" must be initialized (2:17)
+parse compiler/duplicatePackage_subModule.ts [/node_modules/a/index.d.ts]: SyntaxError: The constant "o" must be initialized (2:17)
+parse compiler/duplicatePackage_withErrors.ts [/node_modules/b/node_modules/x/index.d.ts]: SyntaxError: Expected ";" but found "not" (1:9)
+parse compiler/duplicateVarAndImport.ts: SyntaxError: "a" has already been declared (5:10)
+parse compiler/emitClassMergedWithConstNamespaceNotElided.ts [enum.d.ts]: SyntaxError: "Clone" has already been declared (12:1)
+parse compiler/erasableSyntaxOnly.ts [other.d.cts]: SyntaxError: Unexpected export (2:1)
+parse compiler/erasableSyntaxOnlyDeclaration.ts [commonjs.d.cts]: SyntaxError: Expected "(" but found "foo" (1:8)
+parse compiler/erasableSyntaxOnlyDeclaration.ts [index.d.cts]: SyntaxError: Unexpected export (2:1)
+parse compiler/erasableSyntaxOnlyDeclaration.ts [other.d.cts]: SyntaxError: Unexpected export (2:1)
+parse compiler/es6ImportDefaultBindingFollowedWithNamedImport1InEs5.ts [es6ImportDefaultBindingFollowedWithNamedImport1InEs5_1.ts]: SyntaxError: "x" has already been declared (7:27) {tsc: 2614}
+parse compiler/esModuleInteropWithExportStar.ts [fs.d.ts]: SyntaxError: The constant "x" must be initialized (1:17)
+parse compiler/exportAsNamespace.d.ts: SyntaxError: Unexpected namespace (4:11)
+parse compiler/exportAsNamespaceConflict.ts: SyntaxError: Unexpected namespace (3:11) {tsc: 2303}
+parse compiler/exportAssignmentExpressionIsExpressionNode.ts [/node_modules/eslint-plugin-import-x/index.d.cts]: SyntaxError: Unexpected export (2:1)
+parse compiler/impliedNodeFormatEmit2.ts [/c.cts]: SyntaxError: Unexpected export (1:1)
+parse compiler/impliedNodeFormatEmit3.ts [/c.cts]: SyntaxError: Unexpected export (1:1)
+parse compiler/impliedNodeFormatEmit4.ts [/c.cts]: SyntaxError: Unexpected export (1:1)
+parse compiler/importAttributeArbitraryExtension.ts [/file.d.ext.ts]: SyntaxError: The constant "physical" must be initialized (1:24)
+parse compiler/importAttributeDuplicatePatternMergedResolution.ts [/index.ts]: SyntaxError: import attribute 'format' is not supported
+parse compiler/importAttributeMostSpecificType.ts [/index.ts]: SyntaxError: import attribute 'embed' is not supported
+parse compiler/importAttributeType1.ts [/valid.ts]: TypeError: unsupported module type: 'css'
+parse compiler/importAttributeType2.ts [/index.ts]: SyntaxError: import attribute 'embed' is not supported {tsc: 2307}
+parse compiler/importAttributeTypeScope.ts [/index.ts]: TypeError: unsupported module type: 'css'
+parse compiler/importHelpersInAmbientContext.ts [a.d.ts]: SyntaxError: variable name expected (20:12)
+parse compiler/importHelpersVerbatimModuleSyntax.ts [/main.cts]: SyntaxError: Unexpected export (5:1)
+parse compiler/importShouldNotBeElidedInDeclarationEmit.ts [node_modules/umd.d.ts]: SyntaxError: Unexpected namespace (1:11)
+parse compiler/importTypeTypeofClassStaticLookup.ts [index.d.ts]: SyntaxError: The constant "foo" must be initialized (1:42)
+parse compiler/importedModuleClassNameClash.ts: SyntaxError: "foo" has already been declared (5:13)
+parse compiler/jsDeclarationEmitThisAssignmentWithBaseProperty.ts [component.d.ts]: SyntaxError: expecting '{' (7:24)
+parse compiler/jsExportsImportedIntoTsxLosesTypeInfo.tsx [node_modules/react/index.d.ts]: SyntaxError: Unexpected namespace (2:11)
+parse compiler/jsFileCompilationWithoutJsExtensions.ts: SyntaxError: Expected ";" but found "var" (1:9)
+parse compiler/jsdocReferenceGlobalTypeInCommonJs.ts [puppet.d.ts]: SyntaxError: Unexpected namespace (1:11)
+parse compiler/jsdocThisTagWithThisParameter.ts: SyntaxError: missing formal parameter (3:12) {tsc: 7006}
+parse compiler/jsxNamespaceGlobalReexport.tsx [/node_modules/preact/index.d.ts]: SyntaxError: The constant "Fragment" must be initialized (37:31)
+parse compiler/jsxNamespaceGlobalReexportMissingAliasTarget.tsx [/node_modules/preact/index.d.ts]: SyntaxError: The constant "Fragment" must be initialized (37:31)
+parse compiler/jsxNamespaceImplicitImportJSXNamespace.tsx [/node_modules/preact/index.d.ts]: SyntaxError: The constant "Fragment" must be initialized (37:31)
+parse compiler/jsxNamespaceImplicitImportJSXNamespaceFromConfigPickedOverGlobalOne.tsx [/node_modules/react/index.d.ts]: SyntaxError: Unexpected namespace (2:11)
+parse compiler/jsxNamespaceImplicitImportJSXNamespaceFromPragmaPickedOverGlobalOne.tsx [/node_modules/react/index.d.ts]: SyntaxError: Unexpected namespace (2:11)
+parse compiler/missingTypesConditionDefaultSidecar.ts [node_modules/font/sans.d.ts]: SyntaxError: The constant "font" must be initialized (1:40)
+parse compiler/moduleAugmentationWithNonExistentNamedImport.ts [bar.d.ts]: SyntaxError: Unexpected namespace (3:11) {tsc: 2305}
+parse compiler/moduleAugmentationWithNonExistentNamedImport.ts [foo.d.ts]: SyntaxError: Unexpected namespace (2:11)
+parse compiler/moduleExportNonStructured.ts [exportAny.d.cts]: SyntaxError: Unexpected export (2:1)
+parse compiler/moduleExportNonStructured.ts [exportSymbol.d.cts]: SyntaxError: Unexpected export (2:1)
+parse compiler/moduleExportNonStructured.ts [exportUnknown.d.cts]: SyntaxError: Unexpected export (2:1)
+parse compiler/moduleNodeDefaultImports.ts [mod.cts]: SyntaxError: Unexpected export (2:1)
+parse compiler/modulePreserve2.ts [/node_modules/dep/import.d.mts]: SyntaxError: The constant "esm" must be initialized (1:19)
+parse compiler/modulePreserveImportHelpers.ts [/b.cts]: SyntaxError: Unexpected export (5:1)
+parse compiler/moduleResolutionAsTypeReferenceDirective.ts [/typings/phaser/types/phaser.d.ts]: SyntaxError: The constant "a2" must be initialized (1:18)
+parse compiler/moduleResolutionAsTypeReferenceDirectiveScoped.ts [/a/node_modules/@scoped/nodemodulescache/index.d.ts]: SyntaxError: The constant "nodeModulesCache" must be initialized (1:32)
+parse compiler/moduleResolutionAsTypeReferenceDirectiveScoped.ts [/a/node_modules/@types/mangled__attypescache/index.d.ts]: SyntaxError: The constant "mangledAtTypesCache" must be initialized (1:35)
+parse compiler/moduleResolutionAsTypeReferenceDirectiveScoped.ts [/a/types/@scoped/typescache/index.d.ts]: SyntaxError: The constant "typesCache" must be initialized (1:26)
+parse compiler/moduleResolutionAsTypeReferenceDirectiveScoped.ts [/a/types/dummy/index.d.ts]: SyntaxError: The constant "dummy" must be initialized (1:21)
+parse compiler/moduleResolutionPackageIdWithRelativeAndAbsolutePath.ts [/shared/lib/app.d.ts]: SyntaxError: The constant "makeSharedOption" must be initialized (3:38)
+parse compiler/moduleResolutionWithSymlinks_preserveSymlinks.ts [/app/node_modules/real/index.d.ts]: SyntaxError: The constant "real" must be initialized (1:20)
+parse compiler/moduleResolution_packageJson_notAtPackageRoot.ts [/node_modules/foo/bar/types.d.ts]: SyntaxError: The constant "x" must be initialized (1:17)
+parse compiler/moduleResolution_packageJson_notAtPackageRoot_fakeScopedPackage.ts [/node_modules/foo/@bar/types.d.ts]: SyntaxError: The constant "x" must be initialized (1:17)
+parse compiler/moduleResolution_packageJson_scopedPackage.ts [/node_modules/@foo/bar/types.d.ts]: SyntaxError: The constant "x" must be initialized (1:17)
+parse compiler/moduleResolution_packageJson_yesAtPackageRoot_mainFieldInSubDirectory.ts [/node_modules/foo/src/index.d.ts]: SyntaxError: The constant "x" must be initialized (1:17)
+parse compiler/namedImportNonExistentName.ts [foo.d.ts]: SyntaxError: Unexpected namespace (2:11)
+parse compiler/narrowedImports.ts [/a.d.ts]: SyntaxError: The constant "a1" must be initialized (3:27)
+parse compiler/noCrashUMDMergedWithGlobalValue.ts [/other.d.ts]: SyntaxError: Unexpected namespace (1:11)
+parse compiler/noFlakyDeclarationEmitUmdGlobalAliasesOrder.ts [/ua.d.ts]: SyntaxError: Unexpected namespace (3:11)
+parse compiler/noFlakyDeclarationEmitUmdGlobalAliasesOrder.ts [/ub.d.ts]: SyntaxError: Unexpected namespace (3:11)
+parse compiler/noFlakyDeclarationEmitUmdGlobalAliasesOrder.ts [/uf1.d.ts]: SyntaxError: Unexpected namespace (3:11)
+parse compiler/noFlakyDeclarationEmitUmdGlobalAliasesOrder.ts [/uf10.d.ts]: SyntaxError: Unexpected namespace (3:11)
+parse compiler/noFlakyDeclarationEmitUmdGlobalAliasesOrder.ts [/uf2.d.ts]: SyntaxError: Unexpected namespace (3:11)
+parse compiler/noFlakyDeclarationEmitUmdGlobalAliasesOrder.ts [/uf3.d.ts]: SyntaxError: Unexpected namespace (3:11)
+parse compiler/noFlakyDeclarationEmitUmdGlobalAliasesOrder.ts [/uf4.d.ts]: SyntaxError: Unexpected namespace (3:11)
+parse compiler/noFlakyDeclarationEmitUmdGlobalAliasesOrder.ts [/uf5.d.ts]: SyntaxError: Unexpected namespace (3:11)
+parse compiler/noFlakyDeclarationEmitUmdGlobalAliasesOrder.ts [/uf6.d.ts]: SyntaxError: Unexpected namespace (3:11)
+parse compiler/noFlakyDeclarationEmitUmdGlobalAliasesOrder.ts [/uf7.d.ts]: SyntaxError: Unexpected namespace (3:11)
+parse compiler/noFlakyDeclarationEmitUmdGlobalAliasesOrder.ts [/uf8.d.ts]: SyntaxError: Unexpected namespace (3:11)
+parse compiler/noFlakyDeclarationEmitUmdGlobalAliasesOrder.ts [/uf9.d.ts]: SyntaxError: Unexpected namespace (3:11)
+parse compiler/noFlakyDiagnosticsNamespaceMembersResolutionOrderReexportedTypes.ts [/index.d.ts]: SyntaxError: The constant "f1" must be initialized (3:18)
+parse compiler/noFlakyDiagnosticsSpellingSuggestionOrder.ts [/ua.d.ts]: SyntaxError: Unexpected namespace (3:11)
+parse compiler/noFlakyDiagnosticsSpellingSuggestionOrder.ts [/ub.d.ts]: SyntaxError: Unexpected namespace (3:11)
+parse compiler/noFlakyDiagnosticsSpellingSuggestionOrder.ts [/uf1.d.ts]: SyntaxError: Unexpected namespace (3:11)
+parse compiler/noFlakyDiagnosticsSpellingSuggestionOrder.ts [/uf10.d.ts]: SyntaxError: Unexpected namespace (3:11)
+parse compiler/noFlakyDiagnosticsSpellingSuggestionOrder.ts [/uf2.d.ts]: SyntaxError: Unexpected namespace (3:11)
+parse compiler/noFlakyDiagnosticsSpellingSuggestionOrder.ts [/uf3.d.ts]: SyntaxError: Unexpected namespace (3:11)
+parse compiler/noFlakyDiagnosticsSpellingSuggestionOrder.ts [/uf4.d.ts]: SyntaxError: Unexpected namespace (3:11)
+parse compiler/noFlakyDiagnosticsSpellingSuggestionOrder.ts [/uf5.d.ts]: SyntaxError: Unexpected namespace (3:11)
+parse compiler/noFlakyDiagnosticsSpellingSuggestionOrder.ts [/uf6.d.ts]: SyntaxError: Unexpected namespace (3:11)
+parse compiler/noFlakyDiagnosticsSpellingSuggestionOrder.ts [/uf7.d.ts]: SyntaxError: Unexpected namespace (3:11)
+parse compiler/noFlakyDiagnosticsSpellingSuggestionOrder.ts [/uf8.d.ts]: SyntaxError: Unexpected namespace (3:11)
+parse compiler/noFlakyDiagnosticsSpellingSuggestionOrder.ts [/uf9.d.ts]: SyntaxError: Unexpected namespace (3:11)
+parse compiler/nodeColonModuleResolution2.ts [/a/b/node_modules/fake/thing/index.d.ts]: SyntaxError: The constant "NODE_PERFORMANCE_GC_MAJOR" must be initialized (2:38)
+parse compiler/nodeModulesPackageImportsRootWildcard.ts [index.cts]: SyntaxError: Expected "(" but found "{" (2:8)
+parse compiler/nodeNextCjsNamespaceImportDefault1.ts [src/a.cts]: SyntaxError: Unexpected export (1:1)
+parse compiler/nodeNextCjsNamespaceImportDefault2.ts [src/a.cts]: SyntaxError: Unexpected export (1:1)
+parse compiler/nodeNextImportModeImplicitIndexResolution2.ts [/index.cts]: SyntaxError: Expected "(" but found "dedent" (1:8) {tsc: 2307}
+parse compiler/nodeNextPackageSelfNameExportsEqualsDeclarationDir.ts [/dist/main.d.cts]: SyntaxError: Unexpected export (1:1)
+parse compiler/nodeNextPackageSelfNameExportsEqualsDeclarationDir.ts [/main.cts]: SyntaxError: Expected "(" but found "*" (1:8) {tsc: 2307}
+parse compiler/nonMergedOverloads.ts: SyntaxError: invalid redefinition of global identifier in module code (4:18) {tsc: 2395}
+parse compiler/parameterInitializerBeforeDestructuringEmit.ts: SyntaxError: "use strict" not allowed in function with default or destructuring parameter (7:5)
+parse compiler/pathMappingBasedModuleResolution_withExtensionInName.ts [/foo/zone.js/index.d.ts]: SyntaxError: The constant "x" must be initialized (1:17)
+parse compiler/pathMappingBasedModuleResolution_withExtensionInName.ts [/foo/zone.tsx/index.d.ts]: SyntaxError: The constant "y" must be initialized (1:17)
+parse compiler/prettyContextNotDebugAssertion.ts: SyntaxError: Unexpected end of file (1:12)
+parse compiler/propTypeValidatorInference.ts [node_modules/prop-types/index.d.ts]: SyntaxError: The constant "nominalTypeHack" must be initialized (1:38)
+parse compiler/reactImportDropped.ts [react.d.ts]: SyntaxError: Unexpected namespace (2:11)
+parse compiler/reactTransitiveImportHasValidDeclaration.ts [node_modules/react/index.d.ts]: SyntaxError: Unexpected namespace (6:11)
+parse compiler/resolutionCandidateFromPackageJsonField2.ts [types/main.d.ts]: SyntaxError: The constant "b" must be initialized (1:17)
+parse compiler/resolutionModeOverrideWithOtherAttributes.ts [/node_modules/pkg/index.d.cts]: SyntaxError: Unexpected export (1:1)
+parse compiler/rewriteRelativeImportExtensionsDynamicImportCjs.ts [index.cts]: SyntaxError: Expected "(" but found "{" (1:8)
+parse compiler/rewriteRelativeImportExtensionsDynamicImportCjs.ts [specifier.cts]: SyntaxError: Unexpected export (1:1)
+parse compiler/stackDepthLimitCastingType.ts [node_modules/backbone-fetch-cache/index.d.ts]: SyntaxError: Unexpected namespace (8:11)
+parse compiler/stackDepthLimitCastingType.ts [node_modules/backbone/index.d.ts]: SyntaxError: Unexpected namespace (19:11)
+parse compiler/tslibImportDefaultHelperCommonJS.ts [/node_modules/tslib/tslib.d.ts]: SyntaxError: The constant "notAHelper" must be initialized (1:26)
+parse compiler/tslibMissingHelper.ts [/node_modules/tslib/tslib.d.ts]: SyntaxError: The constant "notAHelper" must be initialized (1:26)
+parse compiler/tslibMultipleMissingHelper.ts [/package1/node_modules/tslib/tslib.d.ts]: SyntaxError: The constant "notAHelper" must be initialized (1:26)
+parse compiler/tslibMultipleMissingHelper.ts [/package2/node_modules/tslib/tslib.d.ts]: SyntaxError: The constant "notAHelper" must be initialized (1:26)
+parse compiler/typeOperatorNamespaceReferences.ts: SyntaxError: TypeScript type expected (20:25)
+parse compiler/umdGlobalConflict.ts [v1/index.d.ts]: SyntaxError: Unexpected namespace (1:11)
+parse compiler/umdGlobalConflict.ts [v2/index.d.ts]: SyntaxError: Unexpected namespace (1:11)
+parse compiler/unionReductionWithStringMappingAndIdenticalBaseTypeExistsNoCrash.tsx [node_modules/@types/react/index.d.ts]: SyntaxError: Unexpected namespace (3:11)
+parse compiler/unusedImports13.ts [node_modules/@types/react/index.d.ts]: SyntaxError: Unexpected namespace (2:11)
+parse compiler/unusedImports14.ts [node_modules/@types/react/index.d.ts]: SyntaxError: Unexpected namespace (2:11)
+parse compiler/unusedImports15.ts [node_modules/@types/react/index.d.ts]: SyntaxError: Unexpected namespace (2:11)
+parse compiler/unusedImports16.ts [node_modules/@types/react/index.d.ts]: SyntaxError: Unexpected namespace (2:11)
+parse compiler/useBeforeDefinitionInDeclarationFiles.ts: SyntaxError: The constant "locallyExportedCustomSymbol" must be initialized (7:52)
+parse compiler/varianceCycleRedoKeepsDiscardLog.ts [json-logic-js.d.ts]: SyntaxError: Unexpected namespace (1:11)
+parse conformance/classes/members/privateNames/privateNameImplicitDeclaration.ts: SyntaxError: Private name "#x" must be declared in an enclosing class {tsc: 2339}
+parse conformance/classes/propertyMemberDeclarations/propertyNamedPrototype.ts: SyntaxError: invalid method name (3:24) {tsc: 2564 2699}
+parse conformance/externalModules/commonJsImportBindingElementNarrowType.ts [/foo.d.ts]: SyntaxError: The constant "a" must be initialized (1:26)
+parse conformance/externalModules/exportNonInitializedVariablesSystem.ts: SyntaxError: variable name expected (2:4)
+parse conformance/externalModules/exportNonInitializedVariablesUMD.ts: SyntaxError: variable name expected (2:4)
+parse conformance/externalModules/invalidSyntaxNamespaceImportWithSystem.ts [1.ts]: SyntaxError: Expected "as" but found "from" (1:10)
+parse conformance/externalModules/moduleResolutionWithoutExtension6.ts: SyntaxError: Expected "(" but found "{" (4:8) {tsc: 2307}
+parse conformance/externalModules/moduleResolutionWithoutExtension7.ts: SyntaxError: Expected "(" but found "foo" (2:8) {tsc: 2307}
+parse conformance/externalModules/topLevelAwait.2.ts: SyntaxError: Expected "from" but found "await" (5:8)
+parse conformance/externalModules/umd-augmentation-1.ts [node_modules/math2d/index.d.ts]: SyntaxError: Unexpected namespace (1:11)
+parse conformance/externalModules/umd-augmentation-2.ts [node_modules/math2d/index.d.ts]: SyntaxError: Unexpected namespace (1:11)
+parse conformance/externalModules/umd-augmentation-3.ts [node_modules/math2d/index.d.ts]: SyntaxError: Unexpected namespace (1:11)
+parse conformance/externalModules/umd-augmentation-4.ts [node_modules/math2d/index.d.ts]: SyntaxError: Unexpected namespace (1:11)
+parse conformance/externalModules/umd1.ts [foo.d.ts]: SyntaxError: Unexpected namespace (4:11)
+parse conformance/externalModules/umd3.ts [foo.d.ts]: SyntaxError: Unexpected namespace (4:11)
+parse conformance/externalModules/umd4.ts [foo.d.ts]: SyntaxError: Unexpected namespace (4:11)
+parse conformance/externalModules/umd5.ts [foo.d.ts]: SyntaxError: Unexpected namespace (4:11)
+parse conformance/externalModules/umd6.ts [foo.d.ts]: SyntaxError: Unexpected namespace (5:11)
+parse conformance/externalModules/umd7.ts [foo.d.ts]: SyntaxError: Unexpected namespace (3:11)
+parse conformance/externalModules/umd8.ts [foo.d.ts]: SyntaxError: Unexpected namespace (8:11)
+parse conformance/externalModules/umd9.ts [foo.d.ts]: SyntaxError: Unexpected namespace (5:11)
+parse conformance/externalModules/verbatimModuleSyntaxDeclarationFile.ts [type1.d.ts]: SyntaxError: Unexpected namespace (6:11)
+parse conformance/externalModules/verbatimModuleSyntaxDeclarationFile.ts [type2.d.ts]: SyntaxError: Unexpected namespace (4:11)
+parse conformance/importAttributes/importAttributes7.ts [/b.ts]: SyntaxError: import attribute 'a' is not supported
+parse conformance/importAttributes/importAttributes8.ts [/b.ts]: SyntaxError: import attribute 'a' is not supported
+parse conformance/importSource/importSource11.ts [j.js]: TypeError: unsupported module type: 'javascript'
+parse conformance/importSource/importSource13.ts [c.cts]: SyntaxError: Expected "(" but found "source" (1:8) {tsc: 18115}
+parse conformance/importSource/importSource14.ts [b.cts]: SyntaxError: Unexpected export (1:1)
+parse conformance/importSource/importSource20.ts [node_modules/pkg/index.d.ts]: SyntaxError: The constant "value" must be initialized (1:21)
+parse conformance/importSource/importSource7.ts [a.d.wasm.ts]: SyntaxError: The constant "a" must be initialized (1:17)
+parse conformance/jsdoc/importTag17.ts [/node_modules/@types/foo/index.d.cts]: SyntaxError: Unexpected export (1:1)
+parse conformance/jsx/jsxInvalidEsprimaTestSuite.tsx [18.tsx]: SyntaxError: unexpected end of regexp (1:53) {tsc: 7026 2657}
+parse conformance/jsx/jsxInvalidEsprimaTestSuite.tsx [19.tsx]: SyntaxError: unexpected end of regexp (1:59) {tsc: 7026 2657}
+parse conformance/jsx/tsxErrorRecovery2.tsx [file1.tsx]: SyntaxError: invalid JSX tag name (4:7) {tsc: 7026 2657}
+parse conformance/jsx/tsxErrorRecovery2.tsx [file2.tsx]: SyntaxError: invalid JSX tag name (1:26) {tsc: 7026 2657}
+parse conformance/jsx/tsxErrorRecovery3.tsx [file1.tsx]: SyntaxError: invalid JSX tag name (4:7) {tsc: 7026 2657 2874}
+parse conformance/jsx/tsxErrorRecovery3.tsx [file2.tsx]: SyntaxError: invalid JSX tag name (1:26) {tsc: 7026 2657 2874}
+parse conformance/moduleResolution/bundler/bundlerConditionsExcludesNode.ts [/node_modules/conditions/index.node.d.ts]: SyntaxError: The constant "node" must be initialized (1:20)
+parse conformance/moduleResolution/bundler/bundlerConditionsExcludesNode.ts [/node_modules/conditions/index.web.d.ts]: SyntaxError: The constant "web" must be initialized (1:19)
+parse conformance/moduleResolution/bundler/bundlerImportESM.ts [/not-actually-cjs.cts]: SyntaxError: Expected "(" but found "{" (1:8)
+parse conformance/moduleResolution/bundler/bundlerNodeModules1.ts [/main.cts]: SyntaxError: Expected "(" but found "{" (1:8) {tsc: 2305}
+parse conformance/moduleResolution/bundler/bundlerNodeModules1.ts [/node_modules/dual/index.d.cts]: SyntaxError: Unexpected export (1:1)
+parse conformance/moduleResolution/bundler/bundlerNodeModules1.ts [/node_modules/dual/index.d.ts]: SyntaxError: The constant "esm" must be initialized (1:19)
+parse conformance/moduleResolution/conditionalExportsRequireDefaultFallback.ts [/node_modules/provider/index.d.ts]: SyntaxError: The constant "value" must be initialized (1:21)
+parse conformance/moduleResolution/resolutionModeImportType1.ts [/node_modules/@types/foo/index.d.cts]: SyntaxError: Unexpected export (1:1)
+parse conformance/moduleResolution/resolutionModeTripleSlash1.ts [/node_modules/@types/foo/index.d.cts]: SyntaxError: Unexpected export (1:1)
+parse conformance/moduleResolution/resolutionModeTripleSlash2.ts [/node_modules/@types/foo/index.d.cts]: SyntaxError: Unexpected export (1:1)
+parse conformance/moduleResolution/resolutionModeTripleSlash3.ts [/node_modules/@types/foo/index.d.cts]: SyntaxError: Unexpected export (1:1)
+parse conformance/moduleResolution/resolutionModeTripleSlash4.ts [/node_modules/@types/foo/index.d.cts]: SyntaxError: Unexpected export (1:1)
+parse conformance/moduleResolution/resolutionModeTripleSlash5.ts [/node_modules/@types/foo/index.d.cts]: SyntaxError: Unexpected export (1:1)
+parse conformance/moduleResolution/resolutionModeTypeOnlyImport1.ts [/node_modules/@types/foo/index.d.cts]: SyntaxError: Unexpected export (1:1)
+parse conformance/moduleResolution/scopedPackages.ts [/node_modules/@cow/boy/index.d.ts]: SyntaxError: The constant "x" must be initialized (1:17)
+parse conformance/moduleResolution/scopedPackages.ts [/node_modules/@types/be__bop/e/z.d.ts]: SyntaxError: The constant "z" must be initialized (1:17)
+parse conformance/moduleResolution/scopedPackages.ts [/node_modules/@types/be__bop/index.d.ts]: SyntaxError: The constant "y" must be initialized (1:17)
+parse conformance/moduleResolution/untypedModuleImport_noImplicitAny_typesForPackageExist.ts [/node_modules/@types/foo/index.d.ts]: SyntaxError: The constant "foo" must be initialized (1:19)
+parse conformance/moduleResolution/untypedModuleImport_noImplicitAny_typesForPackageExist.ts [/node_modules/@types/scope__foo/index.d.ts]: SyntaxError: The constant "foo" must be initialized (1:19)
+parse conformance/node/allowJs/nodeAllowJsPackageSelfName.ts [index.cjs]: SyntaxError: Expected "(" but found "*" (2:8) {tsc: 2307}
+parse conformance/node/allowJs/nodeModulesAllowJsConditionalPackageExports.ts [node_modules/inner/index.d.cts]: SyntaxError: Unexpected export (2:1)
+parse conformance/node/allowJs/nodeModulesAllowJsConditionalPackageExports.ts [node_modules/inner/test.d.cts]: SyntaxError: Expected "(" but found "*" (2:8)
+parse conformance/node/allowJs/nodeModulesAllowJsPackageExports.ts [node_modules/inner/index.d.cts]: SyntaxError: Unexpected export (2:1)
+parse conformance/node/allowJs/nodeModulesAllowJsPackageImports.ts [index.cjs]: SyntaxError: Expected "(" but found "*" (2:8) {tsc: 2307}
+parse conformance/node/allowJs/nodeModulesAllowJsPackagePatternExports.ts [node_modules/inner/index.d.cts]: SyntaxError: Unexpected export (2:1)
+parse conformance/node/allowJs/nodeModulesAllowJsPackagePatternExportsExclude.ts [index.cjs]: SyntaxError: Expected "(" but found "*" (2:8) {tsc: 2307}
+parse conformance/node/allowJs/nodeModulesAllowJsPackagePatternExportsExclude.ts [node_modules/inner/exclude/index.d.cts]: SyntaxError: Expected "(" but found "*" (2:8) {tsc: 2307}
+parse conformance/node/allowJs/nodeModulesAllowJsPackagePatternExportsTrailers.ts [node_modules/inner/index.d.cts]: SyntaxError: Unexpected export (2:1)
+parse conformance/node/esmModuleExports1.ts [/importer-cts.cts]: SyntaxError: Expected "(" but found "Foo" (1:8) {tsc: 2614}
+parse conformance/node/esmModuleExports2.ts [/importer-cts.cts]: SyntaxError: Expected "(" but found "Foo" (1:8) {tsc: 2351 2614}
+parse conformance/node/legacyNodeModulesExportsSpecifierGenerationConditions.ts [node_modules/inner/other.d.ts]: SyntaxError: The constant "x" must be initialized (2:23)
+parse conformance/node/nodeModules1.ts [index.cts]: SyntaxError: Expected "(" but found "*" (2:8) {tsc: 2307 2835 2834}
+parse conformance/node/nodeModules1.ts [subfolder/index.cts]: SyntaxError: Unexpected export (3:1) {tsc: 2307 2835 2834}
+parse conformance/node/nodeModules1.ts [subfolder2/another/index.cts]: SyntaxError: Unexpected export (3:1) {tsc: 2307 2835 2834}
+parse conformance/node/nodeModules1.ts [subfolder2/index.cts]: SyntaxError: Unexpected export (3:1) {tsc: 2307 2835 2834}
+parse conformance/node/nodeModulesCJSEmit1.ts [/3.cjs]: SyntaxError: Expected "(" but found ""foo"" (1:8) {tsc: 2882 2304}
+parse conformance/node/nodeModulesConditionalPackageExports.ts [node_modules/inner/index.d.cts]: SyntaxError: Unexpected export (2:1)
+parse conformance/node/nodeModulesConditionalPackageExports.ts [node_modules/inner/test.d.cts]: SyntaxError: Expected "(" but found "*" (2:8)
+parse conformance/node/nodeModulesDeclarationEmitDynamicImportWithPackageExports.ts [index.cts]: SyntaxError: Unexpected export (2:1)
+parse conformance/node/nodeModulesDeclarationEmitDynamicImportWithPackageExports.ts [node_modules/inner/index.d.cts]: SyntaxError: Unexpected export (2:1)
+parse conformance/node/nodeModulesDeclarationEmitDynamicImportWithPackageExports.ts [other.cts]: SyntaxError: Unexpected export (2:1)
+parse conformance/node/nodeModulesDeclarationEmitDynamicImportWithPackageExports.ts [other2.cts]: SyntaxError: Unexpected export (2:1)
+parse conformance/node/nodeModulesDeclarationEmitWithPackageExports.ts [index.cts]: SyntaxError: Expected "(" but found "*" (2:8) {tsc: 2307}
+parse conformance/node/nodeModulesDeclarationEmitWithPackageExportsNoOutDir.ts [node_modules/inner/index.d.mts]: SyntaxError: The constant "t" must be initialized (5:69)
+parse conformance/node/nodeModulesExportsBlocksSpecifierResolution.ts [node_modules/inner/other.d.ts]: SyntaxError: The constant "x" must be initialized (3:23)
+parse conformance/node/nodeModulesExportsBlocksTypesVersions.ts [/main.cts]: SyntaxError: Expected "(" but found "{" (1:8) {tsc: 7016 2307}
+parse conformance/node/nodeModulesExportsSpecifierGenerationConditions.ts [node_modules/inner/other.d.ts]: SyntaxError: The constant "x" must be initialized (3:23)
+parse conformance/node/nodeModulesExportsSpecifierGenerationDirectory.ts [node_modules/inner/other.d.ts]: SyntaxError: The constant "x" must be initialized (3:23)
+parse conformance/node/nodeModulesExportsSpecifierGenerationPattern.ts [node_modules/inner/other.d.ts]: SyntaxError: The constant "x" must be initialized (3:23)
+parse conformance/node/nodeModulesForbidenSyntax.ts [index.cts]: SyntaxError: Unexpected export (3:1) {tsc: 7060 7059}
+parse conformance/node/nodeModulesForbidenSyntax.ts [subfolder/index.cts]: SyntaxError: Unexpected export (3:1) {tsc: 7060 7059}
+parse conformance/node/nodeModulesForbidenSyntax.ts [subfolder2/another/index.cts]: SyntaxError: Unexpected export (3:1) {tsc: 7060 7059}
+parse conformance/node/nodeModulesForbidenSyntax.ts [subfolder2/index.cts]: SyntaxError: Unexpected export (3:1) {tsc: 7060 7059}
+parse conformance/node/nodeModulesImportAssertions.ts [otherc.cts]: SyntaxError: Expected "(" but found "json" (1:8) {tsc: 2856}
+parse conformance/node/nodeModulesImportAttributes.ts [otherc.cts]: SyntaxError: Expected "(" but found "json" (1:8) {tsc: 2823}
+parse conformance/node/nodeModulesImportAttributesModeDeclarationEmit1.ts [/index.ts]: SyntaxError: import attribute 'resolution-mode' is not supported {tsc: 2856 2305}
+parse conformance/node/nodeModulesImportAttributesModeDeclarationEmit2.ts [/index.ts]: SyntaxError: import attribute 'resolution-mode' is not supported {tsc: 2305 2823}
+parse conformance/node/nodeModulesImportModeDeclarationEmit1.ts [/index.ts]: SyntaxError: import attribute 'resolution-mode' is not supported {tsc: 2856 2305}
+parse conformance/node/nodeModulesImportModeDeclarationEmit2.ts [/index.ts]: SyntaxError: import attribute 'resolution-mode' is not supported {tsc: 2305 2823}
+parse conformance/node/nodeModulesImportResolutionIntoExport.ts [index.cts]: SyntaxError: Expected "(" but found "*" (2:8)
+parse conformance/node/nodeModulesImportResolutionNoCycle.ts [index.cts]: SyntaxError: Expected "(" but found "*" (2:8) {tsc: 2307}
+parse conformance/node/nodeModulesJson.ts [/loosey.cts]: SyntaxError: Expected "(" but found "config" (1:8) {tsc: 2856 2339}
+parse conformance/node/nodeModulesPackageExports.ts [node_modules/inner/index.d.cts]: SyntaxError: Unexpected export (2:1)
+parse conformance/node/nodeModulesPackageImportsRootWildcard_promoted.ts [index.cts]: SyntaxError: Expected "(" but found "{" (2:8)
+parse conformance/node/nodeModulesPackagePatternExports.ts [node_modules/inner/index.d.cts]: SyntaxError: Unexpected export (2:1)
+parse conformance/node/nodeModulesPackagePatternExportsExclude.ts [index.cts]: SyntaxError: Expected "(" but found "*" (2:8) {tsc: 2307}
+parse conformance/node/nodeModulesPackagePatternExportsExclude.ts [node_modules/inner/exclude/index.d.cts]: SyntaxError: Unexpected export (2:1)
+parse conformance/node/nodeModulesPackagePatternExportsExclude.ts [node_modules/inner/exclude/test.d.cts]: SyntaxError: Expected "(" but found "*" (2:8) {tsc: 2307}
+parse conformance/node/nodeModulesPackagePatternExportsExclude.ts [node_modules/inner/index.d.cts]: SyntaxError: Unexpected export (2:1)
+parse conformance/node/nodeModulesPackagePatternExportsExclude.ts [node_modules/inner/test.d.cts]: SyntaxError: Expected "(" but found "*" (2:8)
+parse conformance/node/nodeModulesPackagePatternExportsTrailers.ts [node_modules/inner/index.d.cts]: SyntaxError: Unexpected export (2:1)
+parse conformance/node/nodeModulesResolveJsonModule.ts [index.cts]: SyntaxError: Expected "(" but found "pkg" (1:8)
+parse conformance/node/nodeModulesTypesVersionPackageExports.ts [index.cts]: SyntaxError: Expected "(" but found "*" (2:8)
+parse conformance/node/nodeModulesTypesVersionPackageExports.ts [node_modules/inner/index.d.cts]: SyntaxError: Unexpected export (2:1)
+parse conformance/nonjsExtensions/declarationFileForHtmlFileWithinDeclarationFile.ts [component.d.html.ts]: SyntaxError: The constant "blogPost" must be initialized (9:24)
+parse conformance/nonjsExtensions/declarationFileForHtmlImport.ts [component.d.html.ts]: SyntaxError: The constant "blogPost" must be initialized (9:24)
+parse conformance/parser/ecmascript5/ErrorRecovery/ParameterLists/parserErrorRecovery_ParameterList6.ts: SyntaxError: TypeScript type expected (2:23) {tsc: 2304}
+parse conformance/salsa/privateIdentifierExpando.ts: SyntaxError: Private name "#bar" must be declared in an enclosing class
+parse conformance/salsa/sourceFileMergeWithFunction.ts [types.d.ts]: SyntaxError: Unexpected namespace (3:11)
+parse conformance/typings/typingsLookup4.ts [/node_modules/@types/jquery/jquery.d.ts]: SyntaxError: The constant "j" must be initialized (1:17)
+parse conformance/typings/typingsLookup4.ts [/node_modules/@types/kquery/kquery.d.ts]: SyntaxError: The constant "k" must be initialized (1:17)
+run compiler/acceptableAlias1.ts: exit 1 "ReferenceError: N is not defined", tsc's JavaScript: exit 0 ""
+run compiler/aliasInaccessibleModule.ts: exit 1 "ReferenceError: N is not defined", tsc's JavaScript: exit 0 ""
+run compiler/bigIntWithTargetLessThanES2016.ts: exit 0 "", tsc's JavaScript: exit 1 "TypeError: Conversion from 'BigInt' to 'number' is not allowed."
+run compiler/blockScopedEnumVariablesUseBeforeDef.ts (target=es2015): exit 1 "ReferenceError: Cannot access 'AfterObject' before initialization.", tsc's JavaScript: exit 0 ""
+run compiler/blockScopedEnumVariablesUseBeforeDef_isolatedModules.ts (target=es2015): exit 1 "ReferenceError: Cannot access 'AfterObject' before initialization.", tsc's JavaScript: exit 1 "TypeError: undefined is not an object (evaluating 'AfterObject.A')"
+run compiler/blockScopedEnumVariablesUseBeforeDef_preserve.ts (target=es2015): exit 1 "ReferenceError: Cannot access 'AfterObject' before initialization.", tsc's JavaScript: exit 0 ""
+run compiler/blockScopedEnumVariablesUseBeforeDef_verbatimModuleSyntax.ts (target=es2015): exit 1 "ReferenceError: Cannot access 'AfterObject' before initialization.", tsc's JavaScript: exit 1 "TypeError: undefined is not an object (evaluating 'AfterObject.A')"
+run compiler/castExpressionParentheses.ts: exit 1 "TypeError: undefined is not an object (evaluating 'this.x')", tsc's JavaScript: exit 1 "ReferenceError: a is not defined"
+run compiler/classExpressionWithStaticProperties3.ts (target=es2015): output "0\n2\n4\n", tsc's JavaScript: "4\n4\n4\n"
+run compiler/classExpressionWithStaticPropertiesES63.ts: output "0\n2\n4\n", tsc's JavaScript: "4\n4\n4\n"
+run compiler/classStaticInitializersUsePropertiesBeforeDeclaration.ts: exit 1 "ReferenceError: Cannot access 'Enum' before initialization.", tsc's JavaScript: exit 1 "TypeError: undefined is not an object (evaluating 'Enum.A')"
+run compiler/collisionExportsRequireAndInternalModuleAlias.ts: exit 0 "", tsc's JavaScript: exit 1 "TypeError: Properties can only be defined on Objects."
+run compiler/constEnumBadPropertyNames.ts: exit 0 "", tsc's JavaScript: exit 1 "ReferenceError: E is not defined"
+run compiler/controlFlowFinallyNoCatchAssignments.ts: output "0.30621450952318496\n1\n", tsc's JavaScript: "0.960438238177018\n1\n"
+run compiler/declarationEmitQualifiedName.ts: exit 1 "ReferenceError: could not load module filename 'a.js'", tsc's JavaScript: exit 0 ""
+run compiler/emitDecoratorMetadataParamDecoratorNoModifiers.ts: exit 0 "", tsc's JavaScript: exit 1 "ReferenceError: paramDec is not defined"
+run compiler/enumPropertyAccessBeforeInitalisation.ts: exit 1 "ReferenceError: Cannot access 'A' before initialization.", tsc's JavaScript: exit 0 ""
+run compiler/enumUsedBeforeDeclaration.ts: exit 1 "ReferenceError: Cannot access 'Color' before initialization.", tsc's JavaScript: exit 1 "TypeError: undefined is not an object (evaluating 'Color.Green')"
+run compiler/experimentalDecoratorMetadataUnresolvedTypeObjectInEmit.ts: exit 0 "", tsc's JavaScript: exit 1 "ReferenceError: decorate is not defined"
+run compiler/exportDefaultForNonInstantiatedModule.ts: exit 1 "ReferenceError: m is not defined", tsc's JavaScript: exit 0 ""
+run compiler/exportDefaultImportedType.ts: exit 1 "ReferenceError: could not load module filename 'exported'", tsc's JavaScript: exit 0 ""
+run compiler/exportImportNonInstantiatedModule.ts: exit 1 "ReferenceError: A is not defined", tsc's JavaScript: exit 0 ""
+run compiler/forwardRefInEnum.ts: exit 1 "ReferenceError: Cannot access 'Y' before initialization.", tsc's JavaScript: exit 0 ""
+run compiler/incrementalConcurrentSafeAliasFollowing.ts: exit 1 "ReferenceError: could not load module filename 'file0.js'", tsc's JavaScript: exit 0 ""
+run compiler/indexSignatureMustHaveTypeAnnotation.ts: exit 1 "ReferenceError: x is not defined", tsc's JavaScript: exit 0 ""
+run compiler/indexWithoutParamType2.ts: exit 1 "ReferenceError: x is not defined", tsc's JavaScript: exit 0 ""
+run compiler/jsFileCompilationLetDeclarationOrder2.ts: exit 0 "", tsc's JavaScript: exit 1 "ReferenceError: b is not defined"
+run compiler/legacyDecoratorAbstractPropertyDefine.ts: exit 1 "TypeError: Properties can only be defined on Objects.", tsc's JavaScript: exit 0 ""
+run compiler/reactNamespaceInvalidInput.tsx: exit 0 "", tsc's JavaScript: exit 1 "ReferenceError: my is not defined"
+run compiler/reactNamespaceMissingDeclaration.tsx: exit 0 "", tsc's JavaScript: exit 1 "ReferenceError: myReactLib is not defined"
+run compiler/spreadIntersectionJsx.tsx: exit 0 "", tsc's JavaScript: exit 1 "TypeError: null is not an object (evaluating 'React.createElement')"
+run compiler/thisInModule.ts: exit 0 "", tsc's JavaScript: exit 1 "TypeError: undefined is not an object (evaluating 'this.x = 5')"
+run compiler/thisKeyword.ts: exit 0 "", tsc's JavaScript: exit 1 "TypeError: undefined is not an object (evaluating 'this.bar = 4')"
+run compiler/typeOnlyExportImportAliasElidesNamespaceImport.ts: exit 1 "ReferenceError: could not load module filename 'a'", tsc's JavaScript: exit 0 ""
+run compiler/undefinedTypeAssignment2.ts: exit 0 "", tsc's JavaScript: exit 1 "TypeError: Attempted to assign to readonly property."
+run compiler/undefinedTypeAssignment3.ts: exit 0 "", tsc's JavaScript: exit 1 "TypeError: Attempted to assign to readonly property."
+run conformance/Symbols/ES5SymbolProperty1.ts (target=es2015): exit 1 "TypeError: undefined is not an object (evaluating 'Symbol.foo')", tsc's JavaScript: exit 0 ""
+run conformance/Symbols/ES5SymbolProperty3.ts (target=es2015): exit 1 "TypeError: undefined is not an object (evaluating 'Symbol.iterator')", tsc's JavaScript: exit 0 ""
+run conformance/Symbols/ES5SymbolProperty4.ts (target=es2015): exit 1 "TypeError: undefined is not an object (evaluating 'Symbol.iterator')", tsc's JavaScript: exit 0 ""
+run conformance/Symbols/ES5SymbolProperty7.ts (target=es2015): exit 1 "TypeError: undefined is not an object (evaluating 'Symbol.iterator')", tsc's JavaScript: exit 0 ""
+run conformance/decorators/class/method/parameter/decoratorOnClassMethodParameter1.ts (target=es2015): exit 0 "", tsc's JavaScript: exit 1 "ReferenceError: dec is not defined"
+run conformance/decorators/class/method/parameter/decoratorOnClassMethodParameter2.ts (target=es2015): exit 0 "", tsc's JavaScript: exit 1 "ReferenceError: dec is not defined"
+run conformance/es2019/globalThisVarDeclaration.ts: exit 1 "TypeError: undefined is not an object (evaluating 'this.a')", tsc's JavaScript: exit 1 "ReferenceError: self is not defined"
+run conformance/es6/computedProperties/computedPropertyNames19_ES5.ts (target=es2015): exit 0 "", tsc's JavaScript: exit 1 "TypeError: undefined is not an object (evaluating 'this.bar')"
+run conformance/es6/computedProperties/computedPropertyNames19_ES6.ts: exit 0 "", tsc's JavaScript: exit 1 "TypeError: undefined is not an object (evaluating 'this.bar')"
+run conformance/es6/computedProperties/computedPropertyNames20_ES5.ts (target=es2015): exit 1 "TypeError: undefined is not an object (evaluating 'this.bar')", tsc's JavaScript: exit 0 ""
+run conformance/es6/computedProperties/computedPropertyNames20_ES6.ts: exit 1 "TypeError: undefined is not an object (evaluating 'this.bar')", tsc's JavaScript: exit 0 ""
+run conformance/es6/decorators/class/method/parameter/decoratorOnClassMethodParameter1.es6.ts: exit 0 "", tsc's JavaScript: exit 1 "ReferenceError: dec is not defined"
+run conformance/expressions/thisKeyword/typeOfThisGeneral.ts: exit 1 "TypeError: undefined is not an object (evaluating 'this.spaaaaace = 4')", tsc's JavaScript: exit 0 ""
+run conformance/externalModules/exportClassNameWithObjectCommonJS.ts (target=es2015): exit 0 "", tsc's JavaScript: exit 1 "ReferenceError: Cannot access 'Object' before initialization."
+run conformance/externalModules/exportDefaultClassNameWithObject.ts (target=es2015): exit 0 "", tsc's JavaScript: exit 1 "ReferenceError: Cannot access 'Object' before initialization."
+run conformance/externalModules/rewriteRelativeImportExtensions/nonTSExtensions.ts (module=nodenext): exit 1 "ReferenceError: could not load module filename 'styles.css'", tsc's JavaScript: exit 0 ""
+run conformance/externalModules/verbatimModuleSyntaxConstEnumUsage.ts: exit 1 "ReferenceError: could not load module filename 'foo.js'", tsc's JavaScript: exit 0 ""
+run conformance/importDefer/importDeferNamespace.ts (module=esnext): exit 1 "ReferenceError: could not load module filename 'a.js'", tsc's JavaScript: exit 0 ""
+run conformance/internalModules/exportDeclarations/ModuleWithExportedAndNonExportedImportAlias.ts: exit 1 "ReferenceError: A is not defined", tsc's JavaScript: exit 1 "TypeError: undefined is not an object (evaluating 'Geometry.Lines.Line')"
+run conformance/internalModules/importDeclarations/invalidImportAliasIdentifiers.ts: exit 0 "", tsc's JavaScript: exit 1 "ReferenceError: I is not defined"
+run conformance/jsx/tsxReactEmit6.tsx: exit 0 "", tsc's JavaScript: exit 1 "TypeError: undefined is not an object (evaluating 'M.React.createElement')"
+run conformance/moduleResolution/bundler/bundlerImportTsExtensions.ts (allowimportingtsextensions=true,noemit=false): exit 1 "ReferenceError: could not load module filename 'project/a'", tsc's JavaScript: exit 0 ""
+run conformance/moduleResolution/bundler/bundlerRelative1.ts (module=preserve): exit 1 "ReferenceError: could not load module filename 'dir/index'", tsc's JavaScript: exit 0 ""
+run conformance/parser/ecmascript5/ComputedPropertyNames/parserES5ComputedPropertyName7.ts (target=es2015): exit 1 "ReferenceError: e is not defined", tsc's JavaScript: exit 0 ""
+run conformance/parser/ecmascript5/ComputedPropertyNames/parserES5ComputedPropertyName9.ts (target=es2015): exit 1 "ReferenceError: e is not defined", tsc's JavaScript: exit 0 ""
+run conformance/parser/ecmascript5/Expressions/parserConditionalExpression1.ts: exit 1 "TypeError: undefined is not an object (evaluating 'this.R')", tsc's JavaScript: exit 1 "ReferenceError: c is not defined"
+run conformance/parser/ecmascript5/parserImportDeclaration1.ts: exit 0 "", tsc's JavaScript: exit 1 "ReferenceError: TypeScriptServices is not defined"
+run conformance/parser/ecmascript6/ComputedPropertyNames/parserComputedPropertyName31.ts: exit 1 "ReferenceError: e is not defined", tsc's JavaScript: exit 0 ""
+run conformance/parser/ecmascript6/ComputedPropertyNames/parserComputedPropertyName7.ts: exit 1 "ReferenceError: e is not defined", tsc's JavaScript: exit 0 ""
+run conformance/parser/ecmascript6/ComputedPropertyNames/parserComputedPropertyName8.ts: exit 1 "ReferenceError: e is not defined", tsc's JavaScript: exit 0 ""
+run conformance/parser/ecmascript6/ComputedPropertyNames/parserComputedPropertyName9.ts: exit 1 "ReferenceError: e is not defined", tsc's JavaScript: exit 0 ""
+run conformance/scanner/ecmascript5/scannerImportDeclaration1.ts: exit 0 "", tsc's JavaScript: exit 1 "ReferenceError: TypeScriptServices is not defined"

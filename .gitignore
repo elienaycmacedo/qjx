@@ -5,6 +5,10 @@ zig-out/
 # Build output and test scratch
 binary/
 suites/cli/.tmp/
+suites/typescript/.tmp/
+
+# The TypeScript suite, fetched as the README says
+suites/typescript/TypeScript
 
 # ICU sources, unpacked for the QuickJX build: see vendor/README.md
 vendor/icu
