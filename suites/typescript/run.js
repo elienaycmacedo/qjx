@@ -111,15 +111,8 @@ function units(path, text) {
 const slash = name => name.replace(/\\/g, "/").replace(/^(\.\/|\/)+/, ""), base = name => name.split(/[\\/]/).at(-1);
 // Where a file of a case goes under .tmp: no root, drive or "..".
 const safe = name => name.replace(/\\/g, "/").split("/").filter(s => s && s !== "." && s !== ".." && !/:$/.test(s)).join(sep);
-// The language that qjx gives a file by its name, as the flags of check.js; null for what it does not compile.
-function language(name) {
-  const n = name.toLowerCase();
-  if (n.endsWith(".tsx")) return ["--ts", "--jsx"];
-  if (/\.[mc]?ts$/.test(n)) return ["--ts"];
-  if (/\.jsx?$/.test(n)) return ["--jsx"];
-  if (/\.[mc]js$/.test(n)) return [];
-  return null;
-}
+// Whether qjx compiles a file of this name: TypeScript, JSX and JavaScript.
+const language = name => /\.[mc]?[jt]sx?$/i.test(name);
 // How qjx reads a file that it runs, for check.js: TypeScript and JSX files are modules, except
 // .cts (as in Bun), a .js file is a script unless it only compiles as a module.
 const mode = name => /\.c[jt]s$/i.test(name) ? "s" : /\.js$/i.test(name) ? "d" : "m";
@@ -213,8 +206,8 @@ function outputOf(outs, name) {
 
 // --- read the cases ---
 removeTree(tmp); mkdirs(tmp);
-const t0 = Date.now(), cases = [], toCheck = new Map();   // flags -> [{ file, error }]
-const queueCheck = (name, item) => { const k = language(name).join(" "); item.mode = mode(name); (toCheck.get(k) ?? toCheck.set(k, []).get(k)).push(item); };
+const t0 = Date.now(), cases = [], toCheck = [];   // [{ file, mode, error }]
+const queueCheck = (name, item) => { item.mode = mode(name); toCheck.push(item); };
 for (const suite of ["compiler", "conformance"]) {
   const top = join(data, "tests", "cases", suite), ref = join(data, "baselines", "reference", suite);
   for (const path of walk(top)) {
@@ -244,23 +237,24 @@ for (const suite of ["compiler", "conformance"]) {
 }
 
 // --- parse: one process compiles a batch of files; if it ends before them all, the rest go one at a time ---
-async function check(lang, list) {
+async function check(list) {
   const listFile = join(tmp, `list-${runs}-${Math.random().toString(36).slice(2)}.txt`), byPath = new Map(list.map(e => [e.file, e]));
   std.writeFile(listFile, list.map(e => `${e.mode} ${e.file}`).join("\n"));
-  const r = await slot(() => run([...lang, CHECK, listFile], 120000));
+  const r = await slot(() => run([CHECK, listFile], 120000));
   os.remove(listFile);
   for (const line of r.out.split("\n")) if (line) { const [p, e, script] = JSON.parse(line); const entry = byPath.get(p); if (entry) { entry.error = e; entry.script = script; } }
   const left = list.filter(e => e.error === undefined);
   if (!left.length) return;
   if (list.length === 1) { left[0].error = `crash: exit ${r.code} ${r.err.split("\n")[0]}`; return; }
-  await Promise.all(left.map(e => check(lang, [e])));
+  await Promise.all(left.map(e => check([e])));
 }
 const tasks = [];
-for (const [k, list] of toCheck) for (let i = 0; i < list.length; i += 250) tasks.push(check(k ? k.split(" ") : [], list.slice(i, i + 250)));
+for (let i = 0; i < toCheck.length; i += 250) tasks.push(check(toCheck.slice(i, i + 250)));
 await Promise.all(tasks);
 
-// A module that is not there, or a link error, is not the parser's: the file compiled.
-const loads = e => e === null || /^ReferenceError: could not load module|^SyntaxError: (Could not find export|Missing '|ambiguous)/i.test(e);
+// A module that is not there, a link error or an error in an imported file is not this file's:
+// the file compiled. Nor are the checks of the host when it loads a module: its import attributes and type.
+const loads = e => e === null || /^elsewhere: |^ReferenceError: could not load module|^SyntaxError: (Could not find export|Missing '|ambiguous|import attribute '.*' is not supported|Source phase import object is not defined)|^TypeError: unsupported module type/i.test(e);
 const label = (c, f) => `${c.name}${c.files.length > 1 ? ` [${f.name}]` : ""}`;
 let files = 0, passed = 0, invalid = 0, scripts = 0; const failures = [], measured = new Set();
 for (const c of cases) for (const f of c.files) {
