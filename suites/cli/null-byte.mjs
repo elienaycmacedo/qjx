@@ -1,5 +1,5 @@
 import * as std from "qjs:std"; import * as os from "qjs:os";
-const exec = os.exec ?? (() => { throw TypeError("null bytes"); });   // Windows has no os.exec
+const exec = os.exec;
 const Z = "null-byte.mjs\0x", r = [];
 for (const f of [() => std.open(Z, "r"), () => std.loadFile(Z), () => std.writeFile(Z, ""), () => std.loadScript(Z), () => std.popen("ver\0x", "r"), () => std.open("null-byte.mjs", "r\0x"), () => std.popen("ver", "r\0x"), () => std.fdopen(0, "r\0x"), () => std.getenv("PATH\0x"), () => std.setenv("a", "b\0c"), () => std.setenv("a\0b", "c"), () => std.unsetenv("a\0b"),
   () => os.open(Z, os.O_RDONLY), () => os.stat(Z), () => os.remove(Z), () => os.rename(Z, "b"), () => os.rename("missing", "b\0"), () => os.readdir(".\0x"), () => os.chdir(".\0x"), () => os.mkdir("d\0x"), () => os.realpath(Z), () => os.utimes(Z, 0, 0),

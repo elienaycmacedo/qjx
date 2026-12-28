@@ -4616,10 +4616,14 @@ static wchar_t *js_win_env(JSContext *ctx, JSValueConst obj)
         return NULL;
     dbuf_init(&b);
     for (i = 0; i < len; i++) {
-        const char *key = JS_AtomToCString(ctx, tab[i].atom), *str = NULL;
-        JSValue val = JS_GetProperty(ctx, obj, tab[i].atom);
-        if (key && !JS_IsException(val))
-            str = JS_ToCString(ctx, val);
+        const char *key = NULL, *str = NULL;
+        JSValue val = JS_AtomToString(ctx, tab[i].atom);
+        if (!JS_IsException(val))
+            key = js_path_cstr(ctx, val);   /* no null bytes, as on POSIX */
+        JS_FreeValue(ctx, val);
+        val = key ? JS_GetProperty(ctx, obj, tab[i].atom) : JS_EXCEPTION;
+        if (!JS_IsException(val))
+            str = js_path_cstr(ctx, val);
         JS_FreeValue(ctx, val);
         if (!str) {
             JS_FreeCString(ctx, key);
