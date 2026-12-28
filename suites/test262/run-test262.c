@@ -848,15 +848,11 @@ static JSValue js_agent_sleep(JSContext *ctx, JSValueConst this_val,
     return JS_UNDEFINED;
 }
 
+/* The clock of the engine's Atomics.waitAsync timeouts. On Windows GetTickCount64 moves in
+   steps of about 16 ms, so a wait of 200 ms could measure as 187. */
 static int64_t get_clock_ms(void)
 {
-#ifdef _WIN32
-    return GetTickCount64();
-#else
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000 + (ts.tv_nsec / 1000000);
-#endif
+    return (int64_t)(js__hrtime_ns() / 1000000);
 }
 
 static JSValue js_agent_monotonicNow(JSContext *ctx, JSValueConst this_val,

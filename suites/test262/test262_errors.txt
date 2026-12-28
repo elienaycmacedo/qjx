@@ -1,4 +1,0 @@
-test262/test/intl402/Temporal/ZonedDateTime/links.js:10: Test262Error: link=CST6CDT, zone=America/Chicago Expected SameValue(«false», «true») to be true
-test262/test/intl402/Temporal/ZonedDateTime/links.js:10: strict mode: Test262Error: link=CST6CDT, zone=America/Chicago Expected SameValue(«false», «true») to be true
-test262/test/staging/sm/lexical-environment/block-scoped-functions-annex-b-arguments.js:13: Test262Error: Expected SameValue(«"object"», «"function"») to be true
-test262/test/staging/sm/regress/regress-602621.js:13: Test262Error: function sub-statement must override arguments Expected SameValue(«"function"», «"object"») to be true

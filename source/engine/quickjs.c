@@ -32147,9 +32147,6 @@ static bool js_annexb_allowed(JSContext *ctx, JSFunctionDef *fd, int var_idx)
     JSAtom name = vd->var_name;
     int i;
 
-    /* a function named "arguments" in a block leaves the arguments object alone */
-    if (name == JS_ATOM_arguments && fd->has_arguments_binding)
-        return false;
     for (i = 0; i < fd->var_count; i++) {
         vd1 = &fd->vars[i];
         if (vd1->var_name != name)
@@ -32198,6 +32195,9 @@ static int js_annexb_functions(JSContext *ctx, JSFunctionDef *fd)
             if (!hf)
                 return -1;
             hf->scope_level = 0;
+        } else if (name == JS_ATOM_arguments && fd->has_arguments_binding) {
+            if (add_arguments_var(ctx, fd) < 0)
+                return -1;
         } else if (find_var(ctx, fd, name) < 0) {
             if (add_var(ctx, fd, name) < 0)
                 return -1;

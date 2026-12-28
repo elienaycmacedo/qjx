@@ -249,7 +249,8 @@ binary/run-test262 -c suites/quickjs/tests.conf
 test262 runs whole, `intl402/` and `staging/` included, with no feature skipped. For that,
 `run-test262` needs Intl and Temporal, which it has when the suites are built with ICU.
 test262 is a submodule that git does not fetch by itself. The repository pins it to
-[tc39/test262] commit `e4fbf57`, of November 6, 2026. Fetch it once, then run it from
+[tc39/test262] commit `3bdf15a`, of December 20, 2026, which has 103966 test cases, counting
+strict and sloppy mode apart. Fetch it once, then run it from
 `suites/test262`, where the list of known errors, `test262_errors.txt`, has its paths:
 
 ```sh
@@ -271,15 +272,11 @@ git -C suites/test262/test262 reset -q --hard
 
 `run-test262` exits with 0 even when a test fails, so read its summary: a test that fails and
 is not in `test262_errors.txt` counts as new, and one in the list that passes counts as fixed.
-`-u` writes the list again. Of its 103338 cases, 4 are known to fail:
-
-- 2 of `intl402/Temporal/ZonedDateTime/links.js`: the time zone data of ICU 79.1 still has
-  `CST6CDT` as a zone of its own, not as a link to `America/Chicago`.
-- 2 in `staging/sm/`, from SpiderMonkey, that expect a block function named `arguments` to
-  replace the arguments object, where the test in `annexB/` expects it not to.
+`-u` writes the list again. All 103966 cases pass, so the list is empty:
+`Result: 0/103966 errors`.
 
 The CI in `.github/workflows/ci.yml` runs the command line tests, `api-test` and the build of
-the suites on Linux and Windows, and the quickjs-ng tests and test262 on Linux, for every push
+the suites and test262 on Linux and Windows, and the quickjs-ng tests on Linux, for every push
 to `main` and every pull request.
 
 ## Credits
