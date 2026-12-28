@@ -4537,6 +4537,396 @@ static JSValue js_os_dup2(JSContext *ctx, JSValueConst this_val,
 
 #endif /* !_WIN32 */
 
+#if defined(_WIN32)
+/* os.exec, os.waitpid and os.kill on Windows, with CreateProcessW. A process
+   that runs without 'block' keeps its handle here until waitpid() sees it end,
+   so its exit code is not lost. The status that waitpid() gives is the one of
+   POSIX: the exit code in bits 8 to 15, or the signal of kill() in the low
+   bits. */
+#define WNOHANG 1
+
+typedef struct JSWinProc {
+    struct JSWinProc *next;
+    DWORD pid;
+    HANDLE handle;
+    int signal; /* given to kill(), 0 if none */
+} JSWinProc;
+
+static js_once_t js_win_procs_once = JS_ONCE_INIT;
+static js_mutex_t js_win_procs_lock;
+static JSWinProc *js_win_procs;
+
+static void js_win_procs_init(void)
+{
+    js_mutex_init(&js_win_procs_lock);
+}
+
+static JSWinProc *js_win_proc_find(DWORD pid, bool unlink)
+{
+    JSWinProc **pp, *p;
+
+    js_once(&js_win_procs_once, js_win_procs_init);
+    js_mutex_lock(&js_win_procs_lock);
+    for (pp = &js_win_procs; (p = *pp); pp = &p->next) {
+        if (p->pid == pid) {
+            if (unlink)
+                *pp = p->next;
+            break;
+        }
+    }
+    js_mutex_unlock(&js_win_procs_lock);
+    return p;
+}
+
+static wchar_t *js_win_wide(const char *s)
+{
+    int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
+    wchar_t *w = n ? malloc(n * sizeof(*w)) : NULL;
+    if (w)
+        MultiByteToWideChar(CP_UTF8, 0, s, -1, w, n);
+    return w;
+}
+
+/* Appends 'arg' to the command line as the C runtime of Windows reads it
+   back: quotes when needed, a backslash doubled before a quote. */
+static void js_win_quote(DynBuf *b, const char *arg)
+{
+    const char *p;
+    size_t slashes;
+
+    if (*arg && !strpbrk(arg, " \t\n\v\"")) {
+        dbuf_putstr(b, arg);
+        return;
+    }
+    dbuf_putc(b, '"');
+    for (p = arg;; p++) {
+        for (slashes = 0; *p == '\\'; p++)
+            slashes++;
+        if (!*p) {
+            while (slashes--)
+                dbuf_putstr(b, "\\\\");
+            break;
+        }
+        if (*p == '"') {
+            while (slashes--)
+                dbuf_putstr(b, "\\\\");
+            dbuf_putstr(b, "\\\"");
+        } else {
+            while (slashes--)
+                dbuf_putc(b, '\\');
+            dbuf_putc(b, *p);
+        }
+    }
+    dbuf_putc(b, '"');
+}
+
+/* The environment block of CreateProcessW: "name=value" strings, then an
+   empty one. */
+static wchar_t *js_win_env(JSContext *ctx, JSValueConst obj)
+{
+    JSPropertyEnum *tab;
+    uint32_t len, i;
+    DynBuf b;
+    wchar_t *w = NULL;
+    int n;
+
+    if (JS_GetOwnPropertyNames(ctx, &tab, &len, obj, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY))
+        return NULL;
+    dbuf_init(&b);
+    for (i = 0; i < len; i++) {
+        const char *key = NULL, *str = NULL;
+        JSValue val = JS_AtomToString(ctx, tab[i].atom);
+        if (!JS_IsException(val))
+            key = js_path_cstr(ctx, val);   /* no null bytes, as on POSIX */
+        JS_FreeValue(ctx, val);
+        val = key ? JS_GetProperty(ctx, obj, tab[i].atom) : JS_EXCEPTION;
+        if (!JS_IsException(val))
+            str = js_path_cstr(ctx, val);
+        JS_FreeValue(ctx, val);
+        if (!str) {
+            JS_FreeCString(ctx, key);
+            goto fail;
+        }
+        dbuf_printf(&b, "%s=%s", key, str);
+        dbuf_putc(&b, '\0');
+        JS_FreeCString(ctx, key);
+        JS_FreeCString(ctx, str);
+    }
+    dbuf_putc(&b, '\0');
+    if (b.error) {
+        JS_ThrowOutOfMemory(ctx);
+        goto fail;
+    }
+    n = MultiByteToWideChar(CP_UTF8, 0, (char *)b.buf, (int)b.size, NULL, 0);
+    w = n ? malloc(n * sizeof(*w)) : NULL;
+    if (!w)
+        JS_ThrowOutOfMemory(ctx);
+    else
+        MultiByteToWideChar(CP_UTF8, 0, (char *)b.buf, (int)b.size, w, n);
+ fail:
+    JS_FreePropertyEnum(ctx, tab, len);
+    dbuf_free(&b);
+    return w;
+}
+
+/* exec(args[, options]) -> exit code, or the pid without 'block' */
+static JSValue js_os_exec(JSContext *ctx, JSValueConst this_val,
+                          int argc, JSValueConst *argv)
+{
+    static const char *std_name[3] = { "stdin", "stdout", "stderr" };
+    static const DWORD std_id[3] = { STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE };
+    JSValueConst options = argc >= 2 ? argv[1] : JS_UNDEFINED, args = argv[0];
+    JSValue val, ret_val = JS_EXCEPTION;
+    const char *str, *file = NULL, *cwd = NULL;
+    wchar_t *wcmd = NULL, *wfile = NULL, *wcwd = NULL, *wenv = NULL;
+    HANDLE std_h[3] = { NULL, NULL, NULL }, inherit[3];
+    DWORD inherit_count = 0;
+    LPPROC_THREAD_ATTRIBUTE_LIST attrs = NULL;
+    STARTUPINFOEXW si;
+    PROCESS_INFORMATION pi;
+    bool block_flag = true, use_path = true;
+    uint32_t exec_argc, i;
+    SIZE_T attrs_size = 0;
+    DynBuf cmd;
+    DWORD code;
+    int fd;
+
+    dbuf_init(&cmd);
+    val = JS_GetPropertyStr(ctx, args, "length");
+    if (JS_IsException(val) || JS_ToUint32(ctx, &exec_argc, val)) {
+        JS_FreeValue(ctx, val);
+        goto done;
+    }
+    JS_FreeValue(ctx, val);
+    if (exec_argc < 1 || exec_argc > 65535) {
+        JS_ThrowTypeError(ctx, "invalid number of arguments");
+        goto done;
+    }
+    for (i = 0; i < exec_argc; i++) {
+        val = JS_GetPropertyUint32(ctx, args, i);
+        str = JS_IsException(val) ? NULL : js_path_cstr(ctx, val);
+        JS_FreeValue(ctx, val);
+        if (!str)
+            goto done;
+        if (i)
+            dbuf_putc(&cmd, ' ');
+        js_win_quote(&cmd, str);
+        JS_FreeCString(ctx, str);
+    }
+    dbuf_putc(&cmd, '\0');
+    if (cmd.error) {
+        JS_ThrowOutOfMemory(ctx);
+        goto done;
+    }
+
+    if (JS_IsObject(options)) {
+        if (get_bool_option(ctx, &block_flag, options, "block") ||
+            get_bool_option(ctx, &use_path, options, "usePath"))
+            goto done;
+        val = JS_GetPropertyStr(ctx, options, "file");
+        if (JS_IsException(val))
+            goto done;
+        if (!JS_IsUndefined(val) && !(file = js_path_cstr(ctx, val))) {
+            JS_FreeValue(ctx, val);
+            goto done;
+        }
+        JS_FreeValue(ctx, val);
+        val = JS_GetPropertyStr(ctx, options, "cwd");
+        if (JS_IsException(val))
+            goto done;
+        if (!JS_IsUndefined(val) && !(cwd = js_path_cstr(ctx, val))) {
+            JS_FreeValue(ctx, val);
+            goto done;
+        }
+        JS_FreeValue(ctx, val);
+        for (i = 0; i < 3; i++) {
+            val = JS_GetPropertyStr(ctx, options, std_name[i]);
+            if (JS_IsException(val))
+                goto done;
+            if (!JS_IsUndefined(val)) {
+                HANDLE h;
+                if (JS_ToInt32(ctx, &fd, val)) {
+                    JS_FreeValue(ctx, val);
+                    goto done;
+                }
+                h = (HANDLE)_get_osfhandle(fd);
+                if (h == INVALID_HANDLE_VALUE) {
+                    JS_FreeValue(ctx, val);
+                    JS_ThrowTypeError(ctx, "invalid %s fd: %d", std_name[i], fd);
+                    goto done;
+                }
+                std_h[i] = h;
+            }
+            JS_FreeValue(ctx, val);
+        }
+        val = JS_GetPropertyStr(ctx, options, "env");
+        if (JS_IsException(val))
+            goto done;
+        if (!JS_IsUndefined(val) && !(wenv = js_win_env(ctx, val))) {
+            JS_FreeValue(ctx, val);
+            goto done;
+        }
+        JS_FreeValue(ctx, val);
+    }
+
+    /* the three handles, inheritable copies, and only them go to the child */
+    for (i = 0; i < 3; i++) {
+        HANDLE h = std_h[i] ? std_h[i] : GetStdHandle(std_id[i]);
+        std_h[i] = NULL;
+        if (h && h != INVALID_HANDLE_VALUE &&
+            !DuplicateHandle(GetCurrentProcess(), h, GetCurrentProcess(), &std_h[i], 0, TRUE, DUPLICATE_SAME_ACCESS))
+            std_h[i] = NULL;
+    }
+    InitializeProcThreadAttributeList(NULL, 1, 0, &attrs_size);
+    attrs = malloc(attrs_size);
+    if (!attrs || !InitializeProcThreadAttributeList(attrs, 1, 0, &attrs_size)) {
+        free(attrs);
+        attrs = NULL;
+        JS_ThrowOutOfMemory(ctx);
+        goto done;
+    }
+    /* the attribute keeps a pointer to the list: it lives until CreateProcessW */
+    for (i = 0; i < 3; i++) {
+        if (std_h[i])
+            inherit[inherit_count++] = std_h[i];
+    }
+    if (inherit_count && !UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit, inherit_count * sizeof(HANDLE), NULL, NULL)) {
+        JS_ThrowTypeError(ctx, "exec: could not set the handles");
+        goto done;
+    }
+
+    wcmd = js_win_wide((char *)cmd.buf);
+    if (!wcmd || (cwd && !(wcwd = js_win_wide(cwd)))) {
+        JS_ThrowOutOfMemory(ctx);
+        goto done;
+    }
+    /* with usePath, CreateProcessW looks for the first word of the command
+       line in the usual places, PATH among them; 'file' is taken as it is */
+    if (file && !(wfile = js_win_wide(file))) {
+        JS_ThrowOutOfMemory(ctx);
+        goto done;
+    }
+    (void)use_path;
+    memset(&si, 0, sizeof(si));
+    si.StartupInfo.cb = sizeof(si);
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    si.StartupInfo.hStdInput = std_h[0];
+    si.StartupInfo.hStdOutput = std_h[1];
+    si.StartupInfo.hStdError = std_h[2];
+    si.lpAttributeList = attrs;
+    if (!CreateProcessW(wfile, wcmd, NULL, NULL, TRUE,
+                        EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+                        wenv, wcwd, &si.StartupInfo, &pi)) {
+        if (block_flag) {
+            ret_val = JS_NewInt32(ctx, 127); /* as the child of fork() does */
+        } else {
+            JS_ThrowTypeError(ctx, "exec: could not start the process (error %lu)", GetLastError());
+        }
+        goto done;
+    }
+    CloseHandle(pi.hThread);
+    if (block_flag) {
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        if (!GetExitCodeProcess(pi.hProcess, &code))
+            code = 127;
+        CloseHandle(pi.hProcess);
+        ret_val = JS_NewInt32(ctx, (int)code);
+    } else {
+        JSWinProc *p = malloc(sizeof(*p));
+        if (!p) {
+            TerminateProcess(pi.hProcess, 1);
+            CloseHandle(pi.hProcess);
+            JS_ThrowOutOfMemory(ctx);
+            goto done;
+        }
+        p->pid = pi.dwProcessId;
+        p->handle = pi.hProcess;
+        p->signal = 0;
+        js_once(&js_win_procs_once, js_win_procs_init);
+        js_mutex_lock(&js_win_procs_lock);
+        p->next = js_win_procs;
+        js_win_procs = p;
+        js_mutex_unlock(&js_win_procs_lock);
+        ret_val = JS_NewInt32(ctx, (int)pi.dwProcessId);
+    }
+ done:
+    for (i = 0; i < 3; i++) {
+        if (std_h[i])
+            CloseHandle(std_h[i]);
+    }
+    if (attrs) {
+        DeleteProcThreadAttributeList(attrs);
+        free(attrs);
+    }
+    JS_FreeCString(ctx, file);
+    JS_FreeCString(ctx, cwd);
+    free(wcmd);
+    free(wfile);
+    free(wcwd);
+    free(wenv);
+    dbuf_free(&cmd);
+    return ret_val;
+}
+
+/* waitpid(pid, options) -> [pid, status], or [0, 0] with WNOHANG while the
+   process runs, or [-errno, 0] for a pid that exec() did not give */
+static JSValue js_os_waitpid(JSContext *ctx, JSValueConst this_val,
+                             int argc, JSValueConst *argv)
+{
+    int pid, options, ret, status = 0;
+    JSWinProc *p;
+    DWORD code;
+    JSValue obj;
+
+    if (JS_ToInt32(ctx, &pid, argv[0]))
+        return JS_EXCEPTION;
+    if (JS_ToInt32(ctx, &options, argv[1]))
+        return JS_EXCEPTION;
+    p = js_win_proc_find((DWORD)pid, false);
+    if (!p) {
+        ret = -ECHILD;
+    } else if (WaitForSingleObject(p->handle, (options & WNOHANG) ? 0 : INFINITE) != WAIT_OBJECT_0) {
+        ret = 0;
+    } else {
+        js_win_proc_find((DWORD)pid, true);
+        if (!GetExitCodeProcess(p->handle, &code))
+            code = 127;
+        status = p->signal ? (p->signal & 0x7f) : (int)((code & 0xff) << 8);
+        CloseHandle(p->handle);
+        free(p);
+        ret = pid;
+    }
+    obj = JS_NewArray(ctx);
+    if (JS_IsException(obj))
+        return obj;
+    JS_DefinePropertyValueUint32(ctx, obj, 0, JS_NewInt32(ctx, ret), JS_PROP_C_W_E);
+    JS_DefinePropertyValueUint32(ctx, obj, 1, JS_NewInt32(ctx, status), JS_PROP_C_W_E);
+    return obj;
+}
+
+/* kill(pid, sig): ends a process that exec() started, whatever the signal */
+static JSValue js_os_kill(JSContext *ctx, JSValueConst this_val,
+                          int argc, JSValueConst *argv)
+{
+    int pid, sig;
+    JSWinProc *p;
+
+    if (JS_ToInt32(ctx, &pid, argv[0]))
+        return JS_EXCEPTION;
+    if (JS_ToInt32(ctx, &sig, argv[1]))
+        return JS_EXCEPTION;
+    p = js_win_proc_find((DWORD)pid, false);
+    if (!p)
+        return JS_NewInt32(ctx, -ESRCH);
+    if (sig == 0)
+        return JS_NewInt32(ctx, 0);
+    if (!TerminateProcess(p->handle, 128 + sig))
+        return JS_NewInt32(ctx, -EPERM);
+    p->signal = sig;
+    return JS_NewInt32(ctx, 0);
+}
+#endif /* _WIN32 */
+
 #ifdef USE_WORKER
 
 /* Worker */
@@ -5237,6 +5627,12 @@ static const JSCFunctionListEntry js_os_funcs[] = {
     JS_CFUNC_DEF("kill", 2, js_os_kill ),
     JS_CFUNC_DEF("dup", 1, js_os_dup ),
     JS_CFUNC_DEF("dup2", 2, js_os_dup2 ),
+#endif
+#if defined(_WIN32)
+    JS_CFUNC_DEF("exec", 1, js_os_exec ),
+    JS_CFUNC_DEF("waitpid", 2, js_os_waitpid ),
+    OS_FLAG(WNOHANG),
+    JS_CFUNC_DEF("kill", 2, js_os_kill ),
 #endif
 };
 
