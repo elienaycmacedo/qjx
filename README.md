@@ -19,6 +19,22 @@ It builds two executables:
 | `qjs` | the engine, TypeScript, JSX and Temporal (UTC, fixed offsets and the ISO calendar) |
 | `qjx` | all of `qjs`, plus Intl and the ICU time zones and calendars for Temporal |
 
+## Layout
+
+| Folder | What it holds |
+|---|---|
+| `binary/` | the executables that `zig build` makes |
+| `sample/` | small programs that use the engine |
+| `source/engine/` | the QuickJS-ng engine, `quickjs-libc` and `qjsc` |
+| `source/ts/` | quickts: TypeScript and JSX in the parser |
+| `source/intl/` | Intl over ICU |
+| `source/temporal/` | Temporal |
+| `source/cli/` | the `qjs` and `qjx` command line |
+| `source/embed/` | the shims and the script that build the objects for Free Pascal |
+| `suites/cli/` | the command line tests |
+| `suites/quickjs/` | QuickJS-ng's engine tests and C API tests |
+| `suites/test262/` | the test262 runner, its configuration and the test262 submodule |
+
 ## Building
 
 qjx builds with [Zig] 0.17.1 alone. The CI builds and tests it on Linux and Windows:
@@ -26,9 +42,10 @@ qjx builds with [Zig] 0.17.1 alone. The CI builds and tests it on Linux and Wind
 ```sh
 zig build                                   # qjs, without Intl
 zig build -Dicu=PATH/icu/source             # qjs and qjx, with Intl (ICU 79.1)
+zig build qjsc                              # qjsc, to make source/engine/builtin-*.h again
 ```
 
-The executables go to `zig-out/bin`. For `qjx`, download and unpack the ICU 79.1 sources first:
+The executables go to `binary/`. For `qjx`, download and unpack the ICU 79.1 sources first:
 
 ```sh
 curl -LO https://github.com/unicode-org/icu/releases/download/release-79.1/icu4c-79.1-sources.tgz
@@ -68,8 +85,8 @@ JS_AddIntrinsicTemporal(ctx, JS_GetIntlTemporalHost());
 `JS_Eval` takes `JS_EVAL_FLAG_TYPESCRIPT`, `JS_EVAL_FLAG_JSX` and `JS_EVAL_FLAG_COMMONJS`, and
 `quickts_eval_flags()` picks the first two from a file name.
 
-For Free Pascal on Win64, `win\build-objs.bat` builds, with clang-cl, the objects that a program
-links with `{$L}`. The shims in `embed/` keep those objects free of the host's own imports.
+For Free Pascal on Win64, `source\embed\build-objs.bat` builds, with clang-cl, the objects that a
+program links with `{$L}`. The shims beside it keep those objects free of the host's own imports.
 
 ## Differences from QuickJS-ng
 
@@ -84,19 +101,20 @@ links with `{$L}`. The shims in `embed/` keep those objects free of the host's o
 ## Tests
 
 ```sh
-bun --no-install qjx/tests/run.js [qjs|qjx] [folder of the executables]
+bun --no-install suites/cli/run.js [qjs|qjx] [folder of the executables]
 ```
 
-`qjx/tests/run.js` runs the command line tests with [Bun] 1.5.0. Bun's output for the files it
-compares with is kept in `qjx/tests/bun/`, and `QJX_BUN_REFRESH=1` writes it again.
+`suites/cli/run.js` runs the command line tests with [Bun] 1.5.0 against the executables in
+`binary/`. Bun's output for the files it compares with is kept in `suites/cli/bun/`, and
+`QJX_BUN_REFRESH=1` writes it again.
 
-The engine tests are QuickJS-ng's, built with CMake:
+The engine tests are QuickJS-ng's:
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --target run-test262 api-test
-build/api-test
-build/run-test262 -c tests.conf
+zig build suites
+binary/api-test
+binary/run-test262 -c suites/quickjs/tests.conf
+binary/run-test262 -c suites/test262/test262.conf   # needs the test262 submodule
 ```
 
 `run-test262` exits with 0 even when a test fails, so read its output: a clean run prints only

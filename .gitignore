@@ -1,20 +1,10 @@
-*.a
-*.orig
-*.so
-.obj/
-build/
-build-*/
-unicode/
-.idea
-cmake-*
-.vs
-out/
-CMakeUserPresets.json
-fuzz
-.vscode/
-microbench*.txt
-
-# qjx
+# Zig
 .zig-cache/
 zig-out/
-qjx/tests/.tmp/
+
+# Build output and test scratch
+binary/
+suites/cli/.tmp/
+
+# ICU sources, unpacked for the qjx build
+icu/
