@@ -16,7 +16,7 @@ console.log(Card({ title: "hi" }));
 console.log(new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(1234.5));
 console.log(Temporal.PlainDate.from("2026-12-28").add({ days: 3 }).toString());
 
-$ qjx hello.tsx
+$ ./binary/qjx hello.tsx
 {
   type: "card",
   key: null,
@@ -25,7 +25,7 @@ $ qjx hello.tsx
     children: "hi",
   },
 }
-R$ 1.234,50
+R$ 1.234,50
 2026-12-31
 ```
 
@@ -79,6 +79,7 @@ The executables go to `binary/`. For `qjx`, unpack the ICU 79.1 sources in `vend
 ```sh
 curl -LO https://github.com/unicode-org/icu/releases/download/release-79.1/icu4c-79.1-sources.tgz
 tar xzf icu4c-79.1-sources.tgz -C vendor
+rm icu4c-79.1-sources.tgz
 zig build -Dicu=vendor/icu/source
 ```
 
@@ -95,12 +96,15 @@ On Windows the default target uses the MSVC ABI.
 
 ## Using it
 
+The examples call `qjx` by name: put `binary/` on your `PATH`, or write `./binary/qjx`
+(`.\binary\qjx.exe` in PowerShell). `app.ts` stands for a file of yours.
+
 ```sh
 qjx app.ts                     # TypeScript, JSX, modules and JSON, chosen by the file's extension
 qjx -e "print(6 * 7)"          # evaluate an expression
 qjx --ts -e "let a: number = 1; print(a)"
 qjx -i                         # interactive mode
-qjx -c app.ts -o app.exe       # a standalone executable, with the files that app.ts imports
+qjx -c app.ts -o app           # a standalone executable (app.exe on Windows), with the files that app.ts imports
 ```
 
 `qjx -h` lists every option. The extension of a file, in upper or lower case, decides how it
