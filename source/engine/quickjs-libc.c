@@ -6068,7 +6068,9 @@ static void js_std_report_rejections(JSContext *ctx, JSThreadState *ts)
     {
         list_for_each_safe(el, el1, &ts->rejected_promise_list) {
             JSRejectedPromiseEntry *rp = list_entry(el, JSRejectedPromiseEntry, link);
-            fprintf(stderr, "Possibly unhandled promise rejection: ");
+            /* between turns, as in Bun: shown as an uncaught error */
+            if (!ts->finish)
+                fprintf(stderr, "Possibly unhandled promise rejection: ");
             js_std_dump_error1(ctx, rp->reason);
             fflush(stderr);
             free_rp(rt, rp);
@@ -6131,6 +6133,12 @@ int js_std_loop(JSContext *ctx)
                                 (ts->finish ? JS_OS_POLL_TURN_END : 0)) &&
             !js_std_failed(ctx, ts))
             break;
+    }
+    /* the last turn ended with nothing left to wait for: its rejections
+       still count, as in Bun */
+    if (ts->finish && !ts->exiting && !list_empty(&ts->rejected_promise_list)) {
+        js_std_report_rejections(ctx, ts);
+        js_std_set_failed(ts);
     }
 done:
     return JS_HasException(ctx) || ts->failed;
