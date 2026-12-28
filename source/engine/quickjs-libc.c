@@ -3833,6 +3833,50 @@ static int64_t timespec_to_ms(const struct timespec *tv)
 #endif
 
 /* return [obj, errcode] */
+
+#if defined(_WIN32)
+static wchar_t *js_win_wide(const char *s);
+
+/* A FILETIME (100 ns since 1601, UTC) in ms since 1970 */
+static int64_t js_win_filetime_ms(const FILETIME *ft)
+{
+    ULARGE_INTEGER u;
+    u.LowPart = ft->dwLowDateTime;
+    u.HighPart = ft->dwHighDateTime;
+    return ((int64_t)u.QuadPart - 116444736000000000LL) / 10000;
+}
+
+static FILETIME js_win_ms_filetime(int64_t ms)
+{
+    ULARGE_INTEGER u;
+    FILETIME ft;
+    u.QuadPart = (ULONGLONG)(ms * 10000 + 116444736000000000LL);
+    ft.dwLowDateTime = u.LowPart;
+    ft.dwHighDateTime = u.HighPart;
+    return ft;
+}
+
+/* The times of a file as Windows keeps them, in UTC: the C runtime's stat
+   goes through local time and gives -1 for an instant that is before 1970
+   there. Returns 0 when it cannot read them. */
+static int js_win_file_times(const char *path, int64_t *atime, int64_t *mtime, int64_t *ctime)
+{
+    WIN32_FILE_ATTRIBUTE_DATA data;
+    wchar_t *w = js_win_wide(path);
+    BOOL ok;
+    if (!w)
+        return 0;
+    ok = GetFileAttributesExW(w, GetFileExInfoStandard, &data);
+    free(w);
+    if (!ok)
+        return 0;
+    *atime = js_win_filetime_ms(&data.ftLastAccessTime);
+    *mtime = js_win_filetime_ms(&data.ftLastWriteTime);
+    *ctime = js_win_filetime_ms(&data.ftCreationTime);
+    return 1;
+}
+#endif
+
 static JSValue js_os_stat(JSContext *ctx, JSValueConst this_val,
                           int argc, JSValueConst *argv, int is_lstat)
 {
@@ -3840,26 +3884,34 @@ static JSValue js_os_stat(JSContext *ctx, JSValueConst this_val,
     int err, res;
     struct stat st;
     JSValue obj;
+#if defined(_WIN32)
+    const char *win_path;
+#endif
 
     path = js_path_cstr(ctx, argv[0]);
     if (!path)
         return JS_EXCEPTION;
 #if defined(_WIN32)
     res = stat(path, &st);
+    win_path = path;
 #else
     if (is_lstat)
         res = lstat(path, &st);
     else
         res = stat(path, &st);
+    JS_FreeCString(ctx, path);
 #endif
     err = (res < 0) ? errno : 0;
-    JS_FreeCString(ctx, path);
     if (res < 0) {
         obj = JS_NULL;
     } else {
         obj = JS_NewObject(ctx);
-        if (JS_IsException(obj))
+        if (JS_IsException(obj)) {
+#if defined(_WIN32)
+            JS_FreeCString(ctx, win_path);
+#endif
             return JS_EXCEPTION;
+        }
         JS_DefinePropertyValueStr(ctx, obj, "dev",
                                   JS_NewInt64(ctx, st.st_dev),
                                   JS_PROP_C_W_E);
@@ -3890,15 +3942,14 @@ static JSValue js_os_stat(JSContext *ctx, JSValueConst this_val,
                                   JS_PROP_C_W_E);
 #endif
 #if defined(_WIN32)
-        JS_DefinePropertyValueStr(ctx, obj, "atime",
-                                  JS_NewInt64(ctx, (int64_t)st.st_atime * 1000),
-                                  JS_PROP_C_W_E);
-        JS_DefinePropertyValueStr(ctx, obj, "mtime",
-                                  JS_NewInt64(ctx, (int64_t)st.st_mtime * 1000),
-                                  JS_PROP_C_W_E);
-        JS_DefinePropertyValueStr(ctx, obj, "ctime",
-                                  JS_NewInt64(ctx, (int64_t)st.st_ctime * 1000),
-                                  JS_PROP_C_W_E);
+        {
+            int64_t at = (int64_t)st.st_atime * 1000, mt = (int64_t)st.st_mtime * 1000,
+                    ct = (int64_t)st.st_ctime * 1000;
+            js_win_file_times(win_path, &at, &mt, &ct);
+            JS_DefinePropertyValueStr(ctx, obj, "atime", JS_NewInt64(ctx, at), JS_PROP_C_W_E);
+            JS_DefinePropertyValueStr(ctx, obj, "mtime", JS_NewInt64(ctx, mt), JS_PROP_C_W_E);
+            JS_DefinePropertyValueStr(ctx, obj, "ctime", JS_NewInt64(ctx, ct), JS_PROP_C_W_E);
+        }
 #elif defined(__APPLE__)
         JS_DefinePropertyValueStr(ctx, obj, "atime",
                                   JS_NewInt64(ctx, timespec_to_ms(&st.st_atimespec)),
@@ -3921,6 +3972,9 @@ static JSValue js_os_stat(JSContext *ctx, JSValueConst this_val,
                                   JS_PROP_C_W_E);
 #endif
     }
+#if defined(_WIN32)
+    JS_FreeCString(ctx, win_path);
+#endif
     return make_obj_error(ctx, obj, err);
 }
 
@@ -3948,10 +4002,21 @@ static JSValue js_os_utimes(JSContext *ctx, JSValueConst this_val,
         return JS_EXCEPTION;
 #if defined(_WIN32)
     {
-        struct _utimbuf times;
-        times.actime = atime / 1000;
-        times.modtime = mtime / 1000;
-        ret = js_get_errno(_utime(path, &times));
+        /* SetFileTime takes UTC with ms, where _utime goes through local time */
+        wchar_t *w = js_win_wide(path);
+        HANDLE h = w ? CreateFileW(w, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                   NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL)
+                     : INVALID_HANDLE_VALUE;
+        free(w);
+        if (h == INVALID_HANDLE_VALUE) {
+            DWORD e = GetLastError();
+            ret = (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) ? -ENOENT
+                : e == ERROR_ACCESS_DENIED ? -EACCES : -EIO;
+        } else {
+            FILETIME a = js_win_ms_filetime(atime), m = js_win_ms_filetime(mtime);
+            ret = SetFileTime(h, NULL, &a, &m) ? 0 : -EIO;
+            CloseHandle(h);
+        }
     }
 #else
     {
