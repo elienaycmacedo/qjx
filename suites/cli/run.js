@@ -99,6 +99,8 @@ for (const v of ["qjx", "qjs"]) {
   c("repl --jsx", ["--jsx", "-i"], '{ type: "b", key: "k", props: { a: 1, children: "t" } }\n3\n', { input: 'const p = {a:1}; <b {...p}\n  key="k">t</b>\n1+2\n' });
   c("-c with two types", ["-c", "ts.ts", "-o", join(tmp, v + "-no.exe")], "", { code: 1, error: /two different types/ });
   c("repl --ts", ["--ts", "-i"], "8\n", { input: "let n: number = 8\nn as number\n" });
+  c("declaration file", ["decl.d.ts"], ""); c("types from a declaration file", ["decl-use.ts"], "leaf null\n");
+  c("std.evalScript with a file name", ["-e", "import * as std from 'qjs:std'; print(std.evalScript('let a: number = 6; a * 7', { filename: 'a.ts' })); print(typeof std.evalScript('export const x: number;', { filename: 'a.d.ts', compile_only: true, compile_module: true })); try { std.evalScript('let a: number', { filename: 'a.js' }) } catch (e) { print(e.name, /a\\.js:1:6/.test(e.stack)) }"], "42\nunknown\nSyntaxError true\n");
   queue.push((async () => {   // -c
     for (const [file, expected] of [["bundle.ts", TS], ["jsx.tsx", JSX], ["args.js", `2 ${v}-args.js.exe one\n`], ["source.jsx", 0]]) {
       const out = join(tmp, `${v}-${file}.exe`); addCase(`${v} -c ${file}`, q, ["-c", file, "-o", out], ""); await queue.at(-1);

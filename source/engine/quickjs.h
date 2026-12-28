@@ -478,6 +478,22 @@ static inline bool JS_VALUE_IS_NAN(JSValue v)
    and .mts. Only counts when the source fits both formats */
 #define JS_EVAL_FLAG_FILE_CJS (1 << 12)
 #define JS_EVAL_FLAG_FILE_ESM (1 << 13)
+/* with JS_EVAL_FLAG_TYPESCRIPT: a declaration file (.d.ts), which only declares
+   types. It is checked as an ambient context and runs no code */
+#define JS_EVAL_FLAG_TS_DECLARATION (1 << 14)
+
+/* .d.ts, .d.mts, .d.cts and, as in tsc, .d.<ext>.ts for the types of a file of
+   another kind (styles.d.css.ts); `n` is the length of the name, `len` of .ts */
+static inline int quickts_declaration_name(const char *filename, size_t n, size_t len)
+{
+    size_t i = n - len, k;
+    if (i >= 2 && filename[i - 2] == '.' && (filename[i - 1] | 32) == 'd')
+        return 1;
+    for (k = i; k > 0 && filename[k - 1] != '.' && filename[k - 1] != '/' && filename[k - 1] != '\\'; k--)
+        ;
+    return len == 3 && k > 2 && k < i && filename[k - 1] == '.' && (filename[k - 2] | 32) == 'd' &&
+        filename[k - 3] == '.';
+}
 
 static inline int quickts_eval_flags(const char *filename)
 {
@@ -492,9 +508,9 @@ static inline int quickts_eval_flags(const char *filename)
     if (!memcmp(ext, ".tsx", 4))
         return JS_EVAL_FLAG_TYPESCRIPT | JS_EVAL_FLAG_JSX;
     if (!memcmp(ext, ".mts", 4) || !memcmp(ext, ".cts", 4))
-        return JS_EVAL_FLAG_TYPESCRIPT;
+        return JS_EVAL_FLAG_TYPESCRIPT | (quickts_declaration_name(filename, n, 4) ? JS_EVAL_FLAG_TS_DECLARATION : 0);
     if (!memcmp(ext + 1, ".ts", 3))
-        return JS_EVAL_FLAG_TYPESCRIPT;
+        return JS_EVAL_FLAG_TYPESCRIPT | (quickts_declaration_name(filename, n, 3) ? JS_EVAL_FLAG_TS_DECLARATION : 0);
     if (!memcmp(ext, ".jsx", 4))
         return JS_EVAL_FLAG_JSX;
     return 0;

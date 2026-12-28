@@ -148,6 +148,10 @@ small built-in runtime that makes plain `{ type, key, props }` objects, as in th
   `implements`, index signatures and overload signatures
 - the whole type grammar: unions, intersections, conditional and mapped types, `keyof`,
   `typeof`, `infer`, tuples, template literal types and type predicates
+- declaration files (`.d.ts`, `.d.mts`, `.d.cts` and, as in tsc, `.d.css.ts` and the like),
+  which are read as if every statement began with `declare`: `export const x: T;`,
+  `export as namespace X`... A declaration file runs nothing and exports nothing, so a file
+  that imports it can only take types from it.
 
 **Turned into code:**
 
@@ -173,13 +177,14 @@ JS_AddIntrinsicIntl(ctx);
 JS_AddIntrinsicTemporal(ctx, JS_GetIntlTemporalHost());
 ```
 
-`JS_Eval` takes three more flags, and `quickts_eval_flags()` picks the first two from a file
-name:
+`JS_Eval` takes four more flags, and `quickts_eval_flags()` picks the ones that a file name
+gives (TypeScript, JSX and declaration files):
 
 ```c
-#define JS_EVAL_FLAG_TYPESCRIPT (1 << 8)   /* erase TypeScript */
-#define JS_EVAL_FLAG_JSX        (1 << 9)   /* turn JSX into calls */
-#define JS_EVAL_FLAG_COMMONJS   (1 << 11)  /* tell an ES module from CommonJS by its source */
+#define JS_EVAL_FLAG_TYPESCRIPT     (1 << 8)   /* erase TypeScript */
+#define JS_EVAL_FLAG_JSX            (1 << 9)   /* turn JSX into calls */
+#define JS_EVAL_FLAG_COMMONJS       (1 << 11)  /* tell an ES module from CommonJS by its source */
+#define JS_EVAL_FLAG_TS_DECLARATION (1 << 14)  /* a .d.ts file: check it, run nothing */
 
 JSValue v = JS_Eval(ctx, src, len, "app.tsx", JS_EVAL_TYPE_MODULE | quickts_eval_flags("app.tsx"));
 ```
@@ -313,8 +318,8 @@ test262, the failures in `suites/typescript/typescript_errors.txt` are known, th
 new failures and known ones that now pass, and `-u` writes the list again. Today:
 
 ```
-parse: 14655 of 14919 files compile (98.23%)
-run: 7781 of 7849 cases behave as tsc's JavaScript (99.13%)
+parse: 14853 of 14927 files compile (99.50%)
+run: 7795 of 7867 cases behave as tsc's JavaScript (99.08%)
 ```
 
 The CI in `.github/workflows/ci.yml` runs the command line tests, `api-test` and the build of
