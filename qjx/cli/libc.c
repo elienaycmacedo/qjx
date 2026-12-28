@@ -1,6 +1,6 @@
-/* The engine's std, os and bjson, without touching quickjs-libc.c: only what it calls is replaced here.
-   - every evaluated file (import, std.loadScript, os.Worker) accepts TypeScript and JSX by its name;
-   - the event loop also serves Atomics.waitAsync. */
+// The engine's std, os and bjson, without touching quickjs-libc.c: only what it calls is replaced here.
+// - every evaluated file (import, std.loadScript, os.Worker) accepts TypeScript and JSX by its name;
+// - the event loop also serves Atomics.waitAsync.
 #include "host.h"
 #include "paths.h"
 #define JS_Eval(ctx, s, n, name, flags) JS_Eval(ctx, s, n, name, (flags) | qjs_flags(name))
@@ -9,8 +9,8 @@
 #include "quickjs-libc.c"
 #undef JS_ExecutePendingJob
 
-/* A waiter in waitAsync is woken from another thread, and the loop only knows timers, reads and workers: while someone
-   is waiting, a short timer brings the loop back here. With no deadline and nothing else alive, the process may end. */
+// A waiter in waitAsync is woken from another thread, and the loop only knows timers, reads and workers: while someone
+// is waiting, a short timer brings the loop back here. With no deadline and nothing else alive, the process may end.
 static _Thread_local int64_t tick;
 static JSValue nothing(JSContext *ctx, JSValueConst this_, int argc, JSValueConst *av) { return JS_UNDEFINED; }
 int qjs_job(JSRuntime *rt, JSContext **pctx)

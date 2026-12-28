@@ -40,8 +40,8 @@ static void zone_default(JSContext *ctx, char *out, char *icu)
 /* ---------- the local time zone of Date ---------- */
 /* One per runtime. Between two clock changes the offset is the same: the last span is kept. */
 typedef struct { UCalendar *c; char own[64]; uint32_t seen; double from, to; int offset, dst, failed; struct { char id[TAG_MAX]; UDateTimePatternGenerator *g; } pg[4]; unsigned next; TemporalData temporal; } LocalZone;   /* pg: opening a pattern generator costs hundreds of microseconds */
-/* The requested zone applies to the whole process, like the TZ variable: empty is the system's. Each runtime keeps a copy
-   (own) and renews it when zone_change moves. */
+// The requested zone applies to the whole process, like the TZ variable: empty is the system's. Each runtime keeps a copy
+// (own) and renews it when zone_change moves.
 static char zone_asked[64]; static _Atomic(uint32_t) zone_change; static _Atomic(int) zone_busy;
 static void zone_lock(void) { while (atomic_exchange(&zone_busy, 1)) ; }
 static void zone_unlock(void) { atomic_store(&zone_busy, 0); }

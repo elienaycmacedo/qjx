@@ -1,5 +1,5 @@
-/* Long paths on Windows: from 240 characters on, the call goes through the \\?\ form and the UTF-16 functions,
-   without depending on the system's LongPathsEnabled setting. Short paths go through the usual functions. */
+// Long paths on Windows: from 240 characters on, the call goes through the \\?\ form and the UTF-16 functions,
+// without depending on the system's LongPathsEnabled setting. Short paths go through the usual functions.
 #ifndef QJS_PATHS_H
 #define QJS_PATHS_H
 #ifdef _WIN32

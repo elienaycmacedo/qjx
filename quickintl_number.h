@@ -460,8 +460,8 @@ static JSValue plural_resolved(JSContext *ctx, JSValueConst this_, int argc, JSV
 }
 static const JSCFunctionListEntry plural_proto[] = { JS_CFUNC_DEF("select", 1, plural_select), JS_CFUNC_DEF("selectRange", 2, plural_range), JS_CFUNC_DEF("resolvedOptions", 0, plural_resolved), TAG("Intl.PluralRules") };
 
-/* The toLocale* methods create a formatter on each call. In the common case, with no options and a string locale, the
-   context keeps the object; it is not visible to the program. */
+// The toLocale* methods create a formatter on each call. In the common case, with no options and a string locale, the
+// context keeps the object; it is not visible to the program.
 static const char *own_zone(JSContext *ctx);
 static JSValue cached(JSContext *ctx, int kind, JSValue (*make)(JSContext *, JSValueConst, int, JSValueConst *), int argc, JSValueConst *a)
 {

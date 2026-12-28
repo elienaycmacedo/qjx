@@ -1,5 +1,5 @@
-/* Intl (ECMA-402) over the C API of ICU. A single compilation unit: the parts live in quickintl_*.h.
-   No global state: everything belongs to the context (prototypes) or to the object (ICU formatters). */
+// Intl (ECMA-402) over the C API of ICU. A single compilation unit: the parts live in quickintl_*.h.
+// No global state: everything belongs to the context (prototypes) or to the object (ICU formatters).
 #include <math.h>
 #include <stddef.h>
 #include <stdio.h>

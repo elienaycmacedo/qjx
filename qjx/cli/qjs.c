@@ -127,9 +127,9 @@ static int realm_intrinsics(JSContext *realm, void *opaque)
     return core_intrinsics(realm) ? -1 : 0;
 }
 
-/* --- Modules stored inside the executable (-c) ---
-   At the end of the file: the modules, their size (u32) and the magic. The last one is the main one.
-   Each one: type (0 bytecode; 1 json, 2 text, 3 bytes: the file as is), name length, data length, name with \0, data. */
+// --- Modules stored inside the executable (-c) ---
+// At the end of the file: the modules, their size (u32) and the magic. The last one is the main one.
+// Each one: type (0 bytecode; 1 json, 2 text, 3 bytes: the file as is), name length, data length, name with \0, data.
 enum { CODE, RAW_JSON, RAW_TEXT, RAW_BYTES };
 typedef struct { int raw; const char *name; const uint8_t *data; uint32_t size; } Packed;
 static Packed *packed;
@@ -233,8 +233,8 @@ int qjs_check_attributes(JSContext *ctx, void *opaque, JSValueConst attributes)
     return -1;
 }
 
-/* JSX without React at hand: plain elements, { type, key, props }, built the way React does: the key comes out of the props,
-   and one that came in a spread takes precedence. createElement is for a key written after a spread. */
+// JSX without React at hand: plain elements, { type, key, props }, built the way React does: the key comes out of the props,
+// and one that came in a spread takes precedence. createElement is for a key written after a spread.
 static const char jsx_runtime[] =
     "export const Fragment = Symbol.for('react.fragment');\n"
     "function element(type, config, key) {\n"

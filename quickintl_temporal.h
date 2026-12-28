@@ -1,5 +1,5 @@
-/* What Temporal asks of ICU: time zones and the calendars that are not plain arithmetic (Chinese, Korean, Persian and Umm al-Qura).
-   All kept in the runtime, next to the local time zone. */
+// What Temporal asks of ICU: time zones and the calendars that are not plain arithmetic (Chinese, Korean, Persian and Umm al-Qura).
+// All kept in the runtime, next to the local time zone.
 #include "quicktemporal.h"
 #define YEAR_CACHE 512   /* per calendar; finding a Chinese PlainMonthDay goes through many years */
 typedef struct {

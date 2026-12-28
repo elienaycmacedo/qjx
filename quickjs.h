@@ -1052,8 +1052,8 @@ JS_EXTERN const void *JS_GetTemporalHostOpaque(JSRuntime *rt);
 JS_EXTERN JSClassID JS_GetIntlClassID(void);
 /* With Intl, Array.prototype.toLocaleString passes the locale and options on to the elements. */
 JS_EXTERN void JS_SetHasIntl(JSContext *ctx, bool has);
-/* The local time zone, for Date. offset: milliseconds east of UTC; with local, ms is the local time.
-   name: the name of the zone at that instant, in UTF-16; returns the length. Without this, the system's applies. */
+// The local time zone, for Date. offset: milliseconds east of UTC; with local, ms is the local time.
+// name: the name of the zone at that instant, in UTF-16; returns the length. Without this, the system's applies.
 typedef struct JSTimeZone {
     int64_t (*offset)(void *opaque, int64_t ms, bool local);
     int (*name)(void *opaque, int64_t ms, uint16_t *out, int size);

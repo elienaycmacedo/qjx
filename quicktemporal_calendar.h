@@ -1,5 +1,5 @@
-/* Calendars and the fields read from objects. Every calendar other than ISO is described year by year (TCalYear);
-   the date arithmetic is the same for all of them. */
+// Calendars and the fields read from objects. Every calendar other than ISO is described year by year (TCalYear);
+// the date arithmetic is the same for all of them.
 
 static const JSTemporalHost *host_of(JSContext *ctx) { return JS_GetTemporalHostOpaque(JS_GetRuntime(ctx)); }
 static int range_error(JSContext *ctx, const char *m) { JS_ThrowRangeError(ctx, "%s", m); return -1; }

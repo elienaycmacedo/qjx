@@ -1,6 +1,6 @@
-/* Temporal. The engine builds without this file; to get Temporal, link quicktemporal.c and call
-   JS_AddIntrinsicTemporal on each context. Without 'host' there is only the UTC zone, the fixed offset zones
-   and the ISO calendar; with JS_GetIntlTemporalHost (quickintl.h), the zones and calendars of ICU. */
+// Temporal. The engine builds without this file; to get Temporal, link quicktemporal.c and call
+// JS_AddIntrinsicTemporal on each context. Without 'host' there is only the UTC zone, the fixed offset zones
+// and the ISO calendar; with JS_GetIntlTemporalHost (quickintl.h), the zones and calendars of ICU.
 #ifndef QUICKTEMPORAL_H
 #define QUICKTEMPORAL_H
 #include "quickjs.h"

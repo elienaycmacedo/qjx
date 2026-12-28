@@ -1,5 +1,5 @@
-/* The $262 object of test262. It exists only when the CLI gets --test262; nothing here is reachable in normal use.
-   Each agent is a thread with its own runtime; the shared state lives in the Host, tied to the main runtime. */
+// The $262 object of test262. It exists only when the CLI gets --test262; nothing here is reachable in normal use.
+// Each agent is a thread with its own runtime; the shared state lives in the Host, tied to the main runtime.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
