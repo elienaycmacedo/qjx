@@ -1,0 +1,7 @@
+{
+  // what tsconfig.json extends: JSON with comments and trailing commas, as tsc reads it
+  "compilerOptions": {
+    "experimentalDecorators": true,
+    "useDefineForClassFields": false,
+  },
+}

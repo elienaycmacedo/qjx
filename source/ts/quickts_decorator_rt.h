@@ -650,3 +650,197 @@ static JSValue js_ts_decorators(JSContext *ctx)
     JS_FreeValue(ctx, state);
     return func;
 }
+
+/* The decorators of TypeScript before TC39's, see quickts_legacy.h */
+
+enum {
+    TS_LEGACY_FIELD,        /* __decorate(..., void 0) */
+    TS_LEGACY_METHOD,       /* __decorate(..., null): methods and accessors */
+    TS_LEGACY_CLASS,        /* C = __decorate(..., C) */
+};
+
+/* tsc's __param(index, decorator): (target, key) => decorator(target, key, index) */
+static JSValue js_ts_legacy_param(JSContext *ctx, JSValueConst this_val, int argc,
+                                  JSValueConst *argv, int magic, JSValueConst *data)
+{
+    JSValueConst args[3];
+    JSValue r;
+
+    args[0] = argc > 0 ? argv[0] : JS_UNDEFINED;
+    args[1] = argc > 1 ? argv[1] : JS_UNDEFINED;
+    args[2] = data[1];
+    r = JS_Call(ctx, data[0], JS_UNDEFINED, 3, args);
+    if (JS_IsException(r))
+        return r;
+    JS_FreeValue(ctx, r);
+    return JS_UNDEFINED;
+}
+
+/* object[name](args...) of a global object, or undefined when it is not a function */
+static JSValue ts_legacy_global_call(JSContext *ctx, JSValueConst object, const char *name,
+                                     int argc, JSValueConst *argv, bool *found)
+{
+    JSValue f, r;
+
+    *found = false;
+    if (!JS_IsObject(object))
+        return JS_UNDEFINED;
+    f = JS_GetPropertyStr(ctx, object, name);
+    if (JS_IsException(f))
+        return f;
+    if (!JS_IsFunction(ctx, f)) {
+        JS_FreeValue(ctx, f);
+        return JS_UNDEFINED;
+    }
+    *found = true;
+    r = JS_Call(ctx, f, object, argc, argv);
+    JS_FreeValue(ctx, f);
+    return r;
+}
+
+/* tsc's __decorate, with __param and __metadata: (decorators, parameters,
+   metadata, target, key, kind). parameters[i] >= 0 is the index of the
+   parameter of decorators[i]; metadata is key, value, key, value... for
+   Reflect.metadata. kind is TS_LEGACY_FIELD (desc void 0), TS_LEGACY_METHOD
+   (desc null) or TS_LEGACY_CLASS (only the class). */
+static JSValue js_ts_legacy_decorate(JSContext *ctx, JSValueConst this_val, int argc,
+                                     JSValueConst *argv)
+{
+    JSValueConst target = argv[3], key = argv[4];
+    JSValue global, reflect = JS_UNDEFINED, object = JS_UNDEFINED, list, desc = JS_UNDEFINED,
+        r = JS_UNDEFINED, v, d;
+    int64_t n_decs, n_meta, i, count = 0;
+    int kind, param;
+    bool found;
+
+    if (JS_ToInt32(ctx, &kind, argv[5]) || JS_GetLength(ctx, argv[0], &n_decs) ||
+        JS_GetLength(ctx, argv[2], &n_meta))
+        return JS_EXCEPTION;
+    list = JS_NewArray(ctx);
+    if (JS_IsException(list))
+        return list;
+    global = JS_GetGlobalObject(ctx);
+    reflect = JS_GetPropertyStr(ctx, global, "Reflect");
+    object = JS_GetPropertyStr(ctx, global, "Object");
+    JS_FreeValue(ctx, global);
+    if (JS_IsException(reflect) || JS_IsException(object))
+        goto fail;
+    for (i = 0; i < n_decs; i++) {
+        d = JS_GetPropertyInt64(ctx, argv[0], i);
+        if (JS_IsException(d))
+            goto fail;
+        v = JS_GetPropertyInt64(ctx, argv[1], i);
+        if (JS_IsException(v) || JS_ToInt32Free(ctx, &param, v)) {
+            JS_FreeValue(ctx, d);
+            goto fail;
+        }
+        if (param >= 0) {
+            JSValueConst data[2];
+            data[0] = d;
+            data[1] = js_int32(param);
+            v = JS_NewCFunctionData(ctx, js_ts_legacy_param, 2, 0, 2, data);
+            JS_FreeValue(ctx, d);
+            if (JS_IsException(v))
+                goto fail;
+            d = v;
+        }
+        if (JS_SetPropertyInt64(ctx, list, count++, d) < 0)
+            goto fail;
+    }
+    for (i = 0; i + 1 < n_meta; i += 2) {
+        JSValueConst args[2];
+        JSValue k = JS_GetPropertyInt64(ctx, argv[2], i), m;
+        if (JS_IsException(k))
+            goto fail;
+        m = JS_GetPropertyInt64(ctx, argv[2], i + 1);
+        if (JS_IsException(m)) {
+            JS_FreeValue(ctx, k);
+            goto fail;
+        }
+        args[0] = k;
+        args[1] = m;
+        v = ts_legacy_global_call(ctx, reflect, "metadata", 2, args, &found);
+        JS_FreeValue(ctx, k);
+        JS_FreeValue(ctx, m);
+        if (JS_IsException(v) || JS_SetPropertyInt64(ctx, list, count++, v) < 0)
+            goto fail;
+    }
+    if (kind == TS_LEGACY_CLASS) {
+        r = js_dup(target);
+    } else if (kind == TS_LEGACY_METHOD) {
+        JSValueConst args[2];
+        args[0] = target;
+        args[1] = key;
+        desc = ts_legacy_global_call(ctx, object, "getOwnPropertyDescriptor", 2, args, &found);
+        if (JS_IsException(desc))
+            goto fail;
+        r = js_dup(desc);
+    }
+    {
+        JSValueConst args[4];
+        args[0] = list;
+        args[1] = target;
+        args[2] = key;
+        args[3] = desc;
+        v = ts_legacy_global_call(ctx, reflect, "decorate", kind == TS_LEGACY_CLASS ? 2 : 4, args, &found);
+        if (JS_IsException(v))
+            goto fail;
+    }
+    if (found) {
+        JS_FreeValue(ctx, r);
+        r = v;
+    } else {
+        for (i = count - 1; i >= 0; i--) {
+            JSValueConst args[3];
+            int truthy;
+            d = JS_GetPropertyInt64(ctx, list, i);
+            if (JS_IsException(d))
+                goto fail;
+            if (!JS_ToBool(ctx, d)) {
+                JS_FreeValue(ctx, d);
+                continue;
+            }
+            if (kind == TS_LEGACY_CLASS) {
+                args[0] = r;
+                v = JS_Call(ctx, d, JS_UNDEFINED, 1, args);
+            } else {
+                args[0] = target;
+                args[1] = key;
+                args[2] = r;
+                v = JS_Call(ctx, d, JS_UNDEFINED, 3, args);
+            }
+            JS_FreeValue(ctx, d);
+            if (JS_IsException(v))
+                goto fail;
+            truthy = JS_ToBool(ctx, v);
+            if (truthy) {
+                JS_FreeValue(ctx, r);
+                r = v;
+            } else {
+                JS_FreeValue(ctx, v);
+            }
+        }
+    }
+    if (kind != TS_LEGACY_CLASS && JS_ToBool(ctx, r)) {
+        JSValueConst args[3];
+        args[0] = target;
+        args[1] = key;
+        args[2] = r;
+        v = ts_legacy_global_call(ctx, object, "defineProperty", 3, args, &found);
+        if (JS_IsException(v))
+            goto fail;
+        JS_FreeValue(ctx, v);
+    }
+    JS_FreeValue(ctx, list);
+    JS_FreeValue(ctx, desc);
+    JS_FreeValue(ctx, reflect);
+    JS_FreeValue(ctx, object);
+    return r;
+fail:
+    JS_FreeValue(ctx, list);
+    JS_FreeValue(ctx, desc);
+    JS_FreeValue(ctx, reflect);
+    JS_FreeValue(ctx, object);
+    JS_FreeValue(ctx, r);
+    return JS_EXCEPTION;
+}

@@ -1181,6 +1181,7 @@ struct JSModuleDef {
     bool resolved;
     bool func_created;
     bool ts; /* compiled from TypeScript: its imports of types are erased */
+    bool ts_metadata; /* with emitDecoratorMetadata, which may name an import of a type */
     JSModuleStatus status : 8;
     /* temp use during js_module_link() & js_module_evaluate() */
     int dfs_index, dfs_ancestor_index;
@@ -19441,6 +19442,7 @@ typedef enum {
     /* new ones at the end: the numbers are in the saved bytecode */
     OP_SPECIAL_OBJECT_STRICT, /* undefined, the next opcodes are strict */
     OP_SPECIAL_OBJECT_SLOPPY,
+    OP_SPECIAL_OBJECT_TS_DECORATE, /* __decorate, see quickts_legacy.h */
 } OPSpecialObjectEnum;
 
 #include "quickts_decorator_rt.h"
@@ -19928,6 +19930,11 @@ static JSValue js_call_frame(JSContext *caller_ctx, JSValueConst func_obj,
                     break;
                 case OP_SPECIAL_OBJECT_DECORATORS:
                     *sp++ = js_ts_decorators(ctx);
+                    if (unlikely(JS_IsException(sp[-1])))
+                        goto exception;
+                    break;
+                case OP_SPECIAL_OBJECT_TS_DECORATE:
+                    *sp++ = JS_NewCFunction(ctx, js_ts_legacy_decorate, "__decorate", 6);
                     if (unlikely(JS_IsException(sp[-1])))
                         goto exception;
                     break;
@@ -24347,6 +24354,18 @@ typedef struct JSToken {
     } u;
 } JSToken;
 
+typedef struct JSParsePos {
+    int last_line_num;
+    int last_col_num;
+    int line_num;
+    int col_num;
+    bool got_lf;
+    const uint8_t *ptr;
+    const uint8_t *line_start;
+    const uint8_t *eol;
+    const uint8_t *mark;
+} JSParsePos;
+
 typedef struct JSParseState {
     JSContext *ctx;
     int last_line_num;  /* line number of last token */
@@ -24392,6 +24411,10 @@ typedef struct JSParseState {
     bool allow_html_comments;
     bool ts;
     bool ts_declaration; /* a .d.ts file: only types, see ts_skip_declaration_file */
+    bool ts_legacy_decorators; /* experimentalDecorators, see quickts_legacy.h */
+    bool ts_decorator_metadata; /* emitDecoratorMetadata, idem */
+    bool ts_assign_fields; /* useDefineForClassFields: false */
+    bool ts_loose_nulls; /* strictNullChecks: false, for the metadata */
     bool jsx;
     TSJsxOptions jsx_opt; /* see quickts_jsx.h */
     int ts_quiet;
@@ -24418,6 +24441,10 @@ typedef struct JSParseState {
     bool ts_decorator_expr; /* the next postfix expression is a decorator */
     bool ts_class_decorated; /* the array of decorators of the next class is
                                 on the stack */
+    struct TSLegacy *ts_legacy; /* the class whose legacy decorators are kept,
+                                   see quickts_legacy.h */
+    bool ts_legacy_class; /* the next class has legacy decorators, at: */
+    JSParsePos ts_legacy_pos;
     bool ts_key_is_number; /* the last property name was a number literal */
     double ts_number_key;
     JSFunctionDef *ts_ns_decl; /* body of the namespace whose `export let`
@@ -27374,17 +27401,6 @@ static int __exception js_parse_property_name(JSParseState *s,
     return -1;
 }
 
-typedef struct JSParsePos {
-    int last_line_num;
-    int last_col_num;
-    int line_num;
-    int col_num;
-    bool got_lf;
-    const uint8_t *ptr;
-    const uint8_t *line_start;
-    const uint8_t *eol;
-    const uint8_t *mark;
-} JSParsePos;
 
 static int js_parse_get_pos(JSParseState *s, JSParsePos *sp)
 {
@@ -27985,6 +28001,7 @@ static __exception int js_parse_class_default_ctor(JSParseState *s,
 
 
 #include "quickts_decorator.h"
+#include "quickts_legacy.h"
 
 static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
                                       JSParseExportEnum export_flag)
@@ -27996,7 +28013,7 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
     JSFunctionDef *method_fd, *ctor_fd;
     int class_name_var_idx, prop_type, ctor_cpool_offset;
     int class_flags = 0, i, define_class_offset;
-    bool is_static, is_private, is_strict_mode, strict_region;
+    bool is_static, is_private, is_strict_mode, strict_region, assign;
     const uint8_t *class_start_ptr = s->token.ptr;
     int class_line = s->token.line_num, class_col = s->token.col_num;
     const uint8_t *start_ptr;
@@ -28005,13 +28022,24 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
     JSAtom accessor_name = JS_ATOM_NULL;
     int accessor_count = 0;
     /* see quickts_hoist.h */
-    bool movable = !is_class_expr && !s->ts_class_decorated && ts_at_hoist_level(s);
+    bool movable = !is_class_expr && !s->ts_class_decorated && !s->ts_legacy_class && ts_at_hoist_level(s);
     int move_start = fd->byte_code.size;
+    TSLegacy lg = { .current = -1, .last = -1 };
+    JSParsePos lg_sig;
+    struct TSLegacy *saved_legacy = s->ts_legacy;
 
     if (movable)
         emit_source_loc(s);
     deco.class_decorated = s->ts_class_decorated;
     s->ts_class_decorated = false;
+    if (s->ts_legacy_decorators) {
+        lg.fd = fd;
+        if (ts_legacy_add_member(s, &lg, TS_LEGACY_CLASS, false) < 0 ||
+            (s->ts_legacy_class && ts_legacy_add_run(s, &lg, &s->ts_legacy_pos, 0, -1)))
+            goto fail;
+        s->ts_legacy = &lg;
+    }
+    s->ts_legacy_class = false;
 
     /* classes are parsed and executed in strict mode */
     is_strict_mode = fd->is_strict_mode;
@@ -28118,8 +28146,16 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
             continue;
         }
         deco.member = -1;
-        if (s->token.val == '@' && ts_deco_begin_member(s, &deco))
-            goto fail;
+        if (lg.pending)
+            ts_legacy_drop_pending(&lg);
+        if (s->token.val == '@') {
+            if (lg.fd) {
+                if (ts_legacy_member_decorators(s, &lg))
+                    goto fail;
+            } else if (ts_deco_begin_member(s, &deco)) {
+                goto fail;
+            }
+        }
         const uint8_t *member_start = s->token.ptr;
         bool is_decorated = deco.member >= 0, is_accessor = false;
         if (is_decorated)
@@ -28212,7 +28248,7 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
                 continue;
             }
             /* a decorated field exists, even if it is `declare`d */
-            r = ts_try_skip_member_signature(s, is_decorated, member_start);
+            r = ts_try_skip_member_signature(s, is_decorated || lg.pending, member_start);
             if (r < 0)
                 goto fail;
             if (r > 0) {
@@ -28231,6 +28267,8 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
             if (name == JS_ATOM_NULL)
                 movable = false;
         }
+        if (lg.fd)
+            js_parse_get_pos(s, &lg_sig);
         is_private = prop_type & PROP_TYPE_PRIVATE;
         prop_type &= ~PROP_TYPE_PRIVATE;
         if (s->ts) {
@@ -28244,6 +28282,23 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
             }
         }
 
+        if (lg.fd) {
+            bool is_ctor = name == JS_ATOM_constructor && !is_static && prop_type == PROP_TYPE_IDENT &&
+                s->token.val == '(';
+            if (ts_legacy_member(s, &lg, name, !(prop_type == PROP_TYPE_IDENT && s->token.val != '('),
+                                 is_static, is_private, is_ctor))
+                goto fail;
+            if (lg.last >= 0) {
+                TSLegacyMember *m = &lg.members[lg.last];
+                m->sig = lg_sig;
+                m->sub = prop_type == PROP_TYPE_GET ? TS_SUB_GETTER : prop_type == PROP_TYPE_SET ? TS_SUB_SETTER :
+                    prop_type == PROP_TYPE_IDENT && s->token.val != '(' ? TS_SUB_FIELD : TS_SUB_METHOD;
+                m->is_async = prop_type == PROP_TYPE_ASYNC || prop_type == PROP_TYPE_ASYNC_STAR;
+            } else if (is_ctor) {
+                lg.has_ctor = true;
+                lg.ctor_sig = lg_sig;
+            }
+        }
         if ((name == JS_ATOM_constructor && !is_static &&
              prop_type != PROP_TYPE_IDENT) ||
             (name == JS_ATOM_prototype && is_static) ||
@@ -28427,6 +28482,11 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
                 emit_atom(s, class_name);
                 emit_u16(s, s->cur_func->scope_level);
             }
+            /* useDefineForClassFields: false, as tsc emits it: `this.x = v`
+               in place of a definition, and nothing without a value */
+            assign = s->ts_assign_fields && !is_private && !is_accessor && !is_decorated;
+            if (assign)
+                emit_op(s, OP_dup);
 
             if (name == JS_ATOM_NULL) {
                 emit_op(s, OP_scope_get_var);
@@ -28443,6 +28503,15 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
             if (is_accessor && accessor_name == JS_ATOM_NULL)
                 ts_deco_get(s, &deco, deco.member, TS_REC_KEY);
 
+            if (assign && s->token.val != '=') {
+                if (name == JS_ATOM_NULL)
+                    emit_op(s, OP_drop);
+                emit_op(s, OP_drop);
+                s->cur_func = s->cur_func->parent;
+                if (js_parse_expect_semi(s))
+                    goto fail;
+                goto member_done;
+            }
             if (s->token.val == '=') {
                 int value_start = s->cur_func->byte_code.size;
                 if (next_token(s))
@@ -28466,6 +28535,13 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
                 ts_deco_call(s, &deco, TS_DECO_INIT, deco.member, true);
             if (is_private) {
                 emit_op(s, OP_define_private_field);
+            } else if (assign) {
+                if (name == JS_ATOM_NULL) {
+                    emit_op(s, OP_put_array_el);
+                } else {
+                    emit_op(s, OP_put_field);
+                    emit_atom(s, name);
+                }
             } else if (name == JS_ATOM_NULL) {
                 emit_op(s, OP_define_array_el);
                 emit_op(s, OP_drop);
@@ -28560,6 +28636,9 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
         js_parse_error_expected(s, "\"}\"");
         goto fail;
     }
+    if (lg.pending)
+        ts_legacy_drop_pending(&lg);
+    s->ts_legacy = saved_legacy;
 
     if (!ctor_fd) {
         if (js_parse_class_default_ctor(s, class_flags & JS_DEFINE_CLASS_HAS_HERITAGE, &ctor_fd))
@@ -28647,6 +28726,19 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
 
     ts_deco_end_class(s, &deco);
 
+    if (lg.run_count && class_name != JS_ATOM_NULL) {
+        /* the decorators see the class by its name, as after the class in
+           tsc; the decorators of the class change it below */
+        emit_op(s, OP_dup);
+        emit_op(s, OP_scope_put_var_init);
+        emit_atom(s, class_name);
+        emit_u16(s, fd->scope_level);
+    }
+    if (lg.fd && ts_legacy_emit(s, &lg))
+        goto fail;
+    if (lg.run_count)
+        movable = false;
+
     if (class_name != JS_ATOM_NULL) {
         /* store the class name in the scoped class name variable (it
            is independent from the class statement variable
@@ -28688,6 +28780,7 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
         goto fail;
 
     ts_deco_free(ctx, &deco);
+    ts_legacy_free(ctx, &lg);
     JS_FreeAtom(ctx, class_name);
     JS_FreeAtom(ctx, class_var_name);
     fd->is_strict_mode = is_strict_mode;
@@ -28695,6 +28788,9 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
         fd->sloppy_class--;
     return 0;
  fail:
+    s->ts_legacy = saved_legacy;
+    s->ts_legacy_class = false;
+    ts_legacy_free(ctx, &lg);
     ts_deco_free(ctx, &deco);
     JS_FreeAtom(ctx, accessor_name);
     JS_FreeAtom(ctx, name);
@@ -30467,9 +30563,16 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                         emit_atom(s, JS_ATOM_this);
                         emit_u16(s, 0);
 
-                        ts_emit_param_fields(s);
-                        emit_class_field_init(s);
-                        ts_emit_param_props(s);
+                        if (s->ts_assign_fields) {
+                            /* useDefineForClassFields: false, as tsc: the
+                               parameters first, then the fields */
+                            ts_emit_param_props(s);
+                            emit_class_field_init(s);
+                        } else {
+                            ts_emit_param_fields(s);
+                            emit_class_field_init(s);
+                            ts_emit_param_props(s);
+                        }
                     } else if (call_type == FUNC_CALL_NEW) {
                         /* obj func array -> func obj array */
                         emit_op(s, OP_perm3);
@@ -30520,9 +30623,16 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                         emit_atom(s, JS_ATOM_this);
                         emit_u16(s, 0);
 
-                        ts_emit_param_fields(s);
-                        emit_class_field_init(s);
-                        ts_emit_param_props(s);
+                        if (s->ts_assign_fields) {
+                            /* useDefineForClassFields: false, as tsc: the
+                               parameters first, then the fields */
+                            ts_emit_param_props(s);
+                            emit_class_field_init(s);
+                        } else {
+                            ts_emit_param_fields(s);
+                            emit_class_field_init(s);
+                            ts_emit_param_props(s);
+                        }
                     } else if (call_type == FUNC_CALL_NEW) {
                         emit_op(s, OP_call_constructor);
                         emit_u16(s, arg_count);
@@ -35248,10 +35358,13 @@ static int js_inner_module_linking(JSContext *ctx, JSModuleDef *m,
 
                 ret = js_resolve_export(ctx, &res_m,
                                         &res_me, m1, mi->import_name);
-                if (ret == JS_RESOLVE_RES_NOT_FOUND && m->ts && m1->ts) {
+                if (ret == JS_RESOLVE_RES_NOT_FOUND && m->ts && (m1->ts || m->ts_metadata)) {
                     /* TypeScript that imports from TypeScript a name that is
                        not exported: a type, erased from both (tsc erases an
-                       import used only as a type, even by `export default`) */
+                       import used only as a type, even by `export default`).
+                       With emitDecoratorMetadata, the type of a decorated
+                       member may name the import of a type from JavaScript
+                       too: there it is undefined, and its metadata Object */
                     var_ref = js_create_module_var(ctx, false);
                     if (!var_ref)
                         goto fail;
@@ -37021,7 +37134,7 @@ static __exception int js_parse_export(JSParseState *s)
     }
 
     if (s->token.val == '@') {
-        if (s->ts_class_decorated)
+        if (s->ts_class_decorated || s->ts_legacy_class)
             return js_parse_error(s, "decorators go before or after 'export', not both");
         if (ts_parse_class_decorators(s))
             return -1;
@@ -37510,7 +37623,7 @@ static __exception int js_parse_source_element(JSParseState *s)
             s->esm = true;
             if (js_parse_export(s))
                 return -1;
-            if (s->ts_class_decorated)
+            if (s->ts_class_decorated || s->ts_legacy_class)
                 return js_parse_error(s, "a class is expected after a decorator");
             return 0;
         }
@@ -42604,8 +42717,10 @@ static __exception int js_parse_function_decl2(JSParseState *s,
                  func_type == JS_PARSE_FUNC_SETTER ||
                  func_type == JS_PARSE_FUNC_CLASS_CONSTRUCTOR ||
                  func_type == JS_PARSE_FUNC_DERIVED_CLASS_CONSTRUCTOR) &&
-                (ts_skip_param_decorators(s) ||
-                 ts_erased(s, deco_start, "")))
+                (s->ts_legacy_decorators ?
+                 ts_legacy_param(s, fd, func_type == JS_PARSE_FUNC_CLASS_CONSTRUCTOR ||
+                                 func_type == JS_PARSE_FUNC_DERIVED_CLASS_CONSTRUCTOR) :
+                 (ts_skip_param_decorators(s) || ts_erased(s, deco_start, ""))))
                 goto fail;
             if (ts_param_modifiers(s) > 0)
                 is_param_prop = true;
@@ -42806,10 +42921,18 @@ static __exception int js_parse_function_decl2(JSParseState *s,
         /* they are only known now, but go before the initializers */
         int pos = fd->byte_code.size;
         fd->param_loc_count = 0; /* the code moves */
-        ts_emit_param_fields(s);
-        if (ts_move_code_to_end(s, fields_pos, pos))
-            goto fail;
-        ts_emit_param_props(s);
+        if (s->ts_assign_fields) {
+            /* useDefineForClassFields: false, as tsc: `this.x = x` and
+               then the fields */
+            ts_emit_param_props(s);
+            if (ts_move_code_to_end(s, fields_pos, pos))
+                goto fail;
+        } else {
+            ts_emit_param_fields(s);
+            if (ts_move_code_to_end(s, fields_pos, pos))
+                goto fail;
+            ts_emit_param_props(s);
+        }
     }
 
     /* generator function: yield after the parameters are evaluated */
@@ -43224,6 +43347,10 @@ static JSValue js_eval_source(JSContext *ctx, JSValueConst this_obj,
     s->cjs = pcjs && *pcjs != TS_CJS_ESM ? *pcjs : TS_CJS_NONE;
     s->ts = (flags & JS_EVAL_FLAG_TYPESCRIPT) != 0;
     s->ts_declaration = s->ts && (flags & JS_EVAL_FLAG_TS_DECLARATION) != 0;
+    s->ts_legacy_decorators = s->ts && (flags & JS_EVAL_FLAG_TS_LEGACY_DECORATORS) != 0;
+    s->ts_decorator_metadata = s->ts_legacy_decorators && (flags & JS_EVAL_FLAG_TS_DECORATOR_METADATA) != 0;
+    s->ts_assign_fields = s->ts && (flags & JS_EVAL_FLAG_TS_ASSIGN_CLASS_FIELDS) != 0;
+    s->ts_loose_nulls = s->ts && (flags & JS_EVAL_FLAG_TS_LOOSE_NULLS) != 0;
     s->jsx = (flags & JS_EVAL_FLAG_JSX) != 0;
     s->jsx_opt.dev = (flags & JS_EVAL_FLAG_JSX_DEV) != 0;
     skip_shebang(&s->buf_ptr, s->buf_end);
@@ -43255,6 +43382,7 @@ static JSValue js_eval_source(JSContext *ctx, JSValueConst this_obj,
             if (!m)
                 return JS_EXCEPTION;
             m->ts = s->ts;
+            m->ts_metadata = s->ts_decorator_metadata;
             is_strict_mode = true;
         }
     }

@@ -40,6 +40,7 @@
 #include "quickjs-libc.h"
 #include "host.h"
 #include "paths.h"
+#include "tsconfig.h"
 
 #ifdef QJS_USE_MIMALLOC
 #include <mimalloc.h>
@@ -259,6 +260,11 @@ static const char jsx_runtime[] =
     "  return e;\n"
     "}\n"
     "export default { createElement, Fragment };\n";
+
+int qjs_tsconfig(const char *name)
+{
+    return packed_count && find_packed(name) ? 0 : tsc_file_flags(name);
+}
 
 static bool file_exists(const char *name)
 {

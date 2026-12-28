@@ -100,6 +100,10 @@ for (const v of ["qjx", "qjs"]) {
   c("-c with two types", ["-c", "ts.ts", "-o", join(tmp, v + "-no.exe")], "", { code: 1, error: /two different types/ });
   c("repl --ts", ["--ts", "-i"], "8\n", { input: "let n: number = 8\nn as number\n" });
   c(".cts with import and export", ["esm.cts"], "42\n"); c(".cts without them", ["script.cts"], "3 undefined\n");
+  c("legacy decorators, metadata and assigned fields from tsconfig.json", [join("legacy", "decorators.ts")],
+    "run design:returntype Boolean\nrun design:paramtypes String,Number\nrun design:type Function\narg run 0\nmethod run desc\n" +
+    "value design:type Object\nfield value none\nmake design:returntype C\nmake design:paramtypes \nmake design:type Function\n" +
+    "static make desc\nclass design:paramtypes Service,Number\nctor undefined 0\nclass C none\nsetter 1\ntrue \n");
   c("declaration file", ["decl.d.ts"], ""); c("types from a declaration file", ["decl-use.ts"], "leaf null\n");
   c("std.evalScript with a file name", ["-e", "import * as std from 'qjs:std'; print(std.evalScript('let a: number = 6; a * 7', { filename: 'a.ts' })); print(typeof std.evalScript('export const x: number;', { filename: 'a.d.ts', compile_only: true, compile_module: true })); try { std.evalScript('let a: number', { filename: 'a.js' }) } catch (e) { print(e.name, /a\\.js:1:6/.test(e.stack)) }"], "42\nunknown\nSyntaxError true\n");
   queue.push((async () => {   // -c
