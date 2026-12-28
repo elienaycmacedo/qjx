@@ -211,6 +211,7 @@ typedef struct JSThreadState {
     bool can_js_os_poll;
     bool finish; /* see js_std_set_finish_turn() */
     bool failed; /* with 'finish': there was an error, the program is ending */
+    int64_t failed_time; /* when 'failed' was set, in ms: see js_turn_end() */
     bool closing; /* js_std_free_handlers() was called */
     bool exiting; /* in a worker: std.exit() was called */
     bool json_default_only; /* see js_std_set_json_default_only() */
@@ -3219,6 +3220,13 @@ static bool js_has_live_ports(JSThreadState *ts)
 
 static void js_std_report_rejections(JSContext *ctx, JSThreadState *ts);
 
+static void js_std_set_failed(JSThreadState *ts)
+{
+    if (!ts->failed)
+        ts->failed_time = js__hrtime_ms();
+    ts->failed = true;
+}
+
 /* With 'finish', between two turns: true if the program ends here. */
 static bool js_turn_end(JSContext *ctx, JSThreadState *ts, int *min_delay)
 {
@@ -3226,7 +3234,7 @@ static bool js_turn_end(JSContext *ctx, JSThreadState *ts, int *min_delay)
 
     if (!list_empty(&ts->rejected_promise_list)) {
         js_std_report_rejections(ctx, ts);
-        ts->failed = true;
+        js_std_set_failed(ts);
     }
     if (!ts->failed)
         return false;
@@ -3234,6 +3242,16 @@ static bool js_turn_end(JSContext *ctx, JSThreadState *ts, int *min_delay)
         JSOSTimer *th = list_entry(el, JSOSTimer, link);
         if (th->immediate && !th->unref) {
             *min_delay = 0;
+            return false;
+        }
+    }
+    /* A timer that was due by the time of the error, give or take the
+       millisecond that js__hrtime_ms() rounds away, still runs: two timers
+       made one after the other can land on two milliseconds. */
+    list_for_each(el, &ts->os_timers) {
+        JSOSTimer *th = list_entry(el, JSOSTimer, link);
+        if (!th->immediate && !th->unref && th->timeout <= ts->failed_time + 1) {
+            *min_delay = (int)max_int64(th->timeout - (int64_t)js__hrtime_ms(), 0);
             return false;
         }
     }
@@ -5671,7 +5689,7 @@ static bool js_std_failed(JSContext *ctx, JSThreadState *ts)
     if (!ts->finish || ts->exiting || !JS_HasException(ctx))
         return false;
     js_std_dump_error(ctx);
-    ts->failed = true;
+    js_std_set_failed(ts);
     return true;
 }
 
