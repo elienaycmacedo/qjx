@@ -8,6 +8,7 @@ Sources from other projects that the build uses but this repository does not kee
 ```sh
 curl -LO https://github.com/unicode-org/icu/releases/download/release-79.1/icu4c-79.1-sources.tgz
 tar xzf icu4c-79.1-sources.tgz -C vendor
+rm icu4c-79.1-sources.tgz
 zig build -Dicu=vendor/icu/source
 ```
 
