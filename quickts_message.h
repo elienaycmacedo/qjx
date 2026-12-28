@@ -838,8 +838,8 @@ static bool js_throw_not_object(JSContext *ctx, JSNoteKind kind, JSValueConst va
     return true;
 }
 
-/* the callee of a call, alone: as in Bun, a literal that became void 0, !0
-   or !1 keeps the parentheses that it has in the call, (void 0)() */
+// The callee of a call, alone: as in Bun, a literal that became void 0, !0
+// or !1 keeps the parentheses that it has in the call, (void 0)().
 static void js_put_callee(JSContext *ctx, DynBuf *out, JSExprText *e)
 {
     size_t at = out->size, n;
