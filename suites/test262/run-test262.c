@@ -1771,6 +1771,8 @@ int run_test_buf(ThreadLocalStorage *tls, const char *filename, char *harness,
     JS_SetDumpFlags(rt, JS_DUMP_LEAKS);
     JS_SetRuntimeOpaque(rt, tls);
     js_std_init_handlers(rt);
+    /* test262 follows the specification: a JSON module exports only "default" */
+    js_std_set_json_default_only(rt, true);
     ctx = JS_NewCustomContext(rt);
     if (ctx == NULL) {
         JS_FreeRuntime(rt);
