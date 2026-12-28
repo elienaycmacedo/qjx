@@ -1,22 +1,44 @@
-// Tests of qjx (with Intl) and qjs (without Intl): bun --no-install suites/cli/run.js [qjx|qjs] [folder of the executables]. The reference is Bun 1.5.0, whose output is kept in bun/.
-import { slot } from "./limits.js";
-import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
-const here = import.meta.dir, BIN = resolve(process.argv[3] ?? join(here, "../../binary")), WIN = process.platform === "win32", EXE = WIN ? ".exe" : "", tmp = join(here, ".tmp"); mkdirSync(tmp, { recursive: true });
-const only = process.argv[2]; let failed = 0, n = 0; const queue = [];
-async function run(exe, args, input) {
-  const p = Bun.spawn([exe, ...args], { cwd: here, stdin: input === undefined ? "ignore" : new Blob([input]), stdout: "pipe", stderr: "pipe" }), t = setTimeout(() => p.kill(), 20000);
-  const [o, e, c] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]); clearTimeout(t); return { o: o.replaceAll("\r\n", "\n"), e: e.replaceAll("\r\n", "\n"), c };
+// Tests of qjx (with Intl) and qjs (without Intl), run by qjx itself: binary/qjx suites/cli/run.js [qjx|qjs] [folder of the executables].
+// The expected output of the files in bun-files.js is Bun 1.5.0's, kept in bun/ and written again by bun-refs.js.
+import * as std from "qjs:std";
+import * as os from "qjs:os";
+import { BUN } from "./bun-files.js";
+const WIN = os.platform === "win32", sep = WIN ? "\\" : "/", EXE = WIN ? ".exe" : "";
+const join = (...parts) => parts.join(sep), exists = p => os.stat(p)[1] === 0, sleep = ms => new Promise(r => setTimeout(r, ms));
+const mkdirSync = p => { let at = null; for (const s of p.split(/[\\/]/)) { at = at === null ? s || sep : at.endsWith(sep) ? at + s : at + sep + s; if (s && !exists(at)) os.mkdir(at); } };
+const rmSync = p => { if (os.remove(p) < 0 && exists(p)) throw Error("could not remove " + p); };
+const here = import.meta.dirname, BIN = os.realpath(scriptArgs[2] ?? join(here, "..", "..", "binary"))[0], tmp = join(here, ".tmp"); mkdirSync(tmp);
+const only = scriptArgs[1]; let failed = 0, n = 0, files = 0; const queue = [];
+// At most 3 processes at a time, in order of arrival.
+let active = 0; const waiting = [];
+async function slot(fn) { if (active >= 3) await new Promise(r => waiting.push(r)); active++; try { return await fn(); } finally { active--; waiting.shift()?.(); } }
+// Runs a program with its output in files, which are read once it ends; ends it after 20 seconds.
+async function run(exe, args, input, cwd = here) {
+  const k = files++, name = s => join(tmp, `run-${k}.${s}`), fds = [];
+  try {
+    std.writeFile(name("in"), input ?? "");
+    for (const s of ["in", "out", "err"]) fds.push(os.open(name(s), s === "in" ? os.O_RDONLY : os.O_WRONLY | os.O_CREAT | os.O_TRUNC));
+    const pid = os.exec([exe, ...args], { block: false, cwd, stdin: fds[0], stdout: fds[1], stderr: fds[2] });
+    for (const fd of fds.splice(0)) os.close(fd);
+    let c = null;
+    for (let t = Date.now(); c === null; await sleep(5)) {
+      const [ret, status] = os.waitpid(pid, os.WNOHANG);
+      if (ret === pid) c = status & 0x7f ? -(status & 0x7f) : (status >> 8) & 0xff;
+      else if (Date.now() - t > 20000) { os.kill(pid, os.SIGTERM ?? 15); t = Infinity; }
+    }
+    const text = s => (std.loadFile(name(s)) ?? "").replaceAll("\r\n", "\n");
+    return { o: text("out"), e: text("err"), c };
+  } finally {
+    for (const fd of fds) os.close(fd);
+    for (const s of ["in", "out", "err"]) os.remove(name(s));
+  }
 }
 const addCase = (name, exe, args, expected, { code = 0, error, input } = {}) => queue.push(slot(async () => {
   const r = await run(exe, args, input); n++;
-  if (r.o === expected && r.c === code && (error ? error.test(r.e) : !r.e)) return;
+  if ([].concat(expected).includes(r.o) && r.c === code && (error ? error.test(r.e) : !r.e)) return;
   failed++; console.log(`FAILED ${name}\n  code ${r.c}\n  output ${JSON.stringify(r.o)}\n  expected ${JSON.stringify(expected)}\n  error ${r.e.slice(0, 400)}`);
 }));
-const BUN = ["timers.js", "spread.js", "copy-getter.js", "order.ts", "cyclea.mjs", "show.js", "jsclassic.js", "immediate.js", "immediate2.js", "immediate3.js", "stack.mjs", "dir.js", "trace.js", "cancelled.js", "revoked-proxy.js", "labels.js", "using.js", "iterators.js", "console.js", "immediate4.js", "tag.js", "number.js", "consume.js", "table.js", "column.js", "uppercase.MJS", "names.js", "pattern.js", "call.js", "meta ç #1%.mjs", "jsxpos.jsx"], fromBun = {};
-// The expected output of each file in BUN, as Bun 1.5.0 prints it, is kept in bun/ so that the tests do not depend on how Bun schedules or caches. QJX_BUN_REFRESH=1 writes it again with the Bun that runs this script.
-const REF = join(here, "bun"), REFRESH = process.env.QJX_BUN_REFRESH === "1"; if (REFRESH) mkdirSync(REF, { recursive: true });
-for (const f of BUN) { const ref = join(REF, f + ".txt"); if (REFRESH) await Bun.write(ref, (await run(process.execPath, ["--no-install", f])).o.replaceAll(import.meta.dir + sep, "")); fromBun[f] = await Bun.file(ref).text(); }
+const fromBun = {}; for (const f of BUN) fromBun[f] = std.loadFile(join(here, "bun", f + ".txt"));
 const CLONE = `DataCloneError DataCloneError DataCloneError DataCloneError DataCloneError RangeError\n` + [["base", "Error", "e"], ["type", "TypeError", "t"], ["agg", "Error", "a"], ["sub", "Error", "s"], ["nomsg", "Error"], ["empty", "RangeError"], ["objmsg", "Error", "conv"], ["getmsg", "Error"], ["nullproto", "Error", "p"], ["nm", "SyntaxError", "nm"]].map(([k, t, m]) => { const s = `${t} ${t} ${m ?? ""} ${m === undefined ? "stack" : "message,stack"} string true undefined undefined`; return `${k} ${s} | ${s}\n`; }).join("") + "same true true\n";
 const CONSUME2 = "MapIterator { \n  [ 1, 2 ],\n} MapIterator { \n  [ 1, 2 ],\n}\n[\n  SetIterator { \n    \"a\",\n  }, SetIterator { \n    \"a\",\n  }\n]\n{\n  s: SetIterator { \n    \"a\",\n  },\n} SetIterator { \n  \"a\",\n}\nMapIterator { \n  [ 1, 2 ],\n} MapIterator { \n  [ 1, 2 ],\n}\n┌───┬────────┐\n│   │ Values │\n├───┼────────┤\n│ 0 │ a      │\n└───┴────────┘\n┌───┬────────┐\n│   │ Values │\n├───┼────────┤\n│ 0 │ a      │\n└───┴────────┘\n[\n  [ 1, 2 ]\n] [ \"a\" ] MapIterator { } SetIterator { }\n";
 const TS = "3 4 Blue 5 z naïve 2 olé 4\n9 true true\n9\n", JSX = '"x" k 3 1 true\n';
@@ -78,11 +100,11 @@ for (const v of ["qjx", "qjs"]) {
   queue.push((async () => {   // -c
     for (const [file, expected] of [["bundle.ts", TS], ["jsx.tsx", JSX], ["args.js", `2 ${v}-args.js.exe one\n`], ["source.jsx", 0]]) {
       const out = join(tmp, `${v}-${file}.exe`); addCase(`${v} -c ${file}`, q, ["-c", file, "-o", out], ""); await queue.at(-1);
-      if (!existsSync(out)) continue;
-      const r = await slot(async () => { const p = Bun.spawn([out, "one"], { cwd: tmp, stdout: "pipe", stderr: "pipe" }); const r = [await new Response(p.stdout).text(), await new Response(p.stderr).text()]; await p.exited; return r; }); n++;
-      if (r[0].replaceAll("\r\n", "\n") !== expected && expected || r[1] || !r[0]) { failed++; console.log(`FAILED ${v} program from -c ${file}`, r); } for (let k = 0; ; k++) try { rmSync(out); break; } catch (e) { if (k > 20) throw e; await Bun.sleep(200); }
+      if (!exists(out)) continue;
+      const r = await slot(async () => { const r = await run(out, ["one"], undefined, tmp); return [r.o, r.e]; }); n++;
+      if (r[0].replaceAll("\r\n", "\n") !== expected && expected || r[1] || !r[0]) { failed++; console.log(`FAILED ${v} program from -c ${file}`, r); } for (let k = 0; ; k++) try { rmSync(out); break; } catch (e) { if (k > 20) throw e; await sleep(200); }
     }
   })());
 }
 for (let i = 0; i < queue.length; i++) await queue[i];
-console.log(`${n - failed} of ${n} pass`); process.exit(failed ? 1 : 0);
+console.log(`${n - failed} of ${n} pass`); std.exit(failed ? 1 : 0);

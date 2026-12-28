@@ -1,5 +1,5 @@
 # qjx CI: builds qjs and qjx the way they ship (Zig, with ICU for qjx) and runs
-# the command line tests against Bun 1.5.0, plus the engine's C API and
+# the command line tests with qjx itself, plus the engine's C API and
 # quickjs-ng tests.
 name: ci
 
@@ -33,9 +33,6 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.17.1
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.5.0
       - name: Restore ICU 79.1
         id: icu
         uses: actions/cache@v6
@@ -53,7 +50,7 @@ jobs:
       - name: Build
         run: zig build -Dicu=icu/source
       - name: Test
-        run: bun --no-install suites/cli/run.js
+        run: ./binary/qjx suites/cli/run.js
 
   engine:
     name: engine tests
