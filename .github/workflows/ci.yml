@@ -1,5 +1,6 @@
 # qjx CI: builds qjs and qjx the way they ship (Zig, with ICU for qjx) and runs
-# the command line tests against Bun 1.5.0, plus the quickjs-ng engine tests.
+# the command line tests against Bun 1.5.0, plus the engine's C API and
+# quickjs-ng tests.
 name: ci
 
 on:
@@ -55,14 +56,16 @@ jobs:
         run: bun --no-install qjx/tests/run.js
 
   engine:
-    name: quickjs-ng tests
+    name: engine tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - name: Build
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-          cmake --build build --target run-test262 -j
+          cmake --build build --target run-test262 api-test -j
+      - name: C API tests
+        run: build/api-test
       - name: Test
         # run-test262 exits with 0 even when a test fails, so any line other
         # than the excluded files and the summary counts as a failure.
