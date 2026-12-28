@@ -52,11 +52,25 @@ jobs:
       - name: Test
         run: ./binary/qjx suites/cli/run.js
       - name: Build the suites
-        run: zig build suites
+        # with ICU, run-test262 has Intl and Temporal and runs test262 whole
+        run: zig build suites -Dicu=vendor/icu/source
       - name: C API tests
         run: ./binary/api-test
       - name: Objects to link into other programs
         run: zig build static
+      - name: Get test262
+        if: matrix.os == 'ubuntu-latest'
+        run: git submodule update --init --checkout --depth 1 suites/test262/test262
+      - name: test262
+        if: matrix.os == 'ubuntu-latest'
+        # the errors in test262_errors.txt are known; a new error or a known
+        # one that now passes shows in the summary as "new" or "fixed"
+        working-directory: suites/test262
+        run: |
+          set -o pipefail
+          ../../binary/run-test262 -c test262.conf -a 2>&1 | tr '\r' '\n' | tee test262.log
+          grep -q 'Result: ' test262.log
+          ! grep -E 'Result: .*(new|fixed)' test262.log
 
   engine:
     name: engine tests
@@ -77,14 +91,3 @@ jobs:
           set -o pipefail
           binary/run-test262 -c suites/quickjs/tests.conf 2>&1 | tee test.log
           ! grep -vE '^(ignoring |Result: )' test.log
-      - name: Get test262
-        run: git submodule update --init --checkout --depth 1 suites/test262/test262
-      - name: test262
-        # the errors in test262_errors.txt are known; a new error or a known
-        # one that now passes shows in the summary as "new" or "fixed"
-        working-directory: suites/test262
-        run: |
-          set -o pipefail
-          ../../binary/run-test262 -c test262.conf -a 2>&1 | tr '\r' '\n' | tee test262.log
-          grep -q 'Result: ' test262.log
-          ! grep -E 'Result: .*(new|fixed)' test262.log
