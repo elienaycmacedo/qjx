@@ -225,7 +225,7 @@ function Run-Steps($list) {
         # QuickJS-ng's own tests expect the engine without ICU, as in the CI
         if ((Run-Step 'engine-build' 'exit' "$Zig build suites") -eq 0) {
           Run-Step 'api-test' 'exit' 'binary\api-test.exe' | Out-Null
-          Run-Step 'engine' $CheckEngine 'binary\run-test262.exe -c suites\quickjs\tests.conf' | Out-Null
+          Run-Step 'engine' $CheckEngine 'binary\run-test262.exe -c suites/quickjs/tests.conf' | Out-Null
         }
       }
       'static' { Run-Step 'static' 'exit' "$Zig build static" | Out-Null }

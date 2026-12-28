@@ -7,15 +7,21 @@
 // [path, "SyntaxError: message (line:column)", compiles as a script]. An error in another file,
 // one that the file imports, is reported as "elsewhere: ..."; it is not this file's.
 import * as std from "qjs:std";
+import * as os from "qjs:os";
 
 const compile = (source, path, module) => std.evalScript(source, { compile_only: true, compile_module: module, filename: path });
 const tryCompile = (source, path, module) => { try { compile(source, path, module); return null; } catch (e) { return e; } };
 // The first place in the stack, when it is a source file; an error with no place of its own
 // starts at evalScript, called from this file.
+// Only the frames above evalScript are the compiled source's: an error with none, such as an
+// undeclared private name, has no place of its own. Paths are compared with / for \ and, on
+// Windows, in either case.
+const same = p => (os.platform === "win32" ? p.replaceAll("\\", "/").toLowerCase() : p);
 function describe(e, path) {
-  const at = /^\s+at (?:.* \()?(.*?):(\d+):(\d+)\)?$/m.exec(e?.stack ?? ""), text = `${e?.name}: ${e?.message}`;
-  if (!at || import.meta.filename.endsWith(at[1])) return text;
-  return at[1] === path ? `${text} (${at[2]}:${at[3]})` : `elsewhere: ${text} (${at[1]})`;
+  const own = (e?.stack ?? "").split(/^\s+at evalScript \(native\)$/m)[0], text = `${e?.name}: ${e?.message}`;
+  const at = /^\s+at (?:.* \()?(.*?):(\d+):(\d+)\)?$/m.exec(own);
+  if (!at) return text;
+  return same(at[1]) === same(path) ? `${text} (${at[2]}:${at[3]})` : `elsewhere: ${text} (${at[1]})`;
 }
 // The text of a file as qjx reads a source: UTF-8, or UTF-16 after a byte order mark.
 function load(path) {
