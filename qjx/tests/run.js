@@ -1,8 +1,8 @@
 // Tests of qjx (with Intl) and qjs (without Intl): bun --no-install qjx/tests/run.js [qjx|qjs] [folder of the executables]. The reference is Bun 1.5.0.
 import { slot } from "./limits.js";
 import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
-const here = import.meta.dir, BIN = resolve(process.argv[3] ?? join(here, "../../zig-out/bin")), EXE = process.platform === "win32" ? ".exe" : "", tmp = join(here, ".tmp"); mkdirSync(tmp, { recursive: true });
+import { join, resolve, sep } from "node:path";
+const here = import.meta.dir, BIN = resolve(process.argv[3] ?? join(here, "../../zig-out/bin")), WIN = process.platform === "win32", EXE = WIN ? ".exe" : "", tmp = join(here, ".tmp"); mkdirSync(tmp, { recursive: true });
 const only = process.argv[2]; let failed = 0, n = 0; const queue = [];
 async function run(exe, args, input) {
   const p = Bun.spawn([exe, ...args], { cwd: here, stdin: input === undefined ? "ignore" : new Blob([input]), stdout: "pipe", stderr: "pipe" }), t = setTimeout(() => p.kill(), 20000);
@@ -13,7 +13,7 @@ const addCase = (name, exe, args, expected, { code = 0, error, input } = {}) => 
   if (r.o === expected && r.c === code && (error ? error.test(r.e) : !r.e)) return;
   failed++; console.log(`FAILED ${name}\n  code ${r.c}\n  output ${JSON.stringify(r.o)}\n  expected ${JSON.stringify(expected)}\n  error ${r.e.slice(0, 400)}`);
 }));
-const BUN = ["timers.js", "spread.js", "copy-getter.js", "order.ts", "cyclea.mjs", "show.js", "jsclassic.js", "immediate.js", "immediate2.js", "immediate3.js", "stack.mjs", "dir.js", "trace.js", "cancelled.js", "revoked-proxy.js", "labels.js", "using.js", "iterators.js", "console.js", "immediate4.js", "tag.js", "number.js", "consume.js", "table.js", "column.js", "uppercase.MJS", "names.js", "pattern.js", "call.js", "meta ç #1%.mjs", "jsxpos.jsx"], fromBun = {}; for (const f of BUN) fromBun[f] = (await run(process.execPath, ["--no-install", f])).o.replaceAll(import.meta.dir + "\\", "");
+const BUN = ["timers.js", "spread.js", "copy-getter.js", "order.ts", "cyclea.mjs", "show.js", "jsclassic.js", "immediate.js", "immediate2.js", "immediate3.js", "stack.mjs", "dir.js", "trace.js", "cancelled.js", "revoked-proxy.js", "labels.js", "using.js", "iterators.js", "console.js", "immediate4.js", "tag.js", "number.js", "consume.js", "table.js", "column.js", "uppercase.MJS", "names.js", "pattern.js", "call.js", "meta ç #1%.mjs", "jsxpos.jsx"], fromBun = {}; for (const f of BUN) fromBun[f] = (await run(process.execPath, ["--no-install", f])).o.replaceAll(import.meta.dir + sep, "");
 const CLONE = `DataCloneError DataCloneError DataCloneError DataCloneError DataCloneError RangeError\n` + [["base", "Error", "e"], ["type", "TypeError", "t"], ["agg", "Error", "a"], ["sub", "Error", "s"], ["nomsg", "Error"], ["empty", "RangeError"], ["objmsg", "Error", "conv"], ["getmsg", "Error"], ["nullproto", "Error", "p"], ["nm", "SyntaxError", "nm"]].map(([k, t, m]) => { const s = `${t} ${t} ${m ?? ""} ${m === undefined ? "stack" : "message,stack"} string true undefined undefined`; return `${k} ${s} | ${s}\n`; }).join("") + "same true true\n";
 const CONSUME2 = "MapIterator { \n  [ 1, 2 ],\n} MapIterator { \n  [ 1, 2 ],\n}\n[\n  SetIterator { \n    \"a\",\n  }, SetIterator { \n    \"a\",\n  }\n]\n{\n  s: SetIterator { \n    \"a\",\n  },\n} SetIterator { \n  \"a\",\n}\nMapIterator { \n  [ 1, 2 ],\n} MapIterator { \n  [ 1, 2 ],\n}\n┌───┬────────┐\n│   │ Values │\n├───┼────────┤\n│ 0 │ a      │\n└───┴────────┘\n┌───┬────────┐\n│   │ Values │\n├───┼────────┤\n│ 0 │ a      │\n└───┴────────┘\n[\n  [ 1, 2 ]\n] [ \"a\" ] MapIterator { } SetIterator { }\n";
 const TS = "3 4 Blue 5 z naïve 2 olé 4\n9 true true\n9\n", JSX = '"x" k 3 1 true\n';
@@ -22,9 +22,9 @@ for (const v of ["qjx", "qjs"]) {
   const q = join(BIN, v + EXE), small = v === "qjs", c = (name, args, expected, o) => addCase(`${v} ${name}`, q, args, expected, o);
   c("ts", ["ts.ts"], TS); c("ts with a backslash", [join(here, "ts.ts")], TS); c("tsx", ["jsx.tsx"], JSX); c("classic jsx", ["classic.jsx"], "<a href><b>hi</b></a>\n");
   const d = join(tmp, v + " ç"); mkdirSync(d, { recursive: true });
-  c("std", ["std.js", d.replaceAll("\\", "/")], 'line 1 line 2 null\n16 16 true\n0 null\n00042 x 1.50 undefined string\n{"a":[1,"é",null]}\nundefined undefined undefined undefined object quickjs-ng\npopen\ns m t1 t2\n');
+  c("std", ["std.js", d.replaceAll("\\", "/")], `line 1 line 2 null\n${WIN ? "16 16" : "14 14"} true\n0 null\n00042 x 1.50 undefined string\n{"a":[1,"é",null]}\nundefined undefined undefined undefined object quickjs-ng\npopen\ns m t1 t2\n`);
   c("limit in a worker", ["--memory-limit", "32000", "limit.js"], "InternalError out of memory\n");
-  c("long path", ["long.js", join(tmp, v + "-long").replaceAll("\\", "/"), q], "true 7 7 21 0 m.js,s.js\n0 0 0 2\n".repeat(2) + "0000000\n");
+  c("long path", ["long.js", join(tmp, v + "-long").replaceAll("\\", "/"), q], `true 7 7 ${WIN ? 21 : 20} 0 m.js,s.js\n0 0 0 2\n`.repeat(WIN ? 2 : 1) + "0000000\n");
   c("long string", ["-e", "try { 'x'.repeat(2 ** 30) } catch (e) { print(e.name, e.message) }"], "RangeError Out of memory\n");
   c("null byte in a path", ["null-byte.mjs"], ".".repeat(27) + "\nReferenceError\nReferenceError\nReferenceError\n" + JSON.stringify(["[a\0b]", "[   a\0b]", "[a\0b   ]", "[a\0b   ]", "[a\0]", "[   a\0]"]) + "\n"); c("no extension", ["noext"], "ok 42 1\n"); c("unknown extension", ["type.foo"], "ok 42 1\n");
   c("import with a duplicate name", ["duplicate-name.mjs"], "", { code: 1, error: /SyntaxError: "x" has already been declared/ });
