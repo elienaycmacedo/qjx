@@ -4657,7 +4657,8 @@ static JSValue js_os_exec(JSContext *ctx, JSValueConst this_val,
     JSValue val, ret_val = JS_EXCEPTION;
     const char *str, *file = NULL, *cwd = NULL;
     wchar_t *wcmd = NULL, *wfile = NULL, *wcwd = NULL, *wenv = NULL;
-    HANDLE std_h[3] = { NULL, NULL, NULL };
+    HANDLE std_h[3] = { NULL, NULL, NULL }, inherit[3];
+    DWORD inherit_count = 0;
     LPPROC_THREAD_ATTRIBUTE_LIST attrs = NULL;
     STARTUPINFOEXW si;
     PROCESS_INFORMATION pi;
@@ -4762,20 +4763,14 @@ static JSValue js_os_exec(JSContext *ctx, JSValueConst this_val,
         JS_ThrowOutOfMemory(ctx);
         goto done;
     }
-    {
-        HANDLE list[3];
-        DWORD count = 0;
-        for (i = 0; i < 3; i++) {
-            DWORD k;
-            for (k = 0; k < count && list[k] != std_h[i]; k++)
-                ;
-            if (std_h[i] && k == count)
-                list[count++] = std_h[i];
-        }
-        if (count && !UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, list, count * sizeof(HANDLE), NULL, NULL)) {
-            JS_ThrowTypeError(ctx, "exec: could not set the handles");
-            goto done;
-        }
+    /* the attribute keeps a pointer to the list: it lives until CreateProcessW */
+    for (i = 0; i < 3; i++) {
+        if (std_h[i])
+            inherit[inherit_count++] = std_h[i];
+    }
+    if (inherit_count && !UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit, inherit_count * sizeof(HANDLE), NULL, NULL)) {
+        JS_ThrowTypeError(ctx, "exec: could not set the handles");
+        goto done;
     }
 
     wcmd = js_win_wide((char *)cmd.buf);
