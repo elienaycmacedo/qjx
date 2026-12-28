@@ -123,7 +123,8 @@ function baselines(dir, name) {
   let m = listed.get(dir);
   if (!m) {
     listed.set(dir, m = new Map());
-    for (const n of os.readdir(dir)[0]) {
+    // sorted, so that every system makes the same choices: readdir's order is the file system's
+    for (const n of os.readdir(dir)[0].sort()) {
       const b = /^(.*?)(\(.*\))?\.(js|errors\.txt|types)$/.exec(n);
       if (b) (m.get(b[1]) ?? m.set(b[1], []).get(b[1])).push(n);
     }
@@ -146,12 +147,13 @@ function errorBaselines(dir, name) {
   }
   return all;
 }
-// The files that tsc read, from the headers of a .types baseline; null when there is none.
+// The files that tsc read in any configuration, from the headers of the .types baselines; null
+// when there is none.
 function program(dir, name) {
-  const n = baselines(dir, name).find(n => n.endsWith(".types"));
-  if (!n) return null;
+  const types = baselines(dir, name).filter(n => n.endsWith(".types"));
+  if (!types.length) return null;
   const read = [];
-  for (const m of std.loadFile(join(dir, n)).matchAll(/^=== (.+) ===$/gm)) read.push(slash(m[1]));
+  for (const n of types) for (const m of std.loadFile(join(dir, n)).matchAll(/^=== (.+) ===$/gm)) read.push(slash(m[1]));
   return read;
 }
 const inProgram = (read, file) => { const f = slash(file); return !read || read.some(b => b === f || b.endsWith("/" + f) || f.endsWith("/" + b)); };
@@ -172,8 +174,8 @@ const INVALID = new Set([
 ]);
 const isSyntax = code => code >= 1000 && code < 2000 || INVALID.has(code);
 
-// The configuration whose JavaScript is run: the newest target, then ES modules over CommonJS.
-// AMD, System and UMD do not run in qjx.
+// The configuration whose JavaScript is run: the newest target, then ES modules over CommonJS,
+// then the first by name. AMD, System and UMD do not run in qjx.
 const TARGETS = ["es3", "es5", "es6", "es2015", "es2016", "es2017", "es2018", "es2019", "es2020", "es2021", "es2022", "es2023", "es2024", "es2025", "esnext"];
 function rank(config) {
   const o = Object.fromEntries([...config.slice(1, -1).matchAll(/(\w+)=([^,]+)/g)].map(m => [m[1].toLowerCase(), m[2].toLowerCase()]));
@@ -214,7 +216,7 @@ for (const suite of ["compiler", "conformance"]) {
     const rel = path.slice(top.length + 1).replace(/\\/g, "/");
     if (filter && !`${suite}/${rel}`.includes(filter)) continue;
     const name = base(rel).replace(/\.(ts|tsx|js)$/, ""), files = units(path, std.loadFile(path)), errors = errorBaselines(ref, name), read = program(ref, name);
-    const js = baselines(ref, name).filter(n => n.endsWith(".js")).map(n => ({ n, config: n.slice(name.length, -3) })).sort((a, b) => rank(b.config) - rank(a.config))[0];
+    const js = baselines(ref, name).filter(n => n.endsWith(".js")).map(n => ({ n, config: n.slice(name.length, -3) })).sort((a, b) => rank(b.config) - rank(a.config) || (a.config < b.config ? -1 : a.config > b.config ? 1 : 0))[0];
     const config = js && rank(js.config) > -Infinity ? js.config : null, outs = config !== null ? outputs(std.loadFile(join(ref, js.n)), files) : [];
     const at = join(tmp, suite, rel.replace(/\.(ts|tsx|js)$/, "").replaceAll("/", sep)), c = { name: `${suite}/${rel}`, at, config, files: [] };
     for (const f of files) {

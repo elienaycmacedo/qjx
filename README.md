@@ -319,8 +319,8 @@ test262, the failures in `suites/typescript/typescript_errors.txt` are known, th
 new failures and known ones that now pass, and `-u` writes the list again. Today:
 
 ```
-parse: 14903 of 14928 files compile (99.83%)
-run: 7798 of 7871 cases behave as tsc's JavaScript (99.07%)
+parse: 14904 of 14929 files compile (99.83%)
+run: 7798 of 7873 cases behave as tsc's JavaScript (99.05%)
 ```
 
 The CI in `.github/workflows/ci.yml` runs the command line tests, `api-test` and the build of
