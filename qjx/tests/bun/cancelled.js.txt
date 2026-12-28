@@ -1,0 +1,14 @@
+clear false true true false true false
+close false
+true false false true
+r 1 true false
+i
+false
+z
+after 1 true false
+r 2 true false
+after 2 true false
+r 3 true false
+after 3 false true
+z ref false
+z

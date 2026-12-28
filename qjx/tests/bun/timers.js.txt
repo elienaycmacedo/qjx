@@ -1,0 +1,10 @@
+object true number 1 clearTimeout
+TypeError setTimeout requires 1 argument (a function)
+TypeError setTimeout expects a function
+i
+t 1 2
+20
+job
+30
+end
+i

@@ -1,0 +1,3 @@
+[object Timeout] Timeout {"value":"Timeout","writable":false,"enumerable":false,"configurable":true} Timeout Symbol(Symbol.dispose),Symbol(Symbol.toPrimitive),Symbol(Symbol.toStringTag) Timeout (#1)
+[object Immediate] Immediate {"value":"Immediate","writable":false,"enumerable":false,"configurable":true} Immediate Symbol(Symbol.dispose),Symbol(Symbol.toPrimitive),Symbol(Symbol.toStringTag) Immediate (#2)
+[object Timeout] Timeout {"value":"Timeout","writable":false,"enumerable":false,"configurable":true} Timeout Symbol(Symbol.dispose),Symbol(Symbol.toPrimitive),Symbol(Symbol.toStringTag) Timeout (#3, repeats)

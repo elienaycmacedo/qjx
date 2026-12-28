@@ -1,0 +1,9 @@
+true false true false true true []
+true false
+TypeError ERR_INVALID_ARG_TYPE setImmediate requires 1 argument (a function)
+TypeError ERR_INVALID_ARG_TYPE setImmediate expects a function
+body false false
+NOT
+NOT t
+after true false
+timer with endless immediates

@@ -1,0 +1,22 @@
+all m:false/undefined/undefined/undefined  g:false/undefined/undefined/undefined  s:false/undefined/undefined/undefined  fi:true/undefined/undefined/undefined  f:true/undefined/2/undefined  ai:true/undefined/2/undefined  ac:true/undefined/2/undefined  hi:true/undefined/2/undefined  f2i:true/undefined/2/undefined  f2:true/undefined/2/undefined  ctor:true/7/2/8
+no field m:false/undefined/undefined/undefined  ctor:true/7/undefined/undefined
+field only fi:true/undefined/undefined/undefined  f:true/undefined/2/undefined  ctor:true/7/2/undefined
+accessor only ! TypeError
+no prop m:false/undefined/undefined/undefined  fi:false/undefined/undefined/undefined  f:false/undefined/2/undefined  ctor:false/undefined/2/undefined
+no ctor m:false/undefined/undefined/undefined  fi:false/undefined/undefined/undefined  f:false/undefined/2/undefined
+deriv base:false/undefined/undefined/undefined  m:false/undefined/undefined/undefined  fi:true/undefined/undefined/undefined  f:true/undefined/2/undefined  hi:true/undefined/2/undefined  ctor:true/7/2/undefined
+deriv spread base:false/undefined/undefined/undefined  m:false/undefined/undefined/undefined  fi:true/undefined/undefined/undefined  f:true/undefined/2/undefined  ctor:true/7/2/undefined
+deriv before pre:false/undefined/undefined/undefined  base:false/undefined/undefined/undefined  m:false/undefined/undefined/undefined  fi:true/undefined/undefined/undefined  ctor:true/7/2/undefined
+deriv arrow base:false/undefined/undefined/undefined  m:false/undefined/undefined/undefined  fi:true/undefined/undefined/undefined  ctor:true/7/2/undefined
+deriv no ctor base:false/undefined/undefined/undefined  m:false/undefined/undefined/undefined  fi:false/undefined/undefined/undefined  f:false/undefined/2/undefined
+deriv 2 m:false/undefined/undefined/undefined  ca:true/1/undefined/undefined  n:true/1/undefined/undefined  cb:true/1/undefined/9
+private p:false/undefined/undefined/undefined  m:false/undefined/undefined/undefined  pf:true/undefined/undefined/undefined  2
+private use ptrue  mtrue  qtrue
+private field seen TypeError  1
+static sm:st  sf:st  m:false/undefined/undefined/undefined
+throws ! RangeError
+readonly m:false/undefined/undefined/undefined  f:true/undefined/NaN/undefined  NaN  1
+keys m:false/undefined/undefined/undefined  f:true/undefined/2/undefined  x,y,c,f
+keys2 x,y,c,f
+bind 7  m,x,k
+args m:false/undefined/undefined/undefined  ay:true/undefined/undefined/undefined  ctor:true/5/undefined/undefined

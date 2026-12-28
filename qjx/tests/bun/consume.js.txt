@@ -1,0 +1,320 @@
+MapIterator { 
+  [ 1, 2 ],
+  [ "a", {
+      b: 1,
+    } ],
+  [ 3, 4 ],
+}
+entries log left 3
+{
+  i: MapIterator { 
+    [ 1, 2 ],
+    [ "a", [Object ...] ],
+    [ 3, 4 ],
+  },
+}
+entries obj left 3
+[
+  MapIterator { 
+    [ 1, 2 ],
+    [ "a", [Object ...] ],
+    [ 3, 4 ],
+  }
+]
+entries arr left 3
+{
+  a: {
+    b: {
+      c: [Object ...],
+    },
+  },
+}
+entries deep left 3
+MapIterator { 
+  [ 1, 2 ],
+  [ "a", {
+      b: 1,
+    } ],
+  [ 3, 4 ],
+}
+entries left 3
+[object Map Iterator]
+entries left 3
+┌───┬───┬──────────┐
+│   │ 0 │ 1        │
+├───┼───┼──────────┤
+│ 0 │ 1 │ 2        │
+│ 1 │ a │ { b: 1 } │
+│ 2 │ 3 │ 4        │
+└───┴───┴──────────┘
+entries table left 3
+MapIterator { 
+  [ 1, 2 ],
+  [ "a", {
+      b: 1,
+    } ],
+  [ 3, 4 ],
+}
+entries dir left 3
+MapIterator { 
+  [ "a", {
+      b: 1,
+    } ],
+  [ 3, 4 ],
+}
+entries after left 2
+MapIterator { 
+  1,
+  "a",
+  3,
+}
+keys log left 3
+{
+  i: MapIterator { 
+    1,
+    "a",
+    3,
+  },
+}
+keys obj left 3
+[
+  MapIterator { 
+    1,
+    "a",
+    3,
+  }
+]
+keys arr left 3
+{
+  a: {
+    b: {
+      c: [Object ...],
+    },
+  },
+}
+keys deep left 3
+MapIterator { 
+  1,
+  "a",
+  3,
+}
+keys left 3
+[object Map Iterator]
+keys left 3
+┌───┬────────┐
+│   │ Values │
+├───┼────────┤
+│ 0 │ 1      │
+│ 1 │ a      │
+│ 2 │ 3      │
+└───┴────────┘
+keys table left 3
+MapIterator { 
+  1,
+  "a",
+  3,
+}
+keys dir left 3
+MapIterator { 
+  "a",
+  3,
+}
+keys after left 2
+MapIterator { 
+  2,
+  {
+    b: 1,
+  },
+  4,
+}
+values log left 3
+{
+  i: MapIterator { 
+    2,
+    {
+      b: 1,
+    },
+    4,
+  },
+}
+values obj left 3
+[
+  MapIterator { 
+    2,
+    {
+      b: 1,
+    },
+    4,
+  }
+]
+values arr left 3
+{
+  a: {
+    b: {
+      c: [Object ...],
+    },
+  },
+}
+values deep left 3
+MapIterator { 
+  2,
+  {
+    b: 1,
+  },
+  4,
+}
+values left 3
+[object Map Iterator]
+values left 3
+┌───┬───┬────────┐
+│   │ b │ Values │
+├───┼───┼────────┤
+│ 0 │   │ 2      │
+│ 1 │ 1 │        │
+│ 2 │   │ 4      │
+└───┴───┴────────┘
+values table left 3
+MapIterator { 
+  2,
+  {
+    b: 1,
+  },
+  4,
+}
+values dir left 3
+MapIterator { 
+  {
+    b: 1,
+  },
+  4,
+}
+values after left 2
+SetIterator { 
+  1,
+  2,
+  3,
+}
+set log left 3
+{
+  i: SetIterator { 
+    1,
+    2,
+    3,
+  },
+}
+set obj left 3
+[
+  SetIterator { 
+    1,
+    2,
+    3,
+  }
+]
+set arr left 3
+{
+  a: {
+    b: {
+      c: [Object ...],
+    },
+  },
+}
+set deep left 3
+SetIterator { 
+  1,
+  2,
+  3,
+}
+set left 3
+[object Set Iterator]
+set left 3
+┌───┬────────┐
+│   │ Values │
+├───┼────────┤
+│ 0 │ 1      │
+│ 1 │ 2      │
+│ 2 │ 3      │
+└───┴────────┘
+set table left 3
+SetIterator { 
+  1,
+  2,
+  3,
+}
+set dir left 3
+SetIterator { 
+  2,
+  3,
+}
+set after left 2
+SetIterator { 
+  [ 1, 1 ],
+  [ 2, 2 ],
+  [ 3, 3 ],
+}
+setE log left 3
+{
+  i: SetIterator { 
+    [ 1, 1 ],
+    [ 2, 2 ],
+    [ 3, 3 ],
+  },
+}
+setE obj left 3
+[
+  SetIterator { 
+    [ 1, 1 ],
+    [ 2, 2 ],
+    [ 3, 3 ],
+  }
+]
+setE arr left 3
+{
+  a: {
+    b: {
+      c: [Object ...],
+    },
+  },
+}
+setE deep left 3
+SetIterator { 
+  [ 1, 1 ],
+  [ 2, 2 ],
+  [ 3, 3 ],
+}
+setE left 3
+[object Set Iterator]
+setE left 3
+┌───┬───┬───┐
+│   │ 0 │ 1 │
+├───┼───┼───┤
+│ 0 │ 1 │ 1 │
+│ 1 │ 2 │ 2 │
+│ 2 │ 3 │ 3 │
+└───┴───┴───┘
+setE table left 3
+SetIterator { 
+  [ 1, 1 ],
+  [ 2, 2 ],
+  [ 3, 3 ],
+}
+setE dir left 3
+SetIterator { 
+  [ 2, 2 ],
+  [ 3, 3 ],
+}
+setE after left 2
+MapIterator { 
+  [ "a", {
+      b: 1,
+    } ],
+  [ 3, 4 ],
+}
+MapIterator { 
+  4,
+  9,
+}
+MapIterator { }
+{
+  value: 1,
+  done: false,
+} {}

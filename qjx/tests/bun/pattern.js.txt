@@ -1,0 +1,30 @@
+decl 4:11 2:26
+decl var 5:37 2:26
+decl call 6:38 2:26
+decl after 7:25 2:26
+decl multi 9:13 2:26
+decl let2 15:16 2:26
+nested 19:13 2:26
+nested var 20:69 2:26
+nested 2 21:81 2:26
+nested def 22:17 2:26
+assign 23:13 2:26
+assign var 24:41 2:26
+assign nested 25:20 2:26
+param 26:30 26:41
+param arrow 27:38 27:40
+param 2 28:32 28:46
+param def 29:34 29:52
+param def ok 30:37 30:53
+param nested 31:37 31:55
+param named 34:24 35:3
+param method 37:31 37:45
+param class 38:50 38:26
+for of 39:34 2:26
+for of 2 40:36 2:26
+for 41:10 2:26
+array inside 42:27 2:26
+empty 43:12 2:26
+computed 44:32 2:26
+with default 45:39 2:26
+two 46:10 2:26
