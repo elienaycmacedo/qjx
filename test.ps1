@@ -1,7 +1,8 @@
 # Builds QuickJX and runs every test suite on Windows, as test.sh does elsewhere: test.bat
 # calls this script. The first run downloads what the repository does not hold, at pinned
 # versions, and later runs use it again:
-#   Zig 0.17.1             .deps\zig            (the PyPI wheel, checked by its SHA-256)
+#   Zig 0.17.1             .deps\zig            (the PyPI wheel, checked by its SHA-256), unless
+#                          the zig on the PATH is already 0.17.1
 #   ICU 79.1               vendor\icu           (checked by its SHA-256)
 #   test262 3bdf15a        suites\test262\test262              (the git submodule)
 #   TypeScript 89f3317     suites\typescript\TypeScript        (a sparse checkout, about 330 MB)
@@ -98,8 +99,8 @@ function Native([string]$what) {
 }
 
 function Get-Deps {
-  $zig = Join-Path $Root '.deps\zig\zig.exe'
-  if (-not (Test-Path $zig)) {
+  $zig = $script:Zig
+  if ($zig -eq '.deps\zig\zig.exe' -and -not (Test-Path (Join-Path $Root $zig))) {
     Write-Output "Zig ${ZigVersion}: downloading"
     $whl = Join-Path $Root '.deps\zig.whl'
     curl.exe -fsSL -o $whl $ZigWheelUrl; Native 'Zig download'
@@ -111,7 +112,7 @@ function Get-Deps {
     Move-Item (Join-Path $tmp 'ziglang') (Join-Path $Root '.deps\zig')
     Remove-Item -Recurse -Force $tmp, $whl
   }
-  Write-Output ("Zig: " + (& $zig version))
+  Write-Output ("Zig: " + (& $zig version) + " ($zig)")
   if (-not (Test-Path (Join-Path $Root 'vendor\icu\source'))) {
     Write-Output 'ICU 79.1: downloading'
     $tgz = Join-Path $Root '.deps\icu.tgz'
@@ -157,7 +158,10 @@ function Run-Deps {
   return (Record-Step 'deps' $status $start $outFile)
 }
 
+# Zig: the one on the PATH when it is the right version, otherwise the one in .deps
 $Zig = '.deps\zig\zig.exe'
+$onPath = Get-Command zig -ErrorAction SilentlyContinue
+if ($onPath -and ((& $onPath.Source version) -eq $ZigVersion)) { $Zig = 'zig' }
 $Icu = '-Dicu=vendor/icu/source'
 
 function Run-Steps($list) {
@@ -187,7 +191,7 @@ function Run-Steps($list) {
 
 $list = @($args)
 if ($list.Count -eq 0) { $list = $Steps }
-if ($list[0] -ne 'deps' -and -not (Test-Path (Join-Path $Root '.deps\zig\zig.exe'))) { $list = @('deps') + $list }
+if ($list[0] -ne 'deps' -and $Zig -eq '.deps\zig\zig.exe' -and -not (Test-Path (Join-Path $Root $Zig))) { $list = @('deps') + $list }
 $begin = Get-Date
 Run-Steps $list
 $Details.Close()

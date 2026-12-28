@@ -2,7 +2,8 @@
 # Builds QuickJX and runs every test suite, in the order a change is checked, from a fresh
 # clone. The first run downloads what the repository does not hold, at pinned versions, and
 # later runs use it again:
-#   Zig 0.17.1             .deps/zig            (the PyPI wheel, checked by its SHA-256)
+#   Zig 0.17.1             .deps/zig            (the PyPI wheel, checked by its SHA-256), unless
+#                          the zig on the PATH is already 0.17.1
 #   ICU 79.1               vendor/icu           (checked by its SHA-256)
 #   test262 3bdf15a        suites/test262/test262              (the git submodule)
 #   TypeScript 89f3317     suites/typescript/TypeScript        (a sparse checkout, about 330 MB)
@@ -66,7 +67,7 @@ sha256_of() { sha256sum "$1" | cut -d' ' -f1; }
 
 deps() {
   set -e
-  if [ ! -x .deps/zig/zig ]; then
+  if [ "$ZIG" = "$ROOT/.deps/zig/zig" ] && [ ! -x .deps/zig/zig ]; then
     echo "Zig $ZIG_VERSION: downloading"
     curl -fsSL -o .deps/zig.whl "$ZIG_WHEEL_URL"
     [ "$(sha256_of .deps/zig.whl)" = "$ZIG_WHEEL_SHA256" ] || { echo "Zig wheel: wrong SHA-256"; exit 1; }
@@ -76,7 +77,7 @@ deps() {
     chmod +x .deps/zig/zig
     rm -rf .deps/zig.whl .deps/zig-wheel
   fi
-  echo "Zig: $(.deps/zig/zig version)"
+  echo "Zig: $("$ZIG" version) ($ZIG)"
   if [ ! -d vendor/icu/source ]; then
     echo "ICU 79.1: downloading"
     curl -fsSL -o .deps/icu.tgz "$ICU_URL"
@@ -104,7 +105,8 @@ deps() {
   echo "TypeScript: $(git -C suites/typescript/TypeScript rev-parse --short HEAD)"
 }
 
-ZIG="$ROOT/.deps/zig/zig"
+# Zig: the one on the PATH when it is the right version, otherwise the one in .deps
+if command -v zig >/dev/null && [ "$(zig version 2>/dev/null)" = "$ZIG_VERSION" ]; then ZIG=$(command -v zig); else ZIG="$ROOT/.deps/zig/zig"; fi
 ICU=-Dicu=vendor/icu/source
 
 run_steps() {
