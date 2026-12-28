@@ -26152,8 +26152,8 @@ bool JS_DetectModule(const char *input, size_t input_len)
         return false;
     }
     JS_AddIntrinsicRegExpCompiler(ctx); // otherwise regexp literals don't parse
-    /* As in Bun, a source that is valid as a classic script stays one: it is a
-       module only when it needs module syntax (import, export, top-level await). */
+    // As in Bun, a source that is valid as a classic script stays one: it is a
+    // module only when it needs module syntax (import, export, top-level await).
     val = __JS_EvalInternal(ctx, JS_UNDEFINED, input, input_len, "<unnamed>", 1,
                             JS_EVAL_TYPE_GLOBAL|JS_EVAL_FLAG_COMPILE_ONLY, -1);
     if (!JS_IsException(val)) {
