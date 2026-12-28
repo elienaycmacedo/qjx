@@ -1,6 +1,7 @@
 // What Temporal asks of ICU: time zones and the calendars that are not plain arithmetic (Chinese, Korean, Persian and Umm al-Qura).
 // All kept in the runtime, next to the local time zone.
 #include "quicktemporal.h"
+#include "quickintl_chinese.h"
 #define YEAR_CACHE 512   /* per calendar; finding a Chinese PlainMonthDay goes through many years */
 typedef struct {
     struct { char id[64]; UCalendar *c; double from, to; int offset; } zone[4];
@@ -84,6 +85,16 @@ static int64_t lunar_first(int64_t year)   /* the number of the first month */
     int64_t day = date_days((TDate){ year, 1, 21 }), n = (int64_t)floor((day - 10962) / 29.530594) - 1; while (lunar_day(n) < day) n++; return n;
 }
 static int temporal_year(JSContext *ctx, int cal, int64_t year, TCalYear *out);
+/* A year of chinese_years: its months in order, the leap month coded as the month before it. */
+static void chinese_year(int64_t year, TCalYear *y)
+{
+    uint32_t v = chinese_years[year - CHINESE_FIRST]; int leap = (int)(v >> 13 & 15);
+    y->months = 12 + (leap != 0); y->leap = leap != 0; y->start = date_days((TDate){ year, 1, 1 }) + (int64_t)(v >> 17);
+    for (int i = 0; i < y->months; i++) {
+        y->len[i] = (uint8_t)(29 + (v >> i & 1)); y->days += y->len[i];
+        y->codes[i] = (uint8_t)(!leap || i + 1 < leap ? i + 1 : i + 1 == leap ? 128 + leap - 1 : i);
+    }
+}
 static int lunar_year(JSContext *ctx, int cal, int64_t year, TCalYear *y)
 {
     int64_t n = lunar_first(year); TCalYear next; y->months = (int)(lunar_first(year + 1) - n); y->start = lunar_day(n); y->leap = y->months == 13;
@@ -97,6 +108,7 @@ static int temporal_year(JSContext *ctx, int cal, int64_t year, TCalYear *out)
     TemporalData *t = temporal_data(ctx); UCalendar *c = t->cal[cal].c; TCalYear *y; UErrorCode e = U_ZERO_ERROR; int i; int64_t day, first; const int lunar = cal == TCAL_CHINESE || cal == TCAL_DANGI;
     if (!t->cal[cal].years && !(t->cal[cal].years = calloc(YEAR_CACHE, sizeof(TCalYear)))) { JS_ThrowOutOfMemory(ctx); return -1; }
     y = &t->cal[cal].years[year & (YEAR_CACHE - 1)]; if (y->months && y->year == year) { *out = *y; return 0; }
+    if (cal == TCAL_CHINESE && year >= CHINESE_FIRST && year <= CHINESE_LAST) { memset(out, 0, sizeof *out); out->year = year; chinese_year(year, out); *y = *out; return 0; }
     if (lunar && (year > LUNAR_LIMIT || year < -LUNAR_LIMIT)) { memset(out, 0, sizeof *out); out->year = year; if (lunar_year(ctx, cal, year, out)) return -1; *y = *out; return 0; }
     if (!c) { c = t->cal[cal].c = temporal_calendar("UTC", ids[cal], &e); if (U_FAILURE(e)) return temporal_error(ctx, e); }
     memset(y, 0, sizeof *y); y->year = year;
