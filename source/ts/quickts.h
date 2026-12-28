@@ -1468,16 +1468,19 @@ static int ts_skip_namespace_body(JSParseState *s)
     }
 }
 
-/* The body of an ambient namespace, the current token being '{'. The type
-   checker looks at the rest: here only what can follow `export` is checked. */
-static __exception int ts_skip_ambient_body(JSParseState *s)
+/* The body of an ambient namespace, the current token being '{', or with
+   `file` set the whole of a declaration file. The type checker looks at the
+   rest: here only the brackets and what can follow `export` are checked. */
+static __exception int ts_skip_ambient_statements(JSParseState *s, bool file)
 {
-    if (ts_expect(s, '{'))
+    if (!file && ts_expect(s, '{'))
         return -1;
-    while (s->token.val != '}') {
+    while (file ? s->token.val != TOK_EOF : s->token.val != '}') {
         switch (s->token.val) {
         case TOK_EOF:
             return ts_error(s, "expecting '}'");
+        case '}':
+            return ts_error(s, "unexpected '}'");
         case '(':
         case '[':
         case '{':
@@ -1514,7 +1517,23 @@ static __exception int ts_skip_ambient_body(JSParseState *s)
                 return -1;
         }
     }
-    return next_token(s);
+    return file ? 0 : next_token(s);
+}
+
+static __exception int ts_skip_ambient_body(JSParseState *s)
+{
+    return ts_skip_ambient_statements(s, false);
+}
+
+/* A declaration file (.d.ts) is an ambient context from start to end, as if
+   each statement began with `declare`: `export const x: T;`, `export as
+   namespace X`, `export default interface`... It declares types only, so tsc
+   writes no JavaScript for it, and QuickJX compiles it to a module or script
+   that does nothing, with no imports and no exports. The current token is the
+   first one of the file. */
+static __exception int ts_skip_declaration_file(JSParseState *s)
+{
+    return ts_skip_ambient_statements(s, true);
 }
 
 /* What follows `declare`: a class, an enum, a namespace, a module or

@@ -24390,6 +24390,7 @@ typedef struct JSParseState {
     bool esm_this; /* `this` is undefined in the CommonJS module */
     bool allow_html_comments;
     bool ts;
+    bool ts_declaration; /* a .d.ts file: only types, see ts_skip_declaration_file */
     bool jsx;
     TSJsxOptions jsx_opt; /* see quickts_jsx.h */
     int ts_quiet;
@@ -42983,6 +42984,8 @@ static __exception int js_parse_program(JSParseState *s)
     }
 
     fd->ts_top = fd->byte_code.size;
+    if (s->ts_declaration && ts_skip_declaration_file(s))
+        return -1;
     while (s->token.val != TOK_EOF) {
         if (js_parse_source_element(s))
             return -1;
@@ -43150,6 +43153,7 @@ static JSValue js_eval_source(JSContext *ctx, JSValueConst this_obj,
     s->cjs_conflict = pconflict;
     s->cjs = pcjs && *pcjs != TS_CJS_ESM ? *pcjs : TS_CJS_NONE;
     s->ts = (flags & JS_EVAL_FLAG_TYPESCRIPT) != 0;
+    s->ts_declaration = s->ts && (flags & JS_EVAL_FLAG_TS_DECLARATION) != 0;
     s->jsx = (flags & JS_EVAL_FLAG_JSX) != 0;
     s->jsx_opt.dev = (flags & JS_EVAL_FLAG_JSX_DEV) != 0;
     skip_shebang(&s->buf_ptr, s->buf_end);

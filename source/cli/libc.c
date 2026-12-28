@@ -1,5 +1,6 @@
 // The engine's std, os and bjson, without touching quickjs-libc.c: only what it calls is replaced here.
-// - every evaluated file (import, std.loadScript, os.Worker) accepts TypeScript and JSX by its name;
+// - every evaluated file (import, std.loadScript, os.Worker, std.evalScript with a filename) accepts
+//   TypeScript and JSX by its name;
 // - the event loop also serves Atomics.waitAsync.
 #include "host.h"
 #include "paths.h"
