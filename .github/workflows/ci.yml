@@ -53,23 +53,24 @@ jobs:
       - name: Build
         run: zig build -Dicu=icu/source
       - name: Test
-        run: bun --no-install qjx/tests/run.js
+        run: bun --no-install suites/cli/run.js
 
   engine:
     name: engine tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
       - name: Build
-        run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-          cmake --build build --target run-test262 api-test -j
+        run: zig build suites
       - name: C API tests
-        run: build/api-test
+        run: binary/api-test
       - name: Test
         # run-test262 exits with 0 even when a test fails, so any line other
         # than the excluded files and the summary counts as a failure.
         run: |
           set -o pipefail
-          build/run-test262 -c tests.conf 2>&1 | tee test.log
+          binary/run-test262 -c suites/quickjs/tests.conf 2>&1 | tee test.log
           ! grep -vE '^(ignoring |Result: )' test.log
