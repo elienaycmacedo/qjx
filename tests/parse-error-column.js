@@ -20,14 +20,14 @@ assert(errorLocation("a b").col, 3);
 
 /* line number stays correct and the column is relative to the line start */
 {
-    const loc = errorLocation("let ok = 1\nlet z = @");
+    const loc = errorLocation("let ok = 1\nlet z = )");
     assert(loc.line, 2);
     assert(loc.col, 9);
 }
 
 /* the offending token starts after a multi-line template literal */
 {
-    const loc = errorLocation("`line1\nline2\nline3`; let y = @");
+    const loc = errorLocation("`line1\nline2\nline3`; let y = )");
     assert(loc.line, 3);
     assert(loc.col, 17);
 }

@@ -6,7 +6,7 @@ import { assert } from "./assert.js";
 
 const big = 0x123456789abcn;
 
-// Detached buffer.
+// Detached buffer: RevalidateAtomicAccess throws TypeError.
 {
     const ab = new ArrayBuffer(8);
     const ta = new BigInt64Array(ab);
@@ -17,7 +17,7 @@ const big = 0x123456789abcn;
     } catch (e) {
         err = e;
     }
-    assert(err instanceof RangeError, true);
+    assert(err instanceof TypeError, true);
 }
 
 // Shrunk resizable buffer.

@@ -76,10 +76,11 @@ static bool js_find_expr(JSContext *ctx, JSStackFrame *sf, JSNoteKind kind,
     uint32_t lo, hi, i;
     bool found = false;
 
-    if (!sf || !sf->cur_pc || JS_VALUE_GET_TAG(sf->cur_func) != JS_TAG_OBJECT)
+    if (!sf || JS_VALUE_GET_TAG(sf->cur_func) != JS_TAG_OBJECT)
         return false;
     p = JS_VALUE_GET_OBJ(sf->cur_func);
-    if (!js_class_has_bytecode(p->class_id))
+    // cur_pc is only set in the frames of bytecode functions
+    if (!js_class_has_bytecode(p->class_id) || !sf->cur_pc)
         return false;
     b = p->u.func.function_bytecode;
     t = b->text;
@@ -615,7 +616,13 @@ static void pt_print(PText *t, int close)
                 dbuf_putc(out, ')');
             } else if (tok.kind == PT_WORD && !is_key && !pt_is(&prev, ".") && !pt_is(&prev, "?.") &&
                        pt_in_list(&tok, "true false undefined")) {
+                /* as in Bun: (void 0).x, (!0)() */
+                bool wrap = has_next && pt_in_list(&next, ". ?. [ (");
+                if (wrap)
+                    dbuf_putc(out, '(');
                 dbuf_putstr(out, *tok.p == 't' ? "!0" : *tok.p == 'f' ? "!1" : "void 0");
+                if (wrap)
+                    dbuf_putc(out, ')');
                 t->last = tok;
             } else {
                 pt_put(t, &tok);
@@ -832,6 +839,28 @@ static bool js_throw_not_object(JSContext *ctx, JSNoteKind kind, JSValueConst va
     return true;
 }
 
+// The callee of a call, alone: as in Bun, a literal that became void 0, !0
+// or !1 keeps the parentheses that it has in the call, (void 0)().
+static void js_put_callee(JSContext *ctx, DynBuf *out, JSExprText *e)
+{
+    size_t at = out->size, n;
+    const char *lit;
+
+    js_put_source(ctx, out, e->text, e->start, e->mid);
+    if (out->error)
+        return;
+    n = out->size - at;
+    lit = n == 6 && !memcmp(out->buf + at, "void 0", 6) ? "void 0" :
+          n == 2 && !memcmp(out->buf + at, "!0", 2) ? "!0" :
+          n == 2 && !memcmp(out->buf + at, "!1", 2) ? "!1" : NULL;
+    if (lit) {
+        out->size = at;
+        dbuf_putc(out, '(');
+        dbuf_putstr(out, lit);
+        dbuf_putc(out, ')');
+    }
+}
+
 /* what is in `func_obj` was called */
 static JSValue js_throw_not_function(JSContext *ctx, JSValueConst func_obj)
 {
@@ -841,11 +870,11 @@ static JSValue js_throw_not_function(JSContext *ctx, JSValueConst func_obj)
 
     js_dbuf_init(ctx, &s);
     if (js_find_expr(ctx, sf, JS_NOTE_CALL, &e)) {
-        js_put_source(ctx, &s, e.text, e.start, e.mid);
+        js_put_callee(ctx, &s, &e);
         dbuf_putstr(&s, " is not a function. (In '");
         js_put_source(ctx, &s, e.text, e.start, e.end);
         dbuf_putstr(&s, "', '");
-        js_put_source(ctx, &s, e.text, e.start, e.mid);
+        js_put_callee(ctx, &s, &e);
         dbuf_putstr(&s, "' is ");
         js_put_value(ctx, &s, func_obj, false);
         dbuf_putc(&s, ')');

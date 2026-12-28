@@ -574,7 +574,7 @@ function test_eval2()
     } catch (_e) {
         e = _e;
     }
-    assert(e?.message, "this is not initialized");
+    assert(e?.message, "'super()' must be called in derived constructor before accessing |this| or returning non-object.");
 }
 
 function test_eval()
@@ -743,16 +743,19 @@ function test_typed_array()
     assert(desc.enumerable, true);
     assert(desc.configurable, true);
 
+    // An immutable buffer: its elements are non-writable and non-configurable,
+    // and changing one fails (test262 internals/Set and DefineOwnProperty).
     var buffer = new ArrayBuffer(2).sliceToImmutable();
     var ta = new Uint16Array(buffer);
     var desc = Object.getOwnPropertyDescriptor(ta, "0");
-    ta[0] = 42;
+    assertThrows(TypeError, () => { ta[0] = 42; });
     assert(ta[0], 0);
-    Object.defineProperty(ta, "0", {value: 1337});
+    assertThrows(TypeError, () => Object.defineProperty(ta, "0", {value: 1337}));
     assert(ta[0], 0);
-    assert(desc.writable, true);
+    assert(Reflect.defineProperty(ta, "0", {value: 0}), true);
+    assert(desc.writable, false);
     assert(desc.enumerable, true);
-    assert(desc.configurable, true);
+    assert(desc.configurable, false);
 }
 
 function test_json()
@@ -1091,7 +1094,7 @@ function test_weak_map()
             e = _e;
         }
         assert(!!e);
-        assert(e.message, "invalid value used as WeakMap key");
+        assert(e.message, "WeakMap keys must be objects or non-registered symbols");
     }
     for(i = 0; i < n; i++) {
         v = { };
@@ -1161,7 +1164,7 @@ function test_set()
             }
             assert(ex instanceof klass)
             assert(typeof ex.message, "string")
-            assert(ex.message.includes(".size"))
+            assert(ex.message.includes("'size' property"))
         }
     }
     expectException(RangeError, [-1, -(Number.MAX_SAFE_INTEGER+1), -Infinity])
@@ -1194,7 +1197,7 @@ function test_weak_set()
             e = _e;
         }
         assert(!!e);
-        assert(e.message, "invalid value used as WeakSet key");
+        assert(e.message, "WeakSet values must be objects or non-registered symbols");
     }
 }
 
@@ -1310,7 +1313,7 @@ function test_proxy_is_array()
   } catch(e) {
     /* With ASAN expect RangeError "Maximum call stack size exceeded" to be raised */
     if (e instanceof RangeError) {
-      assert(e.message, "Maximum call stack size exceeded", "Stack overflow error was not raised")
+      assert(e.message, "Maximum call stack size exceeded.", "Stack overflow error was not raised")
     } else {
       throw e;
     }

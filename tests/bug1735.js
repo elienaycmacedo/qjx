@@ -32,7 +32,7 @@ assertThrows(RangeError, () => "ab".repeat(Number.MAX_SAFE_INTEGER));
 assertThrows(RangeError, () => "ab".repeat(1e300));
 assertThrows(RangeError, () => "ab".repeat(2147483648));
 
-// A finite count that is too large is a string length error, not a bad count.
+// A finite count that is too large is an out of memory error (as in Bun), not a bad count.
 function messageOf(f) {
     try {
         f();
@@ -41,9 +41,9 @@ function messageOf(f) {
     }
     return undefined;
 }
-assert(messageOf(() => "ab".repeat(2147483648)), "string too long");
-assert(messageOf(() => "ab".repeat(-1)), "invalid repeat count");
-assert(messageOf(() => "ab".repeat(Infinity)), "invalid repeat count");
+assert(messageOf(() => "ab".repeat(2147483648)), "Out of memory");
+assert(messageOf(() => "ab".repeat(-1)), "String.prototype.repeat argument must be greater than or equal to 0 and not be Infinity");
+assert(messageOf(() => "ab".repeat(Infinity)), "String.prototype.repeat argument must be greater than or equal to 0 and not be Infinity");
 
 // The receiver is coerced with ToString before the count is coerced.
 var order = [];

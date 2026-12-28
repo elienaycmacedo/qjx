@@ -7,7 +7,7 @@ try {
     ex = e
 }
 assert(ex instanceof TypeError)
-assert(ex.message, "cannot read property 'x' of null")
+assert(ex.message, "null is not an object (evaluating 'null.x')")
 ex = undefined
 
 try {
@@ -16,7 +16,7 @@ try {
     ex = e
 }
 assert(ex instanceof TypeError)
-assert(ex.message, "cannot read property 'x' of null")
+assert(ex.message, "null is not an object (evaluating 'null.x')")
 ex = undefined
 
 try {
@@ -25,7 +25,7 @@ try {
     ex = e
 }
 assert(ex instanceof TypeError)
-assert(ex.message, "cannot read property 'x' of undefined")
+assert(ex.message, "undefined is not an object (evaluating '(void 0).x')")
 ex = undefined
 
 try {
@@ -34,5 +34,5 @@ try {
     ex = e
 }
 assert(ex instanceof TypeError)
-assert(ex.message, "cannot read property 'x' of undefined")
+assert(ex.message, "undefined is not an object (evaluating '(void 0).x')")
 ex = undefined
