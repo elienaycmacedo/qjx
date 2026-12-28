@@ -1443,7 +1443,10 @@ static int ts_skip_declare_function(JSParseState *s)
    `declare ...`, or a nested namespace that passes the same test, each
    optionally `export`ed. Anything else, at any depth, declares a value. */
 static __exception int ts_note_type_ns(JSParseState *s, JSAtom name);
+static __exception int ts_note_type_name(JSParseState *s, JSAtom name);
+static __exception int ts_note_declared_value(JSParseState *s, JSAtom name);
 static bool ts_is_type_ns(JSParseState *s, JSAtom name);
+static bool ts_is_type_name(JSParseState *s, JSAtom name);
 
 /* The names that a type-only namespace body declares, while it is read */
 typedef struct {
@@ -1753,6 +1756,7 @@ static __exception int ts_parse_namespace(JSParseState *s, bool export_flag);
 static int ts_try_type_decl(JSParseState *s, bool export_flag)
 {
     JSParsePos pos;
+    JSAtom alias;
     int tok;
 
     if (!s->ts)
@@ -1764,6 +1768,9 @@ static int ts_try_type_decl(JSParseState *s, bool export_flag)
         if (tok != TOK_IDENT && !(tok >= TOK_FIRST_KEYWORD && tok <= TOK_LAST_KEYWORD))
             return 0;
         if (next_token(s))
+            return -1;
+        /* a name of a type only, which `export default Foo` erases */
+        if (!s->ts_quiet && s->token.val == TOK_IDENT && ts_note_type_name(s, s->token.u.ident.atom))
             return -1;
         if (next_token(s))                  /* the name */
             return -1;
@@ -1799,13 +1806,22 @@ static int ts_try_type_decl(JSParseState *s, bool export_flag)
                 return -1;
             return 0;
         }
-        if (next_token(s))
+        alias = JS_DupAtom(s->ctx, s->token.u.ident.atom);
+        if (next_token(s)) {
+            JS_FreeAtom(s->ctx, alias);
             return -1;
+        }
         if (s->token.val != '=' && s->token.val != '<') {
+            JS_FreeAtom(s->ctx, alias);
             if (js_parse_seek_token(s, &pos))
                 return -1;
             return 0;
         }
+        if (!s->ts_quiet && ts_note_type_name(s, alias)) {
+            JS_FreeAtom(s->ctx, alias);
+            return -1;
+        }
+        JS_FreeAtom(s->ctx, alias);
         if (ts_type_params(s))
             return -1;
         if (ts_expect(s, '='))
@@ -1829,6 +1845,19 @@ static int ts_try_type_decl(JSParseState *s, bool export_flag)
             if (js_parse_seek_token(s, &pos))
                 return -1;
             return 0;
+        }
+        /* `declare var m`: a value of that name, for tsc, which `export = m`
+           keeps though a namespace of only types has the name too */
+        if (!s->ts_quiet && (s->token.val == TOK_VAR || s->token.val == TOK_LET || s->token.val == TOK_CONST ||
+                             s->token.val == TOK_FUNCTION || s->token.val == TOK_CLASS)) {
+            JSParsePos at;
+            js_parse_get_pos(s, &at);
+            if (next_token(s))
+                return -1;
+            if (s->token.val == TOK_IDENT && ts_note_declared_value(s, s->token.u.ident.atom))
+                return -1;
+            if (js_parse_seek_token(s, &at))
+                return -1;
         }
         /* `declare const|let|var a: T, b?: U = 1;`: each annotation is
            parsed as a type, so `{ x: 1 } | null`, `Map<K, { v: V }>` and a

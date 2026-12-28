@@ -936,7 +936,7 @@ static char *js_module_path(const char *name, bool use_realpath)
 #endif
 }
 
-static char *js_path_to_url(const char *path)
+char *js_path_to_url(const char *path)
 {
     char *url = malloc(strlen(path) * 3 + 10), *q = url;
 

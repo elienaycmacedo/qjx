@@ -280,25 +280,25 @@ static bool is_file(const char *name)
     return (packed_count && find_packed(name)) || (stat(name, &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG);
 }
 
-/* A relative or absolute module specifier names its file as in Bun: when there is no file of that
-   name, "./a.js" may be a.ts, a.tsx or a.mts (".mjs" a.mts, ".cjs" a.cts, ".jsx" a.tsx or a.ts),
-   "./a" takes the first extension that exists, in Bun's order, and "./dir" dir/index with one.
-   The name of the module is the file found, so that every way to name it gives one module. */
-static char *qjs_normalize(JSContext *ctx, const char *base, const char *name, void *opaque)
+static const char *const qjs_exts[] = { ".tsx", ".jsx", ".mts", ".ts", ".mjs", ".js", ".cts", ".cjs", ".json" };
+
+/* The file that the path `n` names, as Bun finds it, or `n` itself; NULL when out of memory. Takes `n`. */
+static char *qjs_probe(JSContext *ctx, char *n)
 {
-    static const char *const exts[] = { ".tsx", ".jsx", ".mts", ".ts", ".mjs", ".js", ".cts", ".cjs", ".json" };
     static const char *const from_js[] = { ".ts", ".tsx", ".mts", NULL }, *const from_jsx[] = { ".tsx", ".ts", NULL },
         *const from_mjs[] = { ".mts", NULL }, *const from_cjs[] = { ".cts", NULL };
-    char *n = JS_DefaultModuleNormalize(ctx, base, name), *found = NULL;
     const char *const *map = NULL;
+    char *found;
     size_t len, cap;
 
-    if (!n || !(name[0] == '.' || name[0] == '/') || is_file(n))
+    if (!n || is_file(n))
         return n;
     len = strlen(n);
     cap = len + 16;
-    if (!(found = js_malloc(ctx, cap)))
-        goto done;
+    if (!(found = js_malloc(ctx, cap))) {
+        js_free(ctx, n);
+        return NULL;
+    }
     if (js__has_suffix(n, ".js")) map = from_js;
     else if (js__has_suffix(n, ".jsx")) map = from_jsx;
     else if (js__has_suffix(n, ".mjs")) map = from_mjs;
@@ -309,13 +309,13 @@ static char *qjs_normalize(JSContext *ctx, const char *base, const char *name, v
         if (is_file(found))
             goto use;
     }
-    for (int i = 0; i < countof(exts); i++) {
-        snprintf(found, cap, "%s%s", n, exts[i]);
+    for (int i = 0; i < countof(qjs_exts); i++) {
+        snprintf(found, cap, "%s%s", n, qjs_exts[i]);
         if (is_file(found))
             goto use;
     }
-    for (int i = 0; i < countof(exts); i++) {
-        snprintf(found, cap, "%s%sindex%s", n, len && n[len - 1] == '/' ? "" : "/", exts[i]);
+    for (int i = 0; i < countof(qjs_exts); i++) {
+        snprintf(found, cap, "%s%sindex%s", n, len && n[len - 1] == '/' ? "" : "/", qjs_exts[i]);
         if (is_file(found))
             goto use;
     }
@@ -324,9 +324,363 @@ static char *qjs_normalize(JSContext *ctx, const char *base, const char *name, v
  use:
     js_free(ctx, n);
     return found;
- done:
-    js_free(ctx, n);
-    return NULL;
+}
+
+static _Thread_local bool qjs_requiring;   /* the name comes from require(): the "require" condition */
+
+/* What an entry of "exports" gives: a path with `star` in place of `*`, or NULL */
+static char *qjs_export_target(JSContext *ctx, JSValueConst t, const char *star, int depth)
+{
+    char *r = NULL;
+
+    if (depth > 16)
+        return NULL;
+    if (JS_IsString(t)) {
+        const char *s = JS_ToCString(ctx, t), *p;
+        size_t n;
+        if (!s)
+            return NULL;
+        p = strchr(s, '*');
+        n = strlen(s) + (p && star ? strlen(star) : 0) + 1;
+        if ((r = js_malloc(ctx, n))) {
+            if (p && star)
+                snprintf(r, n, "%.*s%s%s", (int)(p - s), s, star, p + 1);
+            else
+                snprintf(r, n, "%s", s);
+        }
+        JS_FreeCString(ctx, s);
+    } else if (JS_IsArray(t)) {
+        int64_t i, len = 0;
+        JS_GetLength(ctx, t, &len);
+        for (i = 0; i < len && !r; i++) {
+            JSValue e = JS_GetPropertyInt64(ctx, t, i);
+            r = qjs_export_target(ctx, e, star, depth + 1);
+            JS_FreeValue(ctx, e);
+        }
+    } else if (JS_IsObject(t)) {
+        /* the first condition of Bun's that the package names, in the package's order */
+        JSPropertyEnum *props;
+        uint32_t i, count;
+        if (JS_GetOwnPropertyNames(ctx, &props, &count, t, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY))
+            return NULL;
+        for (i = 0; i < count; i++) {
+            const char *k = JS_AtomToCString(ctx, props[i].atom);
+            bool match = k && (!strcmp(k, "bun") || !strcmp(k, "node") || !strcmp(k, "default") ||
+                               !strcmp(k, qjs_requiring ? "require" : "import"));
+            JS_FreeCString(ctx, k);
+            if (match) {
+                JSValue e = JS_GetProperty(ctx, t, props[i].atom);
+                r = qjs_export_target(ctx, e, star, depth + 1);
+                JS_FreeValue(ctx, e);
+                break;   /* null or a miss there ends the search, as in Node */
+            }
+        }
+        JS_FreePropertyEnum(ctx, props, count);
+    }
+    return r;
+}
+
+/* "exports" of a package for the subpath "." or "./x", or "imports" for "#x": the target, or NULL */
+static char *qjs_exports(JSContext *ctx, JSValueConst exports, const char *sub)
+{
+    char lead = sub[0];
+    JSPropertyEnum *props;
+    uint32_t i, count;
+    bool paths = false;
+    char *r = NULL, *best = NULL;
+    size_t best_len = 0;
+
+    if (!JS_IsObject(exports) || JS_IsArray(exports))
+        return !strcmp(sub, ".") ? qjs_export_target(ctx, exports, NULL, 0) : NULL;
+    if (JS_GetOwnPropertyNames(ctx, &props, &count, exports, JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY))
+        return NULL;
+    for (i = 0; i < count && !paths; i++) {
+        const char *k = JS_AtomToCString(ctx, props[i].atom);
+        paths = k && k[0] == lead;
+        JS_FreeCString(ctx, k);
+    }
+    if (!paths) {
+        JS_FreePropertyEnum(ctx, props, count);
+        return !strcmp(sub, ".") ? qjs_export_target(ctx, exports, NULL, 0) : NULL;
+    }
+    for (i = 0; i < count && !r; i++) {
+        const char *k = JS_AtomToCString(ctx, props[i].atom), *star;
+        if (!k)
+            continue;
+        star = strchr(k, '*');
+        if (!strcmp(k, sub)) {
+            JSValue e = JS_GetProperty(ctx, exports, props[i].atom);
+            r = qjs_export_target(ctx, e, NULL, 0);
+            JS_FreeValue(ctx, e);
+            js_free(ctx, best);
+            best = NULL;
+            JS_FreeCString(ctx, k);
+            break;
+        }
+        if (star) {
+            size_t pre = star - k, post = strlen(star + 1), n = strlen(sub);
+            if (n >= pre + post && !strncmp(sub, k, pre) && !strcmp(sub + n - post, star + 1) && pre >= best_len) {
+                char *middle = js_malloc(ctx, n - pre - post + 1);
+                JSValue e = JS_GetProperty(ctx, exports, props[i].atom);
+                if (middle) {
+                    snprintf(middle, n - pre - post + 1, "%.*s", (int)(n - pre - post), sub + pre);
+                    js_free(ctx, best);
+                    best = qjs_export_target(ctx, e, middle, 0);
+                    best_len = pre + 1;
+                    js_free(ctx, middle);
+                }
+                JS_FreeValue(ctx, e);
+            }
+        }
+        JS_FreeCString(ctx, k);
+    }
+    JS_FreePropertyEnum(ctx, props, count);
+    return r ? r : best;
+}
+
+static char *qjs_join(JSContext *ctx, const char *dir, const char *rel)
+{
+    size_t n = strlen(dir) + strlen(rel) + 2;
+    char *r = js_malloc(ctx, n);
+    if (r) {
+        if (rel[0] == '.' && (rel[1] == '/' || rel[1] == '\\'))
+            rel += 2;
+        snprintf(r, n, "%s/%s", dir, rel);
+    }
+    return r;
+}
+
+/* A file of `pkg` in its folder `dir`, for the subpath `sub` ("" or "/x"), as Bun finds it:
+   "exports" when the package has them, else the file itself, "main", index, "module" */
+static char *qjs_package_file(JSContext *ctx, const char *dir, const char *sub)
+{
+    char *pj = qjs_join(ctx, dir, "package.json"), *r = NULL, *t;
+    size_t n;
+    uint8_t *text = pj && is_file(pj) ? js_load_file(ctx, &n, pj) : NULL;
+    JSValue v = JS_UNDEFINED, e;
+
+    js_free(ctx, pj);
+    if (text) {
+        v = JS_ParseJSON(ctx, (char *)text, n, "package.json");
+        js_free(ctx, text);
+        if (JS_IsException(v)) {
+            JS_FreeValue(ctx, JS_GetException(ctx));
+            v = JS_UNDEFINED;
+        }
+    }
+    if (JS_IsObject(v)) {
+        e = JS_GetPropertyStr(ctx, v, "exports");
+        if (!JS_IsUndefined(e) && !JS_IsException(e)) {
+            char *subpath = js_malloc(ctx, strlen(sub) + 2);
+            if (subpath) {
+                snprintf(subpath, strlen(sub) + 2, ".%s", sub);
+                t = qjs_exports(ctx, e, subpath);
+                js_free(ctx, subpath);
+                if (t) {
+                    r = qjs_join(ctx, dir, t);
+                    js_free(ctx, t);
+                    if (r && !is_file(r)) {
+                        js_free(ctx, r);
+                        r = NULL;
+                    }
+                }
+            }
+            JS_FreeValue(ctx, e);
+            JS_FreeValue(ctx, v);
+            return r;
+        }
+        JS_FreeValue(ctx, e);
+    }
+    if (*sub) {
+        r = qjs_probe(ctx, qjs_join(ctx, dir, sub + 1));
+        if (r && !is_file(r)) {
+            js_free(ctx, r);
+            r = NULL;
+        }
+    } else {
+        static const char *const fields[] = { "main", NULL, "module" };
+        for (int i = 0; i < countof(fields) && !r; i++) {
+            if (!fields[i]) {
+                r = qjs_probe(ctx, qjs_join(ctx, dir, "index"));
+            } else if (JS_IsObject(v)) {
+                e = JS_GetPropertyStr(ctx, v, fields[i]);
+                if (JS_IsString(e)) {
+                    const char *s = JS_ToCString(ctx, e);
+                    if (s)
+                        r = qjs_probe(ctx, qjs_join(ctx, dir, s));
+                    JS_FreeCString(ctx, s);
+                }
+                JS_FreeValue(ctx, e);
+            }
+            if (r && !is_file(r)) {
+                js_free(ctx, r);
+                r = NULL;
+            }
+        }
+    }
+    JS_FreeValue(ctx, v);
+    return r;
+}
+
+/* The folder of the importer `base`, or the current one */
+static bool qjs_base_dir(const char *base, char *dir, size_t size)
+{
+    size_t n;
+    if (*base == '<' || (!strchr(base, '/') && !strchr(base, '\\'))) {
+#ifdef _WIN32
+        return _getcwd(dir, (int)size) != NULL;
+#else
+        return getcwd(dir, size) != NULL;
+#endif
+    }
+    snprintf(dir, size, "%s", base);
+    n = strlen(dir);
+    while (n > 0 && dir[n - 1] != '/' && dir[n - 1] != '\\')
+        n--;
+    dir[n > 1 ? n - 1 : n] = 0;
+    if (!dir[0])
+        snprintf(dir, size, ".");
+    return true;
+}
+
+/* The nearest package.json above `base`, parsed, with its folder in `dir`; JS_UNDEFINED if none */
+static JSValue qjs_nearest_package(JSContext *ctx, const char *base, char *dir, size_t size)
+{
+    char path[JS__PATH_MAX];
+    size_t n;
+    if (!qjs_base_dir(base, dir, size))
+        return JS_UNDEFINED;
+    for (;;) {
+        snprintf(path, sizeof path, "%s/package.json", dir);
+        if (is_file(path)) {
+            uint8_t *text = js_load_file(ctx, &n, path);
+            JSValue v = text ? JS_ParseJSON(ctx, (char *)text, n, "package.json") : JS_UNDEFINED;
+            js_free(ctx, text);
+            if (JS_IsException(v)) {
+                JS_FreeValue(ctx, JS_GetException(ctx));
+                v = JS_UNDEFINED;
+            }
+            return v;
+        }
+        n = strlen(dir);
+        while (n > 0 && dir[n - 1] != '/' && dir[n - 1] != '\\')
+            n--;
+        if (n == 0 || !strcmp(dir, ".") || !strcmp(dir, "/"))
+            return JS_UNDEFINED;
+        dir[n > 1 ? n - 1 : 1] = 0;
+    }
+}
+
+/* "#x" from the "imports" of the nearest package.json, or a package that names itself by the
+   "name" of its package.json and has "exports": NULL when not */
+static char *qjs_own_package(JSContext *ctx, const char *base, const char *name)
+{
+    char dir[JS__PATH_MAX], *r = NULL;
+    JSValue pj = qjs_nearest_package(ctx, base, dir, sizeof dir), v;
+
+    if (!JS_IsObject(pj)) {
+        JS_FreeValue(ctx, pj);
+        return NULL;
+    }
+    if (name[0] == '#') {
+        v = JS_GetPropertyStr(ctx, pj, "imports");
+        if (JS_IsObject(v)) {
+            char *t = qjs_exports(ctx, v, name);
+            if (t) {
+                r = t[0] == '.' || t[0] == '/' ? qjs_join(ctx, dir, t) : NULL;
+                js_free(ctx, t);
+                if (r && !is_file(r)) {
+                    js_free(ctx, r);
+                    r = NULL;
+                }
+            }
+        }
+        JS_FreeValue(ctx, v);
+    } else {
+        v = JS_GetPropertyStr(ctx, pj, "name");
+        if (JS_IsString(v)) {
+            const char *own = JS_ToCString(ctx, v);
+            size_t n = own ? strlen(own) : 0;
+            if (own && !strncmp(name, own, n) && (name[n] == 0 || name[n] == '/')) {
+                JSValue e = JS_GetPropertyStr(ctx, pj, "exports");
+                if (!JS_IsUndefined(e) && !JS_IsException(e))
+                    r = qjs_package_file(ctx, dir, name + n);
+                JS_FreeValue(ctx, e);
+            }
+            JS_FreeCString(ctx, own);
+        }
+        JS_FreeValue(ctx, v);
+    }
+    JS_FreeValue(ctx, pj);
+    return r;
+}
+
+/* A bare specifier, "pkg", "pkg/x" or "@scope/pkg/x", in the node_modules folders from the folder of
+   `base` up: NULL when none has it */
+static char *qjs_node_modules(JSContext *ctx, const char *base, const char *name)
+{
+    const char *sub = strchr(name, '/');
+    char dir[JS__PATH_MAX], pkg_dir[JS__PATH_MAX];
+    size_t n;
+
+    if (name[0] == '@' && sub)
+        sub = strchr(sub + 1, '/');
+    if (!sub)
+        sub = name + strlen(name);
+    if (*base == '<' || (!strchr(base, '/') && !strchr(base, '\\'))) {
+#ifdef _WIN32
+        if (!_getcwd(dir, sizeof dir))
+#else
+        if (!getcwd(dir, sizeof dir))
+#endif
+            return NULL;
+    } else {
+        snprintf(dir, sizeof dir, "%s", base);
+        n = strlen(dir);
+        while (n > 0 && dir[n - 1] != '/' && dir[n - 1] != '\\')
+            n--;
+        dir[n > 1 ? n - 1 : n] = 0;
+        if (!dir[0])
+            snprintf(dir, sizeof dir, ".");
+    }
+    for (;;) {
+        struct stat st;
+        n = strlen(dir);
+        if (!(n >= 12 && !strcmp(dir + n - 12, "node_modules"))) {
+            snprintf(pkg_dir, sizeof pkg_dir, "%s/node_modules/%.*s", dir, (int)(sub - name), name);
+            if (stat(pkg_dir, &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR)
+                return qjs_package_file(ctx, pkg_dir, sub);
+        }
+        while (n > 0 && dir[n - 1] != '/' && dir[n - 1] != '\\')
+            n--;
+        if (n == 0 || !strcmp(dir, ".") || !strcmp(dir, "/"))
+            return NULL;
+        dir[n > 1 ? n - 1 : 1] = 0;
+        if (n == 1)
+            dir[1] = 0;
+    }
+}
+
+/* A relative or absolute module specifier names its file as in Bun: when there is no file of that
+   name, "./a.js" may be a.ts, a.tsx or a.mts (".mjs" a.mts, ".cjs" a.cts, ".jsx" a.tsx or a.ts),
+   "./a" takes the first extension that exists, in Bun's order, and "./dir" dir/index with one.
+   A bare one, "pkg/x", is looked for in node_modules, with the package's "exports". The name of
+   the module is the file found, so that every way to name it gives one module. */
+static char *qjs_normalize(JSContext *ctx, const char *base, const char *name, void *opaque)
+{
+    char *n;
+
+    if (name[0] == '.' || name[0] == '/')
+        return qjs_probe(ctx, JS_DefaultModuleNormalize(ctx, base, name));
+    if (name[0] && !strchr(name, ':') && name[0] != '\\' && !(packed_count && find_packed(name))) {
+        char *found = qjs_own_package(ctx, base, name);
+        if (!found && name[0] != '#')
+            found = qjs_node_modules(ctx, base, name);
+        if (found)
+            return found;
+    }
+    n = JS_DefaultModuleNormalize(ctx, base, name);
+    return n;
 }
 
 /* The runtime of a @jsxImportSource is requested without an extension: looks for one in 'path'. */
@@ -342,6 +696,8 @@ static bool find_runtime(const char *name, char *path, size_t size)
     }
     return false;
 }
+
+#include "commonjs.h"
 
 JSModuleDef *qjs_loader(JSContext *ctx, const char *name, void *opaque, JSValueConst attributes)
 {
@@ -390,6 +746,19 @@ JSModuleDef *qjs_loader(JSContext *ctx, const char *name, void *opaque, JSValueC
             v = JS_Eval(ctx, jsx_runtime, sizeof jsx_runtime - 1, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
             goto js;
         }
+    }
+    if (!packing && cjs_code_file(name) && file_exists(name)) {
+        /* an import of code, with no type: an ES module or CommonJS */
+        bool typed = false;
+        if (JS_IsObject(attributes)) {
+            v = JS_GetPropertyStr(ctx, attributes, "type");
+            if (JS_IsException(v))
+                return NULL;
+            typed = !JS_IsUndefined(v);
+            JS_FreeValue(ctx, v);
+        }
+        if (!typed)
+            return cjs_load(ctx, name);
     }
     if (!packing || js__has_suffix(name, ".dll") || js__has_suffix(name, ".so"))
         return js_module_loader(ctx, name, opaque, attributes);
@@ -720,6 +1089,44 @@ static int eval_stream(JSContext *ctx, const char *filename, FILE *stream,
         return -1;
     if (module < 0)
         module = is_module(ctx, filename, buf, len, lang);
+    if (*filename != '<' && strncmp(filename, "/dev/", 5) && cjs_code_file(filename)) {
+        /* CommonJS when it needs it, see commonjs.h; else a script stays one (a .ts without import
+           or export, as tsc reads it) */
+        JSValue v = module ? cjs_compile(ctx, filename, buf, len, 0)
+                           : cjs_compile(ctx, filename, buf, len, JS_EVAL_FLAG_FILE_CJS);
+        if (JS_IsException(v)) {
+            if (module) {
+                js_free(ctx, buf);
+                main_failed(ctx);
+                return -1;
+            }
+            JS_FreeValue(ctx, JS_GetException(ctx));
+        } else if (JS_VALUE_GET_TAG(v) == JS_TAG_MODULE) {
+            js_free(ctx, buf);
+            if (cjs_set_meta_require(ctx, JS_VALUE_GET_PTR(v)) < 0) {
+                JS_FreeValue(ctx, v);
+                main_failed(ctx);
+                return -1;
+            }
+            return run_compiled(ctx, v, true);
+        } else {
+            JSValue used = JS_GetPropertyStr(ctx, v, "used");
+            if (module || JS_ToBool(ctx, used) || cjs_file_flags(filename) == JS_EVAL_FLAG_FILE_CJS) {
+                JSValue r = cjs_run(ctx, v, filename, true);
+                JS_FreeValue(ctx, v);
+                JS_FreeValue(ctx, used);
+                js_free(ctx, buf);
+                if (JS_IsException(r)) {
+                    main_failed(ctx);
+                    return -1;
+                }
+                JS_FreeValue(ctx, r);
+                return 0;
+            }
+            JS_FreeValue(ctx, used);
+            JS_FreeValue(ctx, v);
+        }
+    }
     eval_flags = lang | (module ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL);
     ret = eval_buf(ctx, buf, len, filename, eval_flags);
     js_free(ctx, buf);
@@ -930,6 +1337,7 @@ static int run_test262(int argc, char **argv, int64_t stack_size)
     JS_FreeValue(ctx, v);
 end:
     test262_free(ctx, qjs_test);
+    cjs_free(ctx);
     js_std_free_handlers(rt);
     JS_FreeContext(ctx);
     JS_FreeRuntime(rt);
@@ -1424,6 +1832,7 @@ done:
         JS_ComputeMemoryUsage(rt, &stats);
         JS_DumpMemoryUsage(stdout, &stats, rt);
     }
+    cjs_free(ctx);
     js_std_free_handlers(rt);
     JS_FreeContext(ctx);
     JS_FreeRuntime(rt);
@@ -1454,6 +1863,7 @@ done:
     }
     return 0;
  fail:
+    cjs_free(ctx);
     js_std_free_handlers(rt);
     JS_FreeContext(ctx);
     JS_FreeRuntime(rt);

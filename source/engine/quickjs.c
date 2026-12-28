@@ -1182,6 +1182,7 @@ struct JSModuleDef {
     bool func_created;
     bool ts; /* compiled from TypeScript: its imports of types are erased */
     bool ts_metadata; /* with emitDecoratorMetadata, which may name an import of a type */
+    bool ts_export_equals; /* `export = value` in an ES module: require() gives the value */
     JSModuleStatus status : 8;
     /* temp use during js_module_link() & js_module_evaluate() */
     int dfs_index, dfs_ancestor_index;
@@ -24445,6 +24446,8 @@ typedef struct JSParseState {
                                    see quickts_legacy.h */
     bool ts_legacy_class; /* the next class has legacy decorators, at: */
     JSParsePos ts_legacy_pos;
+    JSAtom ts_eq_name; /* `export = name`, which the end may erase */
+    int ts_eq_start, ts_eq_end, ts_eq_export;
     bool ts_key_is_number; /* the last property name was a number literal */
     double ts_number_key;
     JSFunctionDef *ts_ns_decl; /* body of the namespace whose `export let`
@@ -36226,6 +36229,12 @@ JSValue JS_RequireModule(JSContext *ctx, const char *basename,
     ns = JS_GetModuleNamespace(ctx, m);
     if (JS_IsException(ns))
         return JS_EXCEPTION;
+    if (m->ts_export_equals) {
+        /* TypeScript's `export = value`, see ts_parse_export_equals() */
+        JSValue v = JS_GetProperty(ctx, ns, JS_ATOM_default);
+        JS_FreeValue(ctx, ns);
+        return v;
+    }
     p = JS_VALUE_GET_OBJ(ns);
     if (!p->shape->proto) {
         /* code compiled from ESM to CommonJS asks for this property; the
@@ -37288,7 +37297,7 @@ static __exception int js_parse_export(JSParseState *s)
         /* `export default N`, N a namespace erased for declaring only
            types: tsc emits nothing */
         if (s->ts && s->token.val == TOK_IDENT &&
-            ts_is_type_ns(s, s->token.u.ident.atom)) {
+            ts_is_type_name(s, s->token.u.ident.atom)) {
             JSParsePos pos;
             js_parse_get_pos(s, &pos);
             if (next_token(s))
@@ -43439,6 +43448,8 @@ static JSValue js_eval_source(JSContext *ctx, JSValueConst this_obj,
     s->ts_erased_count = 0;
     if (err) {
     fail:
+        JS_FreeAtom(ctx, s->ts_eq_name);
+        s->ts_eq_name = JS_ATOM_NULL;
         free_token(s, &s->token);
         js_free_function_def(ctx, fd);
         if (pesm)
@@ -43450,6 +43461,7 @@ static JSValue js_eval_source(JSContext *ctx, JSValueConst this_obj,
 
     if (m != NULL)
         m->has_tla = fd->has_await;
+    ts_export_equals_end(s, fd);
     ts_elide_aliases(ctx, fd);
     if (s->ts && m)
         ts_drop_shadowed_imports(ctx, fd);

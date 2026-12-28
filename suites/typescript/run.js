@@ -109,19 +109,23 @@ function* walk(dir) {
   }
 }
 const OPTION = /^\/{2}\s*@(\w+)\s*:\s*([^\r\n]*)/;
+// The files of a case. "@symlink: a,b" after a file's name makes a and b links to it, which the
+// case writes as copies: a link outside node_modules is read as the file it names, as tsc does.
 function units(path, text) {
-  const files = []; let name = null, content;
+  const files = []; let name = null, content, links = [];
+  const add = () => { files.push({ name, content: content ?? "" }); for (const l of links) files.push({ name: l, content: content ?? "", link: true }); links = []; };
   for (const line of text.replace(/^\uFEFF/, "").split(/\r?\n/)) {
     const m = OPTION.exec(line);
     if (m) {
+      if (m[1].toLowerCase() === "symlink" && name !== null) { links.push(...m[2].split(",").map(s => s.trim()).filter(Boolean)); continue; }
       if (m[1].toLowerCase() !== "filename") continue;
-      if (name !== null) files.push({ name, content: content ?? "" });
+      if (name !== null) add();
       name = m[2].trim(); content = undefined;
       continue;
     }
     content = content === undefined ? line : content + "\n" + line;
   }
-  files.push({ name: name ?? path.split(/[\\/]/).at(-1), content: content ?? "" });
+  name ??= path.split(/[\\/]/).at(-1); add();
   return files;
 }
 const slash = name => name.replace(/\\/g, "/").replace(/^(\.\/|\/)+/, ""), base = name => name.split(/[\\/]/).at(-1);
@@ -238,6 +242,11 @@ const EXCEPTIONS = new Map([
   ["run compiler/classExpressionWithStaticProperties3.ts", "tsc's JavaScript shares one variable between the classes of a loop: 4 4 4 where ECMAScript gives 0 2 4"],
   ["run compiler/classExpressionWithStaticPropertiesES63.ts", "tsc's JavaScript shares one variable between the classes of a loop: 4 4 4 where ECMAScript gives 0 2 4"],
   ["run compiler/jsFileCompilationLetDeclarationOrder2.ts", 'tsc adds "use strict" to a .js file that had none, which changes what it does'],
+  ["run compiler/declarationQuotedMembers.ts", "a name that is only declared (declare const) is read: tsc's CommonJS reads exports.mapped, which is undefined; in the ES module that the file is, the name is not defined"],
+  ["run compiler/reverseMappedTypeDeepDeclarationEmit.ts", "a name that is only declared (declare const) is read: tsc's CommonJS reads exports.SimpleStringValidator, which is undefined; in the ES module that the file is, the name is not defined"],
+  ["run compiler/constEnumNoPreserveDeclarationReexport.ts", "a const enum of a .d.ts file: tsc puts its values in the other file; qjx, like Bun, compiles each file alone"],
+  ["run compiler/requireOfJsonFileWithTraillingComma.ts", "tsc reads JSON with a trailing comma and writes it without one; Bun and qjx refuse it, as JSON.parse does"],
+  ["run conformance/jsdoc/declarations/jsDeclarationsPackageJson.ts", "tsc reads JSON with a trailing comma and writes it without one; Bun and qjx refuse it, as JSON.parse does"],
 ]);
 // An exception by the case alone, whatever its configuration
 const exceptionOf = k => EXCEPTIONS.has(k) ? k : EXCEPTIONS.has(k.replace(/ \(.*\)$/, "")) ? k.replace(/ \(.*\)$/, "") : null;
@@ -262,7 +271,7 @@ for (const suite of ["compiler", "conformance"]) {
     if (directives.module && directives.module.split(/\s*,\s*/).every(m => /^(system|amd|umd|none)$/.test(m))) { notRun++; continue; }
     const name = base(rel).replace(/\.(ts|tsx|js)$/, ""), files = units(path, source), errors = errorBaselines(ref, name), read = program(ref, name);
     const js = baselines(ref, name).filter(n => n.endsWith(".js")).map(n => ({ n, config: n.slice(name.length, -3) })).sort((a, b) => rank(b.config) - rank(a.config) || (a.config < b.config ? -1 : a.config > b.config ? 1 : 0))[0];
-    const config = js && rank(js.config) > -Infinity ? js.config : null, outs = config !== null ? outputs(std.loadFile(join(ref, js.n)), files) : [];
+    const config = js && rank(js.config) > -Infinity ? js.config : null, outs = config !== null ? outputs(std.loadFile(join(ref, js.n)), files.filter(f => !f.link)) : [];
     const at = join(tmp, suite, rel.replace(/\.(ts|tsx|js)$/, "").replaceAll("/", sep)), c = { name: `${suite}/${rel}`, at, config, files: [] };
     // Not run: a case that tsc compiles with errors, whose JavaScript does not say how the source
     // should behave, and one whose output changes from run to run.
@@ -281,7 +290,7 @@ for (const suite of ["compiler", "conformance"]) {
       const lang = language(f.name), file = join(at, "ts", safe(f.name) || "index.ts");
       // a case in UTF-16 keeps its encoding, so that qjx reads it as tsc did
       if (order && files.length === 1) writeUtf16(file, f.content, order); else write(file, f.content);
-      if (!lang || !inProgram(read, f.name)) continue;
+      if (f.link || !lang || !inProgram(read, f.name)) continue;
       // the configuration in which tsc reads the file best: the one with the fewest syntax errors
       let codes = null;
       for (const byFile of errors.values()) { const k = codesOf(byFile, f.name); if (!codes || k.filter(isSyntax).length < codes.filter(isSyntax).length) codes = k; }
@@ -337,10 +346,10 @@ const tidy = (r, dir) => {
   const err = strip(r.err).split("\n").find(l => l.trim() && !/^\s+at /.test(l)) ?? "";
   return { out: strip(r.out), err, kind: /^\w*/.exec(err)[0], code: r.code };
 };
-// JavaScript that cannot run in qjx: CommonJS, or a module that is not in the case.
+// JavaScript that cannot run in qjx: a module that is not in the case (by import or require).
 // Nor does JavaScript that needs tsc's helpers (__decorate...) or the JSX factory of its configuration,
 // or that tsc wrote from source with errors and does not compile.
-const unrunnable = r => /^(ReferenceError: (require|exports|module|define|System|React|h|jsx|_jsx\w*|tslib|__\w+) is not defined|ReferenceError: could not load module|SyntaxError|TypeError: .*evaluating '[\w.]*React\.createElement)/.test(r.err);
+const unrunnable = r => /^(ReferenceError: (require|exports|module|define|System|React|h|jsx|_jsx\w*|tslib|__\w+) is not defined|ReferenceError: could not load module|Error: Cannot find module|SyntaxError|TypeError: .*evaluating '[\w.]*React\.createElement)/.test(r.err);
 let ran = 0, same = 0, skipped = 0; const leftOut = {};
 if (!parseOnly) {
   const jobsRun = [];

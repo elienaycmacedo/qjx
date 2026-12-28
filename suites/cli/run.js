@@ -47,7 +47,7 @@ for (const v of ["qjx", "qjs"]) {
   const q = join(BIN, v + EXE), small = v === "qjs", c = (name, args, expected, o) => addCase(`${v} ${name}`, q, args, expected, o);
   c("ts", ["ts.ts"], TS); c("ts with a backslash", [join(here, "ts.ts")], TS); c("tsx", ["jsx.tsx"], JSX); c("classic jsx", ["classic.jsx"], "<a href><b>hi</b></a>\n");
   const d = join(tmp, v + " ç"); mkdirSync(d, { recursive: true });
-  c("std", ["std.js", d.replaceAll("\\", "/")], `line 1 line 2 null\n${WIN ? "16 16" : "14 14"} true\n0 null\n00042 x 1.50 undefined string\n{"a":[1,"é",null]}\nundefined undefined undefined undefined object QuickJX\npopen\ns m t1 t2\n`);
+  c("std", ["std.js", d.replaceAll("\\", "/")], `line 1 line 2 null\n${WIN ? "16 16" : "14 14"} true\n0 null\n00042 x 1.50 undefined string\n{"a":[1,"é",null]}\nundefined undefined undefined function object QuickJX\npopen\ns m t1 t2\n`);
   c("limit in a worker", ["--memory-limit", "32000", "limit.js"], "InternalError out of memory\n");
   c("long path", ["long.js", join(tmp, v + "-long").replaceAll("\\", "/"), q], `true 7 7 ${WIN ? 21 : 20} 0 m.js,s.js\n0 0 0 2\n`.repeat(WIN ? 2 : 1) + "0000000\n");
   c("long string", ["-e", "try { 'x'.repeat(2 ** 30) } catch (e) { print(e.name, e.message) }"], "RangeError Out of memory\n");
@@ -99,7 +99,9 @@ for (const v of ["qjx", "qjs"]) {
   c("repl --jsx", ["--jsx", "-i"], '{ type: "b", key: "k", props: { a: 1, children: "t" } }\n3\n', { input: 'const p = {a:1}; <b {...p}\n  key="k">t</b>\n1+2\n' });
   c("-c with two types", ["-c", "ts.ts", "-o", join(tmp, v + "-no.exe")], "", { code: 1, error: /two different types/ });
   c("repl --ts", ["--ts", "-i"], "8\n", { input: "let n: number = 8\nn as number\n" });
-  c(".cts with import and export", ["esm.cts"], "42\n"); c(".cts without them", ["script.cts"], "3 undefined\n");
+  c(".cts with import and export", ["esm.cts"], "42\n"); c(".cts without them", ["script.cts"], "3 object\n");
+  c("CommonJS imported by an ES module, and require() of both", [join("cjs", "main.mjs")], "b.cjs object true\na.mjs\nmain 1 default,k,later 1 D 1\n1 2 2 true\n");
+  c("a CommonJS main file", [join("cjs", "main.cjs")], "b.cjs object true\n1 1 object true true\nMODULE_NOT_FOUND true\n");
   c("unhandled rejection at the last turn", ["-e", "(async () => { throw new TypeError('late') })(); console.log('end')"], "end\n", { code: 1, error: /^TypeError: late\n/ });
   c("legacy decorators, metadata and assigned fields from tsconfig.json", [join("legacy", "decorators.ts")],
     "run design:returntype Boolean\nrun design:paramtypes String,Number\nrun design:type Function\narg run 0\nmethod run desc\n" +

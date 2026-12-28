@@ -62,6 +62,8 @@ typedef enum {
     TS_SYM_EXPORT_VAR,  /* `export var` in this block of a namespace */
     TS_SYM_EXPORT_LET,  /* `export let` or `export const`, idem */
     TS_SYM_TYPE_NS,     /* a namespace that declares only types: erased */
+    TS_SYM_TYPE,        /* an interface or a type alias */
+    TS_SYM_DECLARED,    /* `declare var x`: a value for tsc, though none exists */
 } TSSymbolKind;
 
 struct TSEnumConst {
@@ -93,6 +95,7 @@ struct TSAlias {
     int start, end;     /* its code, in fd->byte_code */
     bool used;
     bool dropped;       /* a declaration of the same name came later */
+    bool require;       /* `import x = require("m")`, which makes a module of the file for tsc */
 };
 
 static JSFunctionDef *ts_root(JSFunctionDef *fd)
@@ -194,15 +197,49 @@ static __exception int ts_note_type_ns(JSParseState *s, JSAtom name)
     return ts_get_symbol(s, fd, fd->scope_level, name, TS_SYM_TYPE_NS) ? 0 : -1;
 }
 
+/* An interface or a type alias: `export default Foo` and `export = Foo` are
+   erased for it */
+static __exception int ts_note_type_name(JSParseState *s, JSAtom name)
+{
+    JSFunctionDef *fd = s->cur_func;
+
+    return ts_get_symbol(s, fd, fd->scope_level, name, TS_SYM_TYPE) ? 0 : -1;
+}
+
+static __exception int ts_note_declared_value(JSParseState *s, JSAtom name)
+{
+    JSFunctionDef *fd = s->cur_func;
+
+    return ts_get_symbol(s, fd, fd->scope_level, name, TS_SYM_DECLARED) ? 0 : -1;
+}
+
+static bool ts_is_type_sym(JSParseState *s, JSAtom name, bool any_type);
+
 /* Whether `name`, where the parser is, is a namespace that was erased for
    declaring only types, and no value of the same name hides it. */
 static bool ts_is_type_ns(JSParseState *s, JSAtom name)
+{
+    return ts_is_type_sym(s, name, false);
+}
+
+/* Idem, or an interface or a type alias, and no value of that name is declared */
+static bool ts_is_type_name(JSParseState *s, JSAtom name)
+{
+    TSSymbol *sym;
+
+    for (sym = ts_root(s->cur_func)->ts_symbols; sym; sym = sym->next)
+        if (sym->kind == TS_SYM_DECLARED && sym->name == name)
+            return false;
+    return ts_is_type_sym(s, name, true);
+}
+
+static bool ts_is_type_sym(JSParseState *s, JSAtom name, bool any_type)
 {
     JSFunctionDef *cur = s->cur_func, *fd;
     TSSymbol *sym;
 
     for (sym = ts_root(cur)->ts_symbols; sym; sym = sym->next) {
-        if (sym->kind != TS_SYM_TYPE_NS || sym->name != name)
+        if (!(sym->kind == TS_SYM_TYPE_NS || (any_type && sym->kind == TS_SYM_TYPE)) || sym->name != name)
             continue;
         for (fd = cur; fd && fd != sym->owner; fd = fd->parent) {
             if (find_var(s->ctx, fd, name) >= 0)
@@ -697,6 +734,14 @@ static __exception int ts_parse_import_equals(JSParseState *s, bool export_flag)
     }
     if (s->token.val != TOK_IDENT || s->token.u.ident.is_reserved)
         return js_parse_error(s, "identifier expected");
+    /* `import exports = N.c` at the top of a file: a name of its own, not the
+       one of CommonJS, so the file is not read as CommonJS */
+    if (s->cjs && !fd->parent && !fd->ts_ns &&
+        (ts_is_word(s, "exports") || ts_is_word(s, "require") || ts_is_word(s, "module") ||
+         ts_is_word(s, "__filename") || ts_is_word(s, "__dirname"))) {
+        s->esm = true;
+        return js_parse_error(s, "import and export need an ES module");
+    }
     name = JS_DupAtom(ctx, s->token.u.ident.atom);
     if (next_token(s) || js_parse_expect(s, '='))
         goto fail;
@@ -779,6 +824,7 @@ static __exception int ts_parse_import_equals(JSParseState *s, bool export_flag)
         al->fd = fd;
         al->name = JS_DupAtom(ctx, name);
         al->scope_level = fd->scope_level;
+        al->require = require;
         al->start = start;
         al->end = fd->byte_code.size;
         al->next = root->ts_aliases;
@@ -839,7 +885,7 @@ static void ts_elide_aliases(JSContext *ctx, JSFunctionDef *fd)
     for (al = list; al; al = al->next) {
         /* at the top of a script, the alias is a global variable that other
            scripts may read: tsc keeps it */
-        if (!fd->module && al->fd == fd && al->scope_level == fd->body_scope)
+        if (!fd->module && al->fd == fd && al->scope_level == fd->body_scope && !al->require)
             al->used = true;
         for (i = 0; fd->module && i < fd->module->export_entries_count; i++) {
             JSExportEntry *me = &fd->module->export_entries[i];
