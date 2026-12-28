@@ -94,9 +94,10 @@ cached_file() {
 }
 # cached_git NAME URL COMMIT [PATH...]: a checkout of COMMIT in the cache (only PATH, if given)
 cached_git() {
-  local d="$CACHE/$1" url=$2 commit=$3; shift 3
+  local name=$1 url=$2 commit=$3; shift 3
+  local d="$CACHE/$name"
   if [ "$(cat "$d/.quickjx-commit" 2>/dev/null)" != "$commit" ]; then
-    echo "$1: fetching $commit to $CACHE"
+    echo "$name: fetching $commit to $CACHE"
     rm -rf "$d"
     git init -q "$d"
     git -C "$d" config core.autocrlf false
