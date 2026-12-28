@@ -1,4 +1,4 @@
-/* Intl.DurationFormat: cada unidade por um formatador de numeros, e a juncao pelo ListFormat do ICU. */
+/* Intl.DurationFormat: each unit through a number formatter, joined by the ICU ListFormat. */
 #include "unicode/ures.h"
 
 enum { U_YEARS, U_MONTHS, U_WEEKS, U_DAYS, U_HOURS, U_MINUTES, U_SECONDS, U_MILLI, U_MICRO, U_NANO, U_UNITS };
@@ -6,7 +6,7 @@ static const char duration_units[] = "years|months|weeks|days|hours|minutes|seco
 enum { S_SHORT = 1, S_NUMERIC = 3, S_TWO, S_DIGITAL = 3 };
 typedef struct {
     char locale[LOC_MAX], id[LOC_MAX], nu[40]; int style, digits, unit[U_UNITS], always[U_UNITS]; UChar sep[8]; int sep_len;
-    UNumberFormatter *f[U_UNITS][2]; UFormattedNumber *r; UListFormatter *lf; UFormattedList *lr;   /* o segundo de cada par nunca mostra o sinal */
+    UNumberFormatter *f[U_UNITS][2]; UFormattedNumber *r; UListFormatter *lf; UFormattedList *lr;   /* the second of each pair never shows the sign */
 } DurationFormat;
 static void duration_free(JSRuntime *rt, JSValueConst v)
 {
@@ -33,7 +33,7 @@ static int duration_unit_options(JSContext *ctx, JSValueConst o, DurationFormat 
         else if (numeric_like(prev)) { s = S_NUMERIC; always = u == U_MINUTES || u == U_SECONDS; }
         else { s = f->style; always = 0; }
     }
-    if (u > U_SECONDS && s == S_NUMERIC) always = 0;   /* e a fracao da unidade anterior */
+    if (u > U_SECONDS && s == S_NUMERIC) always = 0;   /* is the fraction of the previous unit */
     if ((d = duration_enum(ctx, o, shown, "display name", "auto|always", always)) == FAIL) return -1;
     if ((d && u > U_SECONDS && s == S_NUMERIC) || (numeric_like(prev) && !numeric_like(s))) { JS_ThrowRangeError(ctx, "style option is inconsistent"); return -1; }
     if ((u == U_MINUTES || u == U_SECONDS) && numeric_like(prev)) s = S_TWO;
@@ -65,8 +65,8 @@ end:
 }
 static JSValue duration_new(JSContext *ctx, JSValueConst target, int argc, JSValueConst *a) { return NEW(I_DURATION, DurationFormat, duration_init); }
 
-/* ---------- o valor ---------- */
-/* Segundos e nanossegundos exatos da unidade u em diante; 0 se passar do limite. Todo double inteiro se divide sem erro. */
+/* ---------- the value ---------- */
+/* The exact seconds and nanoseconds from unit u on; 0 past the limit. Every integral double divides without error. */
 static int duration_total(const double *v, int from, int64_t *sec, int64_t *nano)
 {
     static const double scale[U_UNITS] = { [U_DAYS] = 86400, [U_HOURS] = 3600, [U_MINUTES] = 60, [U_SECONDS] = 1, [U_MILLI] = 1e3, [U_MICRO] = 1e6, [U_NANO] = 1e9 }; int64_t s = 0, n = 0;
@@ -84,7 +84,7 @@ static int duration_valid(const double *v)
     for (int i = 0; i < U_UNITS; i++) { int k = (v[i] > 0) - (v[i] < 0); if (!isfinite(v[i]) || (k && sign && k != sign) || (i < U_DAYS && fabs(v[i]) >= 4294967296.0)) return 0; if (k) sign = k; }
     return duration_total(v, U_DAYS, &s, &n);
 }
-static int parse_duration(const char *s, double *v)   /* ISO 8601, como o Temporal */
+static int parse_duration(const char *s, double *v)   /* ISO 8601, as in Temporal */
 {
     static const char letters[] = "ymwdhms"; int sign = *s == '-' ? -1 : 1, u = -1, any = 0, time = 0; char *end;
     if (*s == '-' || *s == '+') s++;
@@ -134,7 +134,7 @@ static int to_duration(JSContext *ctx, JSValueConst x, double *v)   /* ToDuratio
     return 0;
 }
 
-/* ---------- formatacao ---------- */
+/* ---------- formatting ---------- */
 static int fraction_follows(const DurationFormat *f, int u) { return u >= U_SECONDS && u < U_NANO && f->unit[u + 1] == S_NUMERIC; }
 static UNumberFormatter *duration_number(DurationFormat *f, int u, int unsigned_, UErrorCode *e)
 {
@@ -147,7 +147,7 @@ static UNumberFormatter *duration_number(DurationFormat *f, int u, int unsigned_
     else { enum_name(duration_units, u, name); name[strlen(name) - 1] = 0; sk(&k, " unit/"); sk(&k, name); sk(&k, s == 0 ? " unit-width-full-name" : s == S_SHORT ? " unit-width-short" : " unit-width-narrow"); }
     return *p = open_skeleton(&k, f->id, e);
 }
-static void duration_fraction(const double *v, int u, char *out)   /* o total de u em diante, em decimal exato; out de 64 */
+static void duration_fraction(const double *v, int u, char *out)   /* the total from u on, as an exact decimal; out of 64 */
 {
     int64_t s = 0, n = 0; char b[48]; int len, point = 9 - 3 * (u - U_SECONDS), skip;
     duration_total(v, u, &s, &n); len = snprintf(b, sizeof b, "%lld%09lld", (long long)llabs(s), (long long)llabs(n)) - point;
@@ -190,7 +190,7 @@ static int duration_pieces(JSContext *ctx, DurationFormat *f, const double *v, P
     }
     return 0;
 }
-static JSValue duration_join(JSContext *ctx, const UFormattedValue *v, Pieces *q)   /* os literais da lista entre as partes de cada elemento */
+static JSValue duration_join(JSContext *ctx, const UFormattedValue *v, Pieces *q)   /* the list's literals between the parts of each element */
 {
     UErrorCode e = U_ZERO_ERROR; int32_t n, at = 0, i = 0, a, b; const UChar *s = ufmtval_getString(v, &n, &e); UConstrainedFieldPosition *c = ucfpos_open(&e); JSValue out = JS_NewArray(ctx); int err = 0;
     ucfpos_constrainField(c, UFIELD_CATEGORY_LIST, ULISTFMT_ELEMENT_FIELD, &e);

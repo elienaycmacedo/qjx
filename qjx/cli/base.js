@@ -1,33 +1,33 @@
-// Console e timers no formato do Bun 1.5.0: do wjs (wirch.js) e do qjs, que chama sem hooks. N traz o que e nativo.
+// Console and timers in the Bun 1.5.0 format: shared by wjs (wirch.js) and qjs, which calls it without hooks. N brings what is native.
 (function (N, G, hooks) {
 "use strict";
-const alone = !hooks; if (alone) delete Error.prototype.stack;   // e propriedade de cada erro, como no Bun
+const alone = !hooks; if (alone) delete Error.prototype.stack;   // it is a property of each error, as in Bun
  hooks ??= { buffers: { isBuffer: () => false }, modules: { isModuleObject: () => false } };
-// Os bytes de uma vista. DataView destacada, ou fora da faixa depois de um resize, conta como vazia: nela, byteLength e byteOffset lancam.
-// Como raw, mas recusa a DataView fora do buffer e, com strict, qualquer vista de um buffer transferido.
+// The bytes of a view. A detached DataView, or one out of bounds after a resize, counts as empty: on it, byteLength and byteOffset throw.
+// Like raw, but rejects a DataView outside its buffer and, with strict, any view of a transferred buffer.
 N.sound = (v, strict) => { try { v.byteLength; } catch { throw new TypeError("Underlying ArrayBuffer has been detached from the view or out-of-bounds"); } if (strict && v.buffer.detached) throw new TypeError("Buffer is detached"); return N.raw(v); };
 N.raw = v => { let at = 0, n = 0; if (v.buffer.detached) return new Uint8Array(0); try { n = v.byteLength; at = v.byteOffset; } catch { return new Uint8Array(0); } return new Uint8Array(v.buffer, at, n); };
 const own = { inspect: v => { const f = new Fmt(false); f.indent = 0; f.value(v, true); return f.out; } }; own.inspect.custom = Symbol.for("nodejs.util.inspect.custom"); own.inspect.defaultOptions = { depth: 2, colors: false };
 const { now, classOf, proxyTarget, promiseState } = N;
 const getProto = Object.getPrototypeOf, getDesc = Object.getOwnPropertyDescriptor, ownKeys = Reflect.ownKeys;
 const { stringify } = JSON, fnText = Function.prototype.toString, errText = Error.prototype.toString;
-// O Bun escreve \u001B em textos de 8 bits e \u001b nos de 16.
+// Bun writes \u001B in 8-bit strings and \u001b in 16-bit ones.
 const quoteText = s => { const q = stringify(s); return q.includes("\\u00") && !/[^\0-\xff]/.test(s) ? q.replace(/\\(?:u00(..)|.)/g, (m, x) => x ? "\\u00" + x.toUpperCase() : m) : q; };
 const mapForEach = Map.prototype.forEach, setForEach = Set.prototype.forEach, dateIso = Date.prototype.toISOString, reText = RegExp.prototype.toString;
 const describe = getDesc(Symbol.prototype, "description").get;
-const defProp = Object.defineProperty, append = (a, v) => { defProp(a, a.length, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); };   // push chamaria setters que o programa pos em Array.prototype
+const defProp = Object.defineProperty, append = (a, v) => { defProp(a, a.length, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); };   // push would call setters that the program put on Array.prototype
 const apply = Reflect.apply, objProto = Object.prototype, MAX = 80;
 const IDENT = /^[A-Za-z_$][\w$]*$/;
 const TYPED = /^(?:(?:Big)?(?:Int|Uint)\d+|Uint8Clamped|Float\d+)Array$/;
-const wellFormed = String.prototype.toWellFormed, repeat = String.prototype.repeat;   // guardados: o programa pode apagar os do prototipo
-const write = (fd, s) => { N.testHead?.(); N.write(fd, apply(wellFormed, s, [])); };   // surrogate solto vira U+FFFD, como no Bun
+const wellFormed = String.prototype.toWellFormed, repeat = String.prototype.repeat;   // kept: the program may delete the prototype's ones
+const write = (fd, s) => { N.testHead?.(); N.write(fd, apply(wellFormed, s, [])); };   // a lone surrogate becomes U+FFFD, as in Bun
 const symText = s => `Symbol(${apply(describe, s, []) ?? ""})`;
 const sameValue = Object.is, CUSTOM = Symbol.for("nodejs.util.inspect.custom"), { DOMException } = G;
 
-// O console sai em cores num terminal; FORCE_COLOR e NO_COLOR mandam mais. Vale o ambiente em que o programa abriu, como no Bun: mudar process.env depois nao conta.
+// The console prints in color on a terminal; FORCE_COLOR and NO_COLOR take precedence. The environment the program started with applies, as in Bun: changing process.env later does not count.
 const paints = { __proto__: null }; const painted = N.painted = fd => paints[fd] ??= (() => { G.process; const { FORCE_COLOR: f, NO_COLOR: no, TERM: t } = N.firstEnv ?? {}; return f !== undefined ? f !== "0" && f !== "false" : !no && t !== "dumb" && N.isTTY(fd); })();
 const dye = (code, s) => `\x1b[0m\x1b[${code}m${s}\x1b[0m`;
-// Uma linha do fonte em cores, na janela de um erro
+// A source line in color, in the window of an error
 const WORDS = {}; for (const [c, l] of [[35, "async await break case catch class const continue debugger default do else export extends finally for function if import in instanceof let new return static super switch throw try typeof var void while with yield"], [33, "null undefined true false this"], [31, "delete"], [34, "as type interface enum declare namespace abstract private public protected readonly implements"]]) for (const w of l.split(" ")) WORDS[w] = c;
 const TOKEN = /(\/\/.*|\/\*[^]*?(?:\*\/|$))|("(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?)|(`)|(\.[A-Za-z_$][\w$]*(?=\())|((?<=[.#])[\w$]+)|((?<![\w$])\d[\w.]*)|([A-Za-z_$][\w$]*)|(;)|([^])/g;
 const paintLine = t => {
@@ -36,7 +36,7 @@ const paintLine = t => {
     const [s, note, text, tick, call, , digit, word, end] = m, now = fresh; fresh = false;
     if (note) r += dye(2, s); else if (text) r += dye(32, s); else if (call) r += "\x1b[0m\x1b[3m" + `\x1b[1m${s}\x1b[0m`; else if (digit) r += dye(33, s); else if (end) r += dye(2, s);
     else if (word) { const c = Object.hasOwn(WORDS, s) && WORDS[s]; fresh = s === "new"; r += c ? dye(c, s) : now && t[TOKEN.lastIndex] === "(" ? dye(1, s) : s; }
-    else if (tick) {   // um modelo: o texto em verde, e ${...} pintado por dentro
+    else if (tick) {   // a template: the text in green, with ${...} painted inside
       let i = m.index + 1, from = m.index; for (; i < t.length && t[i] !== "`"; i++) {
         if (t[i] === "\\") i++; else if (t[i] === "$" && t[i + 1] === "{") { const a = i + 2; let deep = 1, j = a; for (; j < t.length && deep; j++) if (t[j] === "{") deep++; else if (t[j] === "}") deep--; if (i > from) r += dye(32, t.slice(from, i)); r += "${" + paintLine(t.slice(a, deep ? j : j - 1)); from = deep ? j : (r += "}", j); i = j - 1; TOKEN.lastIndex = 0; }
       }
@@ -45,34 +45,34 @@ const paintLine = t => {
   }
   return r;
 };
-let group = 0; N.shown = new Set();   // prototipos cujos getters o console mostra pelo valor
+let group = 0; N.shown = new Set();   // prototypes whose getters the console shows by value
 
-/* ---------- formatador ---------- */
+/* ---------- formatter ---------- */
 N.formatter = () => Fmt; let nextDepth = 2, usual = 2; const takeDepth = () => { const d = nextDepth; nextDepth = usual; return d; }; N.setDepth = d => { nextDepth = usual = d || Infinity; };   // console.dir(v, { depth })
 const iterProto = G.Iterator?.prototype;
 const nextOf = v => getProto(v).next, mapNext = nextOf(new Map().values()), setNext = nextOf(new Set().values());
-const take = N.takeIterator = o => N.iteratorRest(o);   // so olha: o Bun gasta os itens ao mostrar, e isso e erro dele (decisao do Eli)
+const take = N.takeIterator = o => N.iteratorRest(o);   // only looks: Bun consumes the items when showing them, and that is a Bun bug (Eli's decision)
 const isRest = kind => kind === "Map Iterator" || kind === "Set Iterator";
-// O nome que a funcao ou a classe tem no fonte; a propriedade "name" so nas nativas
+// The name the function or class has in the source; the "name" property only for native ones
 const nameOf = f => {
   const text = apply(fnText, f, []), native = text.includes("[native code]"), d = native && getDesc(f, "name"); if (d && typeof d.value === "string") return d.value;
   const own = N.funcName(f); if (own !== undefined) return own;
   const k = classOf(f); if (k !== "Proxy") { const m = /^class\s+(?!extends\b)([^\s{<(\/]+)/.exec(text); if (m) return m[1]; }
-  return "";   // sem nome no fonte: a propriedade nao conta, como no Bun
+  return "";   // no name in the source: the property does not count, as in Bun
 };
-// Symbol.toStringTag so como valor: getter de classe do usuario nao conta, como no Bun
+// Symbol.toStringTag only as a value: a getter on a user class does not count, as in Bun
 const tagOf = o => { for (let p = o; p; p = getProto(p)) { const d = getDesc(p, Symbol.toStringTag); if (d) { const t = d.get ? N.shown.has(p) || p === iterProto ? o[Symbol.toStringTag] : undefined : d.value; return typeof t === "string" && t ? t : undefined; } } };
-const bytes = s => /[^\0-\x7f]/.test(s) ? s.replace(/[^\0-\x7f]/gu, c => c < "\u0800" ? "--" : c.length > 1 ? "----" : "---").length : s.length;   // o tamanho em UTF-8, que e o que o Bun conta
-// Object.prototype, deste contexto ou de outro
+const bytes = s => /[^\0-\x7f]/.test(s) ? s.replace(/[^\0-\x7f]/gu, c => c < "\u0800" ? "--" : c.length > 1 ? "----" : "---").length : s.length;   // the length in UTF-8, which is what Bun counts
+// Object.prototype, from this context or another
 const isRoot = p => p === objProto || getProto(p) === null && typeof getDesc(p, "__lookupGetter__")?.value === "function" && getDesc(p, "hasOwnProperty") !== undefined;
-// Os construtores da linguagem e da web saem como classes; so Promise sai como funcao, como no Bun
+// The constructors of the language and the web print as classes; only Promise prints as a function, as in Bun
 const isNativeClass = f => { const d = f !== Promise && getDesc(f, "prototype"); return !!d && !d.writable && getDesc(d.value ?? {}, "constructor")?.value === f && apply(fnText, f, []).includes("[native code]"); };
 class Fmt {
   out = ""; est = 0; indent = group; depth = 0; seen = [];
   max = takeDepth(); constructor(single) { this.single = single; }
   add(s, n = s.length) { this.out += s; this.est += n; }
-  ink(code, s, n = s.length) { this.out += this.colors ? `\x1b[0m\x1b[${code}m${s}\x1b[0m` : s; this.est += n; }   // as cores de Bun.inspect; a conta das colunas nao muda
-  mark(code, s, n = s.length) { this.out += this.colors ? `\x1b[${code}m${s}\x1b[0m` : s; this.est += n; }   // sem o \x1b[0m da frente
+  ink(code, s, n = s.length) { this.out += this.colors ? `\x1b[0m\x1b[${code}m${s}\x1b[0m` : s; this.est += n; }   // the colors of Bun.inspect; the column count does not change
+  mark(code, s, n = s.length) { this.out += this.colors ? `\x1b[${code}m${s}\x1b[0m` : s; this.est += n; }   // without the leading \x1b[0m
   comma() { this.out += this.colors ? "\x1b[0m\x1b[2m,\x1b[0m" : ","; }
   key(s) { this.add(this.colors ? `\x1b[0m${s}\x1b[2m:\x1b[0m ` : `${s}: `, s.length + 2); }
   line() { this.out += "\n" + apply(repeat, "  ", [this.indent]); this.est = this.indent * 2; }
@@ -83,7 +83,7 @@ class Fmt {
       case "number": this.ink(33, sameValue(v, -0) ? "-0" : String(v)); return;
       case "bigint": { const s = String(v); this.ink(33, s + "n", s.length); return; }
       case "symbol": this.ink(34, symText(v)); return;
-      case "function": { const s = this.fn(v), c = /^\[class (.*?)(?: extends (.*))?\]$/s.exec(s); this.mark(36, s, c && c[1] !== "(anonymous)" ? c[1].length + (c[2] || "").length : 0); return; }   // os custos (2o argumento) foram medidos no Bun
+      case "function": { const s = this.fn(v), c = /^\[class (.*?)(?: extends (.*))?\]$/s.exec(s); this.mark(36, s, c && c[1] !== "(anonymous)" ? c[1].length + (c[2] || "").length : 0); return; }   // the costs (2nd argument) were measured in Bun
       case "object": if (v === null) this.ink(33, "null"); else this.object(v); return;
       default: this.ink(v === undefined ? 2 : 33, String(v));
     }
@@ -116,7 +116,7 @@ class Fmt {
       const [head, l, part] = N.blobText(o); this.add(this.colors ? head.replace(/^(\w+)( \()([^()]*)\)$/, "\x1b[0m$1\x1b[0m$2\x1b[33m$3\x1b[0m)") : head); if (!l.length) return; this.add(" {"); this.indent++; this.depth++;
       l.forEach(([k, v], i) => { if (i) this.out += ","; this.line(); this.add(`${k}: `); this.value(v, true); }); this.depth--; this.indent--; if (part) this.out += "\n"; this.line(); this.out += "}"; return;
     }
-    const said = N.testLabel?.(o); if (said) { this.add(said[0]); if (said.length > 1) this.value(said[1], true); return; }   // os assimetricos de bun:test
+    const said = N.testLabel?.(o); if (said) { this.add(said[0]); if (said.length > 1) this.value(said[1], true); return; }   // the asymmetric matchers of bun:test
     if (N.webText?.(o, this)) return;
     if (N.params) { const p = N.params(o); if (p) return this.params(p); }
     if (this.seen.includes(o)) return this.ink(36, "[Circular]");
@@ -135,7 +135,7 @@ class Fmt {
     }
     if (o instanceof Timeout || Immediate.is(o)) return this.add(o.label(), 0);
     const label = hooks.label?.(o); if (label) return this.add(label, 0);
-    if (this.wrong && kind === "Uint8Array" && hooks.buffers.textOf) { const s = hooks.buffers.textOf(o); if (s !== undefined) return this.add(quoteText(s)); }   // dentro de um erro, o Bun mostra bytes como texto
+    if (this.wrong && kind === "Uint8Array" && hooks.buffers.textOf) { const s = hooks.buffers.textOf(o); if (s !== undefined) return this.add(quoteText(s)); }   // inside an error, Bun shows bytes as text
     append(this.seen, o); this.depth++;
     if (list) this.array(o);
     else if (isMap || isSet) this.collection(o, isMap);
@@ -195,7 +195,7 @@ class Fmt {
   collection(o, isMap) {
     const n = o.size;
     if (!n) return this.add(isMap ? "Map {}" : "Set {}", 0);
-    const start = this.est; this.add(`${isMap ? "Map" : "Set"}(${n}) {`); this.indent++; if (!this.single) this.est = start;   // aqui a quebra de linha nao zera a conta
+    const start = this.est; this.add(`${isMap ? "Map" : "Set"}(${n}) {`); this.indent++; if (!this.single) this.est = start;   // here a line break does not reset the count
     let i = 0;
     const item = (v, k) => {
       if (this.single) { if (i++) { this.comma(); this.est++; } this.add(" "); } else { const e = this.est; this.line(); this.est = e; }
@@ -213,13 +213,13 @@ class Fmt {
   }
   close(est) { this.line(); this.out += "}"; this.est = est; }
   prop(o, k, self) {
-    const d = getDesc(o, k); if (this.eager && o === self && (d.get || d.set)) return this.value(o[k], true);   // bun:test mostra o valor
+    const d = getDesc(o, k); if (this.eager && o === self && (d.get || d.set)) return this.value(o[k], true);   // bun:test shows the value
     if (self !== undefined && d.get && temporals.has(o)) { let v; try { v = self[k]; } catch {} return this.value(v, true); }
-    if (self !== undefined && d.get && (N.shown.has(o) || N.shown.has(getProto(o)) && !(o instanceof DOMException) || hooks.modules.isModuleObject(self) || isIntl(self))) return this.value(self[k], true);   // `module`: mostra os valores
+    if (self !== undefined && d.get && (N.shown.has(o) || N.shown.has(getProto(o)) && !(o instanceof DOMException) || hooks.modules.isModuleObject(self) || isIntl(self))) return this.value(self[k], true);   // `module`: shows the values
     if (d.get || d.set) this.mark(36, d.get ? d.set ? "[Getter/Setter]" : "[Getter]" : "[Setter]"); else this.field(d.value);
   }
-  field(v) { const twice = this.colors && typeof v === "string"; if (twice) this.out += "\x1b[0m\x1b[32m"; this.value(v, true); if (twice) this.out += "\x1b[0m"; }   // o Bun pinta duas vezes um texto que e valor de propriedade
-  rest(kind, items) {   // o que falta num iterador de Map ou Set
+  field(v) { const twice = this.colors && typeof v === "string"; if (twice) this.out += "\x1b[0m\x1b[32m"; this.value(v, true); if (twice) this.out += "\x1b[0m"; }   // Bun paints a string that is a property value twice
+  rest(kind, items) {   // what is left in a Map or Set iterator
     this.add(kind.replace(" ", "") + " { ", 0); if (!items.length) { this.out += apply(repeat, "  ", [this.indent]) + "}"; return; }
     this.indent++; for (const v of items) { this.line(); this.value(v, true); this.out += ","; } this.indent--; this.line(); this.out += "}";
   }
@@ -233,11 +233,11 @@ class Fmt {
     for (let p = o, i = 0; p && !isRoot(p) && i < 5 && !bare && !(i && isNs); p = getProto(p), i++)
       for (const k of ownKeys(p)) {
         if (used.has(k) || k === "__proto__" && p !== o || k === "stack" && o instanceof DOMException) continue;
-        let d; try { d = getDesc(p, k); } catch (e) { if (!isNs) throw e; }   // num ciclo de modulos, o que ainda nao foi inicializado fica de fora
+        let d; try { d = getDesc(p, k); } catch (e) { if (!isNs) throw e; }   // in a module cycle, what is not initialized yet is left out
         if (!d || (p === o || k === Symbol.toStringTag) && !d.enumerable) continue;
         used.add(k); append(items, [p, k]);
       }
-    if (proto === DOMException.prototype) items.sort((a, b) => (a[1] === "code" ? 0 : 1) - (b[1] === "code" ? 0 : 1));   // ordem do Bun
+    if (proto === DOMException.prototype) items.sort((a, b) => (a[1] === "code" ? 0 : 1) - (b[1] === "code" ? 0 : 1));   // in Bun's order
     let shown = items.filter(([p, k]) => k !== Symbol.toStringTag || p !== o || getDesc(p, k).get); if (!shown.length) shown = items; if (this.sorted) { const key = k => typeof k === "symbol" ? k.description ?? "" : k; shown = shown.filter(([p]) => p === o).toSorted(([, a], [, b]) => (a = key(a)) < (b = key(b)) ? -1 : a > b ? 1 : 0); }
     if (name) this.add(name + " ", 0);
     if (!shown.length) return this.add("{}", 0);
@@ -272,13 +272,13 @@ class Fmt {
     for (const c of more) { this.out += at.length ? "\n" : "\n\n"; if (left) this.out += "[Error ...]"; else { this.depth++; this.value(c, true); this.depth--; } }
   }
 }
-// as linhas do fonte que o Bun mostra antes do erro: a dele e ate cinco acima, cortadas em 1024 bytes
+// the source lines Bun shows before the error: its own line and up to five above, cut at 1024 bytes
 const texts = new Map(), NATIVE_ERRORS = /^(?:Error|(?:Type|Range|Syntax|Reference|Eval|URI|Aggregate)Error)\b/;
 function linesOf(file) {
   if (!texts.has(file)) { if (texts.size > 7) texts.clear(); const t = N.sourceText(file); texts.set(file, t === undefined ? undefined : t.split("\n")); }
   return texts.get(file);
 }
-// `new X()`: na tela o Bun aponta para o new; em erro.stack, para X. Os erros da linguagem ficam sem o new
+// `new X()`: on screen Bun points at the new; in error.stack, at X. The language's errors go without the new
 function place(f) {
   const m = /^(.*):(\d+):(\d+)(\)?)$/.exec(f), t = m && linesOf(m[1].slice(m[1].lastIndexOf(" (") + 1).replace(/^\(/, ""))?.[m[2] - 1]; if (!t) return f;
   const col = m[3] - 1; let to = /\bnew\s+(?:[\w$]+\.)*$/.exec(t.slice(0, col))?.index;
@@ -302,7 +302,7 @@ function cut(t) {
   let n = 0, i = 0; for (; i < t.length; i++) { const c = t.codePointAt(i), k = c < 128 ? 1 : c < 2048 ? 2 : c < 65536 ? 3 : 4; if (n + k > 1024) break; n += k; if (k === 4) i++; }
   return t.slice(0, i);
 }
-const temporals = new Set(Object.values(Object.getOwnPropertyDescriptors(G.Temporal)).map(d => d.value?.prototype).filter(Boolean));   // os getters delas aparecem com o valor
+const temporals = new Set(Object.values(Object.getOwnPropertyDescriptors(G.Temporal)).map(d => d.value?.prototype).filter(Boolean));   // their getters show with the value
 function isIntl(o) { const t = tagOf(o); return typeof t === "string" && t.startsWith("Intl.") && typeof G.Intl?.[t.slice(5)] === "function" && o instanceof G.Intl[t.slice(5)]; }
 function frames(stack) {
   if (typeof stack !== "string") return [];
@@ -316,7 +316,7 @@ function frames(stack) {
   return r;
 }
 const digits = v => typeof v === "bigint" ? v + "n" : sameValue(v, -0) ? "-0" : String(v);
-function format(args, fd = 1, hot = false) {   // hot: console.error, em vermelho
+function format(args, fd = 1, hot = false) {   // hot: console.error, in red
   const f = new Fmt(false), red = hot && painted(fd); f.colors = painted(fd); f.hot = red; f.out = apply(repeat, "  ", [group]); f.est = group * 2; const wrap = red && (args.length > 1 || typeof args[0] === "string"); if (wrap) f.out += "\x1b[0m\x1b[31m";
   let i = 0;
   while (i < args.length) {
@@ -325,7 +325,7 @@ function format(args, fd = 1, hot = false) {   // hot: console.error, em vermelh
     if (typeof v !== "string" || i >= args.length || !v.includes("%")) { f.value(v, false); continue; }
     let p = 0;
     for (;;) {
-      if (i >= args.length) { f.add(v.slice(p)); break; }   // sem mais argumentos, o resto sai como esta: %% tambem
+      if (i >= args.length) { f.add(v.slice(p)); break; }   // with no more arguments, the rest prints as is: %% too
       const q = v.indexOf("%", p);
       if (q < 0 || q === v.length - 1) { f.add(v.slice(p)); break; }
       const c = v[q + 1];
@@ -363,7 +363,7 @@ function dir(v, o) {
 }
 const toOut = (...a) => { write(1, format(a)); }, toErr = (...a) => { write(2, format(a, 2, true)); }, warnOut = (...a) => { write(2, format(a, 2)); };
 const plain = {}; N.nativePlain?.(plain); const width = N.textWidth = s => /^[ -~]*$/.test(s) ? s.length : plain.plainText(2, s, 0);
-// Bun.inspect: a profundidade nao tem limite, os textos de fora tambem vao entre aspas.
+// Bun.inspect: the depth has no limit, and top-level strings are quoted too.
 N.bunInspect = (v, o) => {
   const f = new Fmt(false); f.indent = 0; f.max = Infinity; f.bun = true; if (o !== null && typeof o === "object") {
     const { depth: d, colors, sorted, compact } = o, wrong = text => N.E.make(TypeError, "ERR_INVALID_ARG_TYPE", text); if (typeof d === "number") { if (d < 0) throw wrong(`expected depth to be greater than or equal to 0, got ${d}`); f.max = d === d ? Math.trunc(d) : 0; }
@@ -409,7 +409,7 @@ const con = {
   timeEnd(l = "default") { l = labelOf(l); if (times.has(l)) { write(2, `${spent(l)} ${l}\n`); times.delete(l); } },
   timeLog(l = "default", ...a) { l = labelOf(l); if (times.has(l)) write(2, `${spent(l)} ${l}` + (a.length ? " " + format(a, 2).trimStart() : "\n")); },
   write: function (...a) { let n = 0; for (const v of a) { const b = typeof v === "string" ? v : ArrayBuffer.isView(v) ? N.raw(v) : v instanceof ArrayBuffer ? new Uint8Array(v) : `${v}`; n += typeof b === "string" ? bytes(b) : b.length; if (typeof b === "string") write(1, b); else { N.testHead?.(); if (b.length) N.writeBytes(1, b); } } return n; },
-  async *[Symbol.asyncIterator]() { const d = new G.TextDecoder(); let s = "", any = false; for await (const c of G.Bun.stdin.stream()) { any = true; s += d.decode(c, { stream: true }); let i = 0, k; while ((k = s.indexOf("\n", i)) >= 0) { yield s.slice(i, k > i && s[k - 1] === "\r" ? k - 1 : k); i = k + 1; } if (i) s = s.slice(i); } s += d.decode(); if (any) yield s; },   // as linhas da entrada
+  async *[Symbol.asyncIterator]() { const d = new G.TextDecoder(); let s = "", any = false; for await (const c of G.Bun.stdin.stream()) { any = true; s += d.decode(c, { stream: true }); let i = 0, k; while ((k = s.indexOf("\n", i)) >= 0) { yield s.slice(i, k > i && s[k - 1] === "\r" ? k - 1 : k); i = k + 1; } if (i) s = s.slice(i); } s += d.decode(); if (any) yield s; },   // the input lines
   timeStamp: nothing("timeStamp"), takeHeapSnapshot: nothing("takeHeapSnapshot"),
   group(...a) { if (a.length) toOut(...a); group++; },
   groupEnd() { if (group) group--; },
@@ -418,8 +418,8 @@ con.groupCollapsed = con.group; con.record = nothing("record"); con.recordEnd = 
 
 defProp(con, "Console", { value: N.embedded("console")(N, G, con), writable: true, enumerable: true, configurable: true });
 
-/* ---------- contexto que segue o programa (node:async_hooks) ---------- */
-// O motor o leva por promises, await e jobs; keep o leva pelos retornos que vem do nucleo. thrownIn: onde estava o retorno que falhou, para quem ouve uncaughtException.
+/* ---------- context that follows the program (node:async_hooks) ---------- */
+// The engine carries it through promises, await and jobs; keep carries it through the callbacks that come from the core. thrownIn: where the callback that failed was, for uncaughtException listeners.
 const { context, setContext } = N;
 const within = (kept, fn, self, args) => { const old = context(); setContext(kept); try { return apply(fn, self, args); } finally { setContext(old); } };
 N.keep = fn => { const kept = context(); return kept === undefined ? fn : function (...args) { try { return within(kept, fn, this, args); } catch (e) { N.thrownIn = kept; throw e; } }; };
@@ -459,11 +459,11 @@ N.errorStack = (e, stack) => e instanceof DOMException ? apply(errText, e, []) :
 
 const live = new Map();
 const bad = m => E.make(TypeError, "ERR_INVALID_ARG_TYPE", m);
-let ids = 0;   // um contador so, como no Bun
-// Com o relogio falso de bun:test ligado, um timer e um objeto dele; se nao, o numero de um timer do libuv.
+let ids = 0;   // a single counter, as in Bun
+// With the fake clock of bun:test on, a timer is one of its objects; otherwise, the number of a libuv timer.
 const stopTimer = t => { if (typeof t === "object") t.stop(); else N.timerStop(t); }, refTimer = (t, on) => { if (typeof t !== "object") N.timerRef(t, on); };
 class Timeout {
-  #fn; #ms; #repeat; #id = ++ids; #native; #ref = true; #dead = false; #cleared = false; #fake;   // dead: rodou ou foi cancelado; cancelado nao volta nem com refresh
+  #fn; #ms; #repeat; #id = ++ids; #native; #ref = true; #dead = false; #cleared = false; #fake;   // dead: it ran or was cancelled; a cancelled one does not come back even with refresh
   constructor(fn, ms, repeat, fake) { this.#fake = fake; this.#fn = N.keep(fn); this.#ms = ms; this.#repeat = repeat; this.#start(); }
   #start() {
     this.#dead = false;
@@ -481,7 +481,7 @@ class Timeout {
   hasRef() { return this.#ref && !this.#dead; }
   [Symbol.toPrimitive]() { return this.#id; }
 }
-const warned = new Set(), warnTime = ms => {   // como o Node: NaN e negativo avisam uma vez; grande demais, sempre
+const warned = new Set(), warnTime = ms => {   // like Node: NaN and negative warn once; too large, always
   const [name, why] = ms !== ms ? ["NaN", "is not a number"] : ms < 0 ? ["Negative", "is a negative number"] : ["Overflow", "does not fit into a 32-bit signed integer"]; if (warned.has(name)) return; if (name !== "Overflow") warned.add(name);
   G.process.emitWarning(`${ms} ${why}.\nTimeout duration was set to 1.`, `Timeout${name}Warning`);
 };

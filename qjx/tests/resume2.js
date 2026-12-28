@@ -1,0 +1,1 @@
+setTimeout(() => { console.log("a"); setImmediate(() => { console.log("n1"); setTimeout(() => console.log("late"), 50); }); throw Error("x"); }, 1); setTimeout(() => console.log("t0"), 1); setTimeout(() => console.log("far"), 300);

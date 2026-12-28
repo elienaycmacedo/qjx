@@ -1032,34 +1032,34 @@ JS_EXTERN void JS_FreeCStringRT(JSRuntime *rt, const char *ptr);
 JS_EXTERN void JS_FreeCStringUTF16(JSContext *ctx, const uint16_t *ptr);
 JS_EXTERN void JS_FreeCStringRT_UTF16(JSRuntime *rt, const uint16_t *ptr);
 
-/* Para classes nativas fora do motor. */
-/* Objeto cujo prototipo vem de new.target (ou do realm dele); JS_UNDEFINED usa o do contexto. */
+/* For native classes outside the engine. */
+/* An object whose prototype comes from new.target (or from its realm); JS_UNDEFINED uses the context's. */
 JS_EXTERN JSValue JS_NewObjectFromCtor(JSContext *ctx, JSValueConst new_target, JSClassID class_id);
-/* O primitivo guardado em Number, BigInt, String, Boolean, Symbol ou Date (o tempo); o proprio valor se ja for primitivo; senao undefined. */
+/* The primitive held by a Number, BigInt, String, Boolean, Symbol or Date (the time); the value itself if it is already a primitive; otherwise undefined. */
 JS_EXTERN JSValue JS_GetPrimitiveValue(JSContext *ctx, JSValueConst val);
 JS_EXTERN JSValue JS_ToPrimitiveNumber(JSContext *ctx, JSValueConst val);
-/* O relogio de Date.now, em ns desde 1970. */
+/* The clock of Date.now, in ns since 1970. */
 JS_EXTERN int64_t JS_GetRealTime(JSRuntime *rt);
 JS_EXTERN JSValue JS_ToPrimitiveString(JSContext *ctx, JSValueConst val);
-/* BigInt de 128 bits, em duas metades (complemento de dois). JS_ToBigInt128 devolve 1 se o valor nao cabe, -1 com excecao. */
+/* 128-bit BigInt, in two halves (two's complement). JS_ToBigInt128 returns 1 if the value does not fit, -1 with an exception. */
 JS_EXTERN JSValue JS_NewBigInt128(JSContext *ctx, int64_t hi, uint64_t lo);
 JS_EXTERN int JS_ToBigInt128(JSContext *ctx, int64_t *phi, uint64_t *plo, JSValueConst val);
-/* Primeira das classes que o motor reserva para Temporal, e o ponteiro que quicktemporal.c guarda no runtime. */
+/* The first of the classes the engine reserves for Temporal, and the pointer that quicktemporal.c keeps in the runtime. */
 JS_EXTERN JSClassID JS_GetTemporalClassID(void);
 JS_EXTERN void JS_SetTemporalHostOpaque(JSRuntime *rt, const void *host);
 JS_EXTERN const void *JS_GetTemporalHostOpaque(JSRuntime *rt);
-/* Primeira das classes que o motor reserva para Intl. */
+/* The first of the classes the engine reserves for Intl. */
 JS_EXTERN JSClassID JS_GetIntlClassID(void);
-/* Com Intl, Array.prototype.toLocaleString repassa localidade e opcoes aos elementos. */
+/* With Intl, Array.prototype.toLocaleString passes the locale and options on to the elements. */
 JS_EXTERN void JS_SetHasIntl(JSContext *ctx, bool has);
-/* O fuso local, para Date. offset: milissegundos a leste de UTC; com local, ms e a hora local.
-   name: o nome do fuso naquele instante, em UTF-16; devolve o tamanho. Sem isto, vale o do sistema. */
+// The local time zone, for Date. offset: milliseconds east of UTC; with local, ms is the local time.
+// name: the name of the zone at that instant, in UTF-16; returns the length. Without this, the system's applies.
 typedef struct JSTimeZone {
     int64_t (*offset)(void *opaque, int64_t ms, bool local);
     int (*name)(void *opaque, int64_t ms, uint16_t *out, int size);
     void (*release)(void *opaque);
 } JSTimeZone;
-/* false, sem mudar nada, se o runtime ja tem um */
+/* false, changing nothing, if the runtime already has one */
 JS_EXTERN bool JS_SetTimeZone(JSRuntime *rt, const JSTimeZone *zone, void *opaque);
 JS_EXTERN void *JS_GetTimeZoneOpaque(JSRuntime *rt);
 JS_EXTERN JSValue JS_NewObjectProtoClass(JSContext *ctx, JSValueConst proto,

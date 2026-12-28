@@ -1,6 +1,6 @@
-/* std, os e bjson do motor, sem mexer no quickjs-libc.c: aqui so se troca o que ele chama.
-   - todo arquivo avaliado (import, std.loadScript, os.Worker) aceita TypeScript e JSX pelo nome;
-   - o laco de eventos tambem atende Atomics.waitAsync. */
+// The engine's std, os and bjson, without touching quickjs-libc.c: only what it calls is replaced here.
+// - every evaluated file (import, std.loadScript, os.Worker) accepts TypeScript and JSX by its name;
+// - the event loop also serves Atomics.waitAsync.
 #include "host.h"
 #include "paths.h"
 #define JS_Eval(ctx, s, n, name, flags) JS_Eval(ctx, s, n, name, (flags) | qjs_flags(name))
@@ -9,8 +9,8 @@
 #include "quickjs-libc.c"
 #undef JS_ExecutePendingJob
 
-/* Quem espera em waitAsync e acordado de outra thread, e o laco so conhece timers, leitura e workers: enquanto houver
-   alguem esperando, um timer curto traz o laco de volta aqui. Sem prazo e sem mais nada vivo, o processo pode acabar. */
+// A waiter in waitAsync is woken from another thread, and the loop only knows timers, reads and workers: while someone
+// is waiting, a short timer brings the loop back here. With no deadline and nothing else alive, the process may end.
 static _Thread_local int64_t tick;
 static JSValue nothing(JSContext *ctx, JSValueConst this_, int argc, JSValueConst *av) { return JS_UNDEFINED; }
 int qjs_job(JSRuntime *rt, JSContext **pctx)
@@ -28,7 +28,7 @@ int qjs_job(JSRuntime *rt, JSContext **pctx)
     ts->can_js_os_poll = true; return 0;
 }
 
-/* console e timers globais: o mesmo base.js do wjs, com o que ele precisa do lado nativo. */
+/* global console and timers: base.js, with what it needs on the native side. */
 static const uint8_t base_code[] = {
 #embed "base.qbc"
 };
@@ -55,7 +55,7 @@ static JSValue n_class(JSContext *ctx, JSValueConst this_, int argc, JSValueCons
     if (JS_IsProxy(a[0])) return JS_NewString(ctx, "Proxy");
     at = JS_GetClassName(JS_GetRuntime(ctx), JS_GetClassID(a[0])); v = JS_AtomToString(ctx, at); JS_FreeAtom(ctx, at); return v;
 }
-static JSValue n_target(JSContext *ctx, JSValueConst this_, int argc, JSValueConst *a) { JSValue v = argc > 1 && JS_ToBool(ctx, a[1]) ? JS_GetProxyHandler(ctx, a[0]) : JS_GetProxyTarget(ctx, a[0]); if (JS_IsException(v)) { JS_FreeValue(ctx, JS_GetException(ctx)); return JS_NULL; } return v; }   /* null: revogado */
+static JSValue n_target(JSContext *ctx, JSValueConst this_, int argc, JSValueConst *a) { JSValue v = argc > 1 && JS_ToBool(ctx, a[1]) ? JS_GetProxyHandler(ctx, a[0]) : JS_GetProxyTarget(ctx, a[0]); if (JS_IsException(v)) { JS_FreeValue(ctx, JS_GetException(ctx)); return JS_NULL; } return v; }   /* null: revoked */
 static JSValue n_func_name(JSContext *ctx, JSValueConst this_, int argc, JSValueConst *a) { return JS_GetSourceFunctionName(ctx, a[0]); }
 static JSValue n_iterator_rest(JSContext *ctx, JSValueConst this_, int argc, JSValueConst *a) { return argc > 1 ? JS_NewBool(ctx, JS_IsPairIterator(a[0])) : JS_PreviewMapIterator(ctx, a[0], false); }
 static JSValue n_promise(JSContext *ctx, JSValueConst this_, int argc, JSValueConst *a) { return JS_NewInt32(ctx, JS_PromiseState(ctx, a[0])); }
@@ -81,7 +81,7 @@ static const uint8_t console_code[] = {
 }, inspect_code[] = {
 #embed "inspect.qbc"
 };
-static JSValue n_embedded(JSContext *ctx, JSValueConst this_, int argc, JSValueConst *a)   /* so quando alguem usa */
+static JSValue n_embedded(JSContext *ctx, JSValueConst this_, int argc, JSValueConst *a)   /* only when someone uses it */
 {
     const char *s = JS_ToCString(ctx, a[0]); JSValue f; int con;
     if (!s) return JS_EXCEPTION;
@@ -89,7 +89,7 @@ static JSValue n_embedded(JSContext *ctx, JSValueConst this_, int argc, JSValueC
     f = JS_ReadObject(ctx, con ? console_code : inspect_code, con ? sizeof console_code : sizeof inspect_code, JS_READ_OBJ_BYTECODE);
     return JS_IsException(f) ? f : JS_EvalFunction(ctx, f);
 }
-const char *qjs_expr;   /* o texto do -e */
+const char *qjs_expr;   /* the text of -e */
 static JSValue n_source_text(JSContext *ctx, JSValueConst this_, int argc, JSValueConst *a)
 {
     const char *p = JS_ToCString(ctx, a[0]); size_t n; uint8_t *s; JSValue v = JS_UNDEFINED;
@@ -107,14 +107,14 @@ int qjs_base(JSContext *ctx)
 {
     JSValue f = JS_ReadObject(ctx, base_code, sizeof base_code, JS_READ_OBJ_BYTECODE), a[2], r;
     if (!JS_IsException(f)) f = JS_EvalFunction(ctx, f);
-    JS_SetOwnErrorStack(JS_GetRuntime(ctx), "wirch:");   /* erro.stack como no Bun; --test262 nao passa por aqui */
+    JS_SetOwnErrorStack(JS_GetRuntime(ctx), "wirch:");   /* error.stack as in Bun; --test262 does not come through here */
     a[0] = JS_NewObject(ctx); a[1] = JS_GetGlobalObject(ctx); JS_SetPropertyFunctionList(ctx, a[0], natives, countof(natives));
     r = JS_IsException(f) ? f : JS_Call(ctx, f, JS_UNDEFINED, 2, (JSValueConst *)a);
     JS_FreeValue(ctx, a[0]); JS_FreeValue(ctx, a[1]); JS_FreeValue(ctx, f); JS_FreeValue(ctx, r);
     return JS_IsException(r) ? -1 : 0;
 }
 
-/* js_std_await, mas sem girar para sempre quando nada mais pode resolver a promise. */
+/* js_std_await, but without spinning forever when nothing else can settle the promise. */
 JSValue qjs_await(JSContext *ctx, JSValue obj)
 {
     JSRuntime *rt = JS_GetRuntime(ctx); JSThreadState *ts = js_get_thread_state(rt); JSContext *c; int r;

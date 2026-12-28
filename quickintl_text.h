@@ -1,4 +1,4 @@
-/* Collator, ListFormat, RelativeTimeFormat, DisplayNames, Segmenter e os metodos de String que dependem da localidade. */
+/* Collator, ListFormat, RelativeTimeFormat, DisplayNames, Segmenter and the String methods that depend on the locale. */
 #include "unicode/ubrk.h"
 #include "unicode/uldnames.h"
 #include "unicode/ulistformatter.h"
@@ -19,7 +19,7 @@ static int collator_init(JSContext *ctx, Collator *f, JSValueConst locales, JSVa
         || (i = opt_bool(ctx, o, "numeric", NONE)) == FAIL || (f->first = opt_enum(ctx, o, "caseFirst", case_firsts, NONE)) == FAIL) { texts_free(&t); goto fail; }
     if (i >= 0) strcpy(key[0].opt, i ? "true" : "false");
     if (f->first >= 0) enum_name(case_firsts, f->first, key[1].opt);
-    if (resolve_locale(ctx, I_COLLATOR, &t, key, f->search ? 2 : 3, f->locale, f->id)) goto fail;   /* na busca, a ordenacao nao se escolhe */
+    if (resolve_locale(ctx, I_COLLATOR, &t, key, f->search ? 2 : 3, f->locale, f->id)) goto fail;   /* when searching, the collation cannot be chosen */
     f->numeric = !strcmp(key[0].val, "true"); f->first = *key[1].val ? enum_find(case_firsts, key[1].val, strlen(key[1].val)) : 2; strcpy(f->co, !f->search && *key[2].val ? key[2].val : "default");
     if ((f->sensitivity = opt_enum(ctx, o, "sensitivity", sensitivities, 3)) == FAIL || (f->punctuation = opt_bool(ctx, o, "ignorePunctuation", NONE)) == FAIL) goto fail;
     JS_FreeValue(ctx, o); strcpy(id, f->id);
@@ -61,7 +61,7 @@ static JSValue collator_resolved(JSContext *ctx, JSValueConst this_, int argc, J
 }
 static const JSCFunctionListEntry collator_proto[] = { JS_CGETSET_DEF("compare", collator_compare, NULL), JS_CFUNC_DEF("resolvedOptions", 0, collator_resolved), TAG("Intl.Collator") };
 
-/* ---------- metodos de String ---------- */
+/* ---------- String methods ---------- */
 static JSValue this_text(JSContext *ctx, JSValueConst v, const char *name) { return JS_IsNull(v) || JS_IsUndefined(v) ? JS_ThrowTypeError(ctx, "String.prototype.%s requires that |this| not be null or undefined", name) : JS_ToString(ctx, v); }
 static JSValue locale_compare(JSContext *ctx, JSValueConst this_, int argc, JSValueConst *a, int magic)
 {
@@ -78,7 +78,7 @@ static JSValue locale_case(JSContext *ctx, JSValueConst this_, int argc, JSValue
     if (JS_IsException(s)) return s;
     if (locale_list(ctx, argc ? a[0] : JS_UNDEFINED, &l)) { JS_FreeValue(ctx, s); return JS_EXCEPTION; }
     if (l.n) snprintf(tag, sizeof tag, "%s", l.s[0]); else default_locale(tag, sizeof tag);
-    m = (int)strcspn(tag, "-"); if (enum_find("tr|az|lt|el", tag, m) >= 0) snprintf(lang, sizeof lang, "%.*s", m, tag);   /* as outras nao tem regra propria */
+    m = (int)strcspn(tag, "-"); if (enum_find("tr|az|lt|el", tag, m) >= 0) snprintf(lang, sizeof lang, "%.*s", m, tag);   /* the others have no rule of their own */
     texts_free(&l); p = JS_ToCStringLenUTF16(ctx, &n, s); JS_FreeValue(ctx, s); if (!p) return JS_EXCEPTION;
     for (max = (int)n + 16; ; max = m) {
         UChar *t = js_realloc(ctx, q, (max + 1) * sizeof *q); if (!t) { r = JS_EXCEPTION; break; }
@@ -88,7 +88,7 @@ static JSValue locale_case(JSContext *ctx, JSValueConst this_, int argc, JSValue
     js_free(ctx, q); JS_FreeCStringUTF16(ctx, p); return r;
 }
 
-static JSValue text_normalize(JSContext *ctx, JSValueConst this_, int argc, JSValueConst *a, int magic)   /* a tabela do ICU e mais nova que a do motor */
+static JSValue text_normalize(JSContext *ctx, JSValueConst this_, int argc, JSValueConst *a, int magic)   /* the ICU table is newer than the engine's */
 {
     JSValue s = this_text(ctx, this_, "normalize"), r = JS_EXCEPTION; int form = 0, m; const char *f; const uint16_t *p; UChar *q; size_t n; UErrorCode e = U_ZERO_ERROR; const UNormalizer2 *z;
     if (JS_IsException(s)) return s;
@@ -151,7 +151,7 @@ static int strings_from(JSContext *ctx, JSValueConst iterable, Strings *l)   /* 
         if (!JS_IsString(v)) { JS_ThrowTypeError(ctx, "Iterable passed to ListFormat includes non String"); err = 2; } else if (strings_add(ctx, l, v)) err = 2;
         JS_FreeValue(ctx, v);
     }
-    if (err == 2) {   /* fecha o iterador, sem perder o erro */
+    if (err == 2) {   /* closes the iterator, keeping the error */
         JSValue x = JS_GetException(ctx); m = JS_GetPropertyStr(ctx, it, "return"); r = JS_IsFunction(ctx, m) ? JS_Call(ctx, m, it, 0, NULL) : JS_UNDEFINED;
         if (JS_IsException(m) || JS_IsException(r)) JS_FreeValue(ctx, JS_GetException(ctx));
         JS_FreeValue(ctx, m); JS_FreeValue(ctx, r); JS_Throw(ctx, x);
@@ -266,7 +266,7 @@ static JSValue names_of(JSContext *ctx, JSValueConst this_, int argc, JSValueCon
     case N_CURRENCY:
         for (char *q = code; *q; q++) *q &= ~32;
         u_charsToUChars(code, cur, 4); name = ucurr_getName(cur, f->id, f->style == 2 ? UCURR_LONG_NAME : f->style ? UCURR_SYMBOL_NAME : UCURR_NARROW_SYMBOL_NAME, NULL, &n, &e);
-        if (e == U_USING_DEFAULT_WARNING && n == 3 && !u_memcmp(name, cur, 3)) n = 0;   /* so o codigo: nao ha nome */
+        if (e == U_USING_DEFAULT_WARNING && n == 3 && !u_memcmp(name, cur, 3)) n = 0;   /* only the code: there is no name */
         break;
     case N_CALENDAR: for (char *q = code; *q; q++) *q = lower(*q); p = uloc_toLegacyType("calendar", code); n = uldn_keyValueDisplayName(f->f, "calendar", p ? p : code, out, 512, &e); break;
     default: { UDateTimePatternGenerator *g = patterns(ctx, f->id, &e); if (g) n = udatpg_getFieldDisplayName(g, (UDateTimePatternField)icu_fields[i], f->style == 2 ? UDATPG_WIDE : f->style ? UDATPG_ABBREVIATED : UDATPG_NARROW, out, 512, &e); }
@@ -288,7 +288,7 @@ static const JSCFunctionListEntry names_proto[] = { JS_CFUNC_DEF("of", 1, names_
 static const char granularities[] = "grapheme|word|sentence";
 typedef struct { char locale[LOC_MAX], id[LOC_MAX]; int kind; UBreakIterator *b; } Segmenter;
 typedef struct { UBreakIterator *b; UChar *text; int len, word; JSValue input; } Segments;
-typedef struct { UBreakIterator *b; JSValue segments; } SegmentIter;   /* o texto e do Segments */
+typedef struct { UBreakIterator *b; JSValue segments; } SegmentIter;   /* the string belongs to the Segments */
 static void segmenter_free(JSRuntime *rt, JSValueConst v) { Segmenter *f = JS_GetOpaque(v, intl_id(I_SEGMENTER)); if (!f) return; if (f->b) ubrk_close(f->b); js_free_rt(rt, f); }
 static void segments_free(JSRuntime *rt, JSValueConst v) { Segments *f = JS_GetOpaque(v, intl_id(I_SEGMENTS)); if (!f) return; if (f->b) ubrk_close(f->b); js_free_rt(rt, f->text); JS_FreeValueRT(rt, f->input); js_free_rt(rt, f); }
 static void segment_iter_free(JSRuntime *rt, JSValueConst v) { SegmentIter *f = JS_GetOpaque(v, intl_id(I_SEGMENT_ITER)); if (!f) return; if (f->b) ubrk_close(f->b); JS_FreeValueRT(rt, f->segments); js_free_rt(rt, f); }
@@ -353,7 +353,7 @@ static JSValue segmenter_resolved(JSContext *ctx, JSValueConst this_, int argc, 
 static const JSCFunctionListEntry segmenter_proto[] = { JS_CFUNC_DEF("segment", 1, segmenter_segment), JS_CFUNC_DEF("resolvedOptions", 0, segmenter_resolved), TAG("Intl.Segmenter") };
 static const JSCFunctionListEntry segments_proto[] = { JS_CFUNC_DEF("containing", 1, segments_containing), JS_CFUNC_DEF("[Symbol.iterator]", 0, segments_iterator) };
 static const JSCFunctionListEntry segment_iter_proto[] = { JS_ITERATOR_NEXT_DEF("next", 0, segment_next, 0), TAG("Segment String Iterator") };
-static int hidden_class(JSContext *ctx, int kind, const char *name, JSClassFinalizer *fin, JSClassGCMark *mark, JSValue proto, const JSCFunctionListEntry *list, int n)   /* sem construtor; consome proto */
+static int hidden_class(JSContext *ctx, int kind, const char *name, JSClassFinalizer *fin, JSClassGCMark *mark, JSValue proto, const JSCFunctionListEntry *list, int n)   /* no constructor; consumes proto */
 {
     JSRuntime *rt = JS_GetRuntime(ctx); const JSClassDef def = { name, .finalizer = fin, .gc_mark = mark };
     if (!JS_IsRegisteredClass(rt, intl_id(kind)) && JS_NewClass(rt, intl_id(kind), &def)) return -1;

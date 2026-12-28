@@ -1,6 +1,6 @@
-// As poucas funcoes da biblioteca padrao do C++ (libc++) que o ICU usa,
-// sobre o Win32. Evita ligar a libc++/libc++abi, que o Zig 0.17.1 nao
-// consegue compilar para windows-msvc.
+// The few functions of the C++ standard library (libc++) that ICU uses,
+// over Win32. Avoids linking libc++/libc++abi, which Zig 0.17.1 cannot
+// build for windows-msvc.
 #include <condition_variable>
 #include <mutex>
 #include <stdio.h>
@@ -24,7 +24,7 @@ void condition_variable::wait(unique_lock<mutex>& lk) noexcept
     SleepConditionVariableSRW(C(this), M(lk.mutex()), INFINITE, 0);
 }
 
-// 0 = nunca chamado, 1 = em execucao, ~0 = concluido (valores da libc++)
+// 0 = never called, 1 = running, ~0 = done (libc++ values)
 static SRWLOCK once_mu = SRWLOCK_INIT;
 static CONDITION_VARIABLE once_cv = CONDITION_VARIABLE_INIT;
 void __call_once(volatile once_flag::_State_type& flag, void* arg, void (*func)(void*))

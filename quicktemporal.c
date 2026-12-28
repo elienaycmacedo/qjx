@@ -1,4 +1,4 @@
-/* Temporal (ECMA-262, proposta de estagio 4). Ver quicktemporal.h. */
+/* Temporal (ECMA-262, a stage 4 proposal). See quicktemporal.h. */
 #include "quicktemporal.h"
 #include <math.h>
 #include <stdio.h>
@@ -98,7 +98,7 @@ static JSValue js_tostring(ARGS, int kind)
       return plain_string(ctx, &x, precision, cal); }
 }
 
-/* ---------- propriedades ---------- */
+/* ---------- properties ---------- */
 enum { G_CAL, G_ERA, G_ERA_YEAR, G_YEAR, G_MONTH, G_CODE, G_DAY, G_DOW, G_DOY, G_WEEK, G_WEEK_YEAR, G_DIW, G_DIM, G_DIY, G_MIY, G_LEAP,
     G_HOUR, G_MINUTE, G_SECOND, G_MS, G_US, G_NS, G_EPOCH_MS, G_EPOCH_NS, G_OFFSET, G_OFFSET_NS, G_ZONE, G_HOURS };
 #define G(k, id) ((k) << 8 | (id))
@@ -143,7 +143,7 @@ static JSValue js_duration_get(JSContext *ctx, JSValueConst this_val, int id)
     THIS(T_DURATION); if (id < 10) return JS_NewFloat64(ctx, t->u.dur[id]); return id == 10 ? JS_NewInt32(ctx, dur_sign(t->u.dur)) : JS_NewBool(ctx, !dur_sign(t->u.dur));
 }
 
-/* ---------- construtores ---------- */
+/* ---------- constructors ---------- */
 static int integers(JSContext *ctx, int argc, JSValueConst *argv, int from, int n, int required, double *out)
 {
     for (int i = 0; i < n; i++) { out[i] = 0; if (from + i >= argc || JS_IsUndefined(argv[from + i])) { if (i < required) return range_error(ctx, "missing argument"); } else if (to_integer(ctx, argv[from + i], "argument", &out[i])) return -1; }
@@ -187,7 +187,7 @@ static JSValue ctor_zoned(ARGS)
     r = zone_from_text(ctx, s, zone, 0); JS_FreeCString(ctx, s); TRY(r); TRY((cal = cal_argument(ctx, ARG(2))) < 0); return make_zoned(ctx, this_val, ns, zone, cal);
 }
 
-/* ---------- from e compare ---------- */
+/* ---------- from and compare ---------- */
 static JSValue js_from(ARGS, int kind)
 {
     JSValueConst v = ARG(0), o = ARG(1), u = JS_UNDEFINED; TDate d; TTime h; int cal; TInt ns; double x[10]; Temporal z;
@@ -214,7 +214,7 @@ static JSValue js_compare(ARGS, int kind)
     default: TRY(to_zoned(ctx, a, u, &y)); TRY(to_zoned(ctx, b, u, &z)); return JS_NewInt32(ctx, i_cmp(y.ns, z.ns));
     }
 }
-static int relative_days(JSContext *ctx, const Temporal *rel, const Internal *r, TInt *out)   /* DateDurationDays, e o tempo junto */
+static int relative_days(JSContext *ctx, const Temporal *rel, const Internal *r, TInt *out)   /* DateDurationDays, with the time */
 {
     double d[4] = { r->d[0], r->d[1], r->d[2], 0 }, n = r->d[3]; TDate x;
     if (d[0] || d[1] || d[2]) { if (cal_add(ctx, rel->cal, rel->date, d, 0, &x)) return -1; n += (double)(date_days(x) - date_days(rel->date)); }
@@ -336,7 +336,7 @@ static JSValue js_with_calendar(ARGS, int kind)
     THIS(kind); int cal; if (JS_IsUndefined(ARG(0))) { type_error(ctx, "calendar must be a string"); return JS_EXCEPTION; } TRY((cal = cal_from_value(ctx, argv[0])) < 0);
     return kind == T_DATE ? make_date(ctx, JS_UNDEFINED, t->date, cal) : kind == T_DATETIME ? make_datetime(ctx, JS_UNDEFINED, t->date, t->time, cal) : make_zoned(ctx, JS_UNDEFINED, t->ns, t->u.zone, cal);
 }
-static JSValue js_with_plain_time(ARGS, int kind)   /* withPlainTime, e PlainDate.toPlainDateTime */
+static JSValue js_with_plain_time(ARGS, int kind)   /* withPlainTime, and PlainDate.toPlainDateTime */
 {
     THIS(kind); TTime h = midnight; TDate d = t->date; TInt ns; int start = JS_IsUndefined(ARG(0)); if (!start) TRY(to_time(ctx, argv[0], JS_UNDEFINED, &h));
     if (kind != T_ZONED) return make_datetime(ctx, JS_UNDEFINED, d, h, t->cal);
@@ -345,8 +345,8 @@ static JSValue js_with_plain_time(ARGS, int kind)   /* withPlainTime, e PlainDat
 }
 static JSValue zoned_with_zone(ARGS) { char zone[ZONE_MAX]; THIS(T_ZONED); TRY(zone_from_value(ctx, ARG(0), zone)); return make_zoned(ctx, JS_UNDEFINED, t->ns, zone, t->cal); }
 
-/* ---------- conversoes ---------- */
-static JSValue js_convert(ARGS, int magic)   /* para outra classe, a partir dos mesmos campos */
+/* ---------- conversions ---------- */
+static JSValue js_convert(ARGS, int magic)   /* to another class, from the same fields */
 {
     int to = magic >> 4; THIS(magic & 15); TDate d = t->date; TTime h = t->time; Fields f; JSValueConst u = JS_UNDEFINED;
     if (to == T_INSTANT) return make_instant(ctx, u, t->ns);
@@ -359,7 +359,7 @@ static JSValue js_convert(ARGS, int magic)   /* para outra classe, a partir dos 
     default: TRY(fields_from_iso(ctx, t->cal, d, K_MONTHDAY, &f)); TRY(monthday_from_fields(ctx, t->cal, &f, 0, &d)); return make_monthday(ctx, u, d, t->cal);
     }
 }
-static JSValue js_to_plain_date(ARGS, int kind)   /* PlainYearMonth e PlainMonthDay */
+static JSValue js_to_plain_date(ARGS, int kind)   /* PlainYearMonth and PlainMonthDay */
 {
     THIS(kind); Fields f, w; TDate d; if (!JS_IsObject(ARG(0))) { type_error(ctx, "argument must be an object"); return JS_EXCEPTION; }
     TRY(fields_from_iso(ctx, t->cal, t->date, kind == T_YEARMONTH ? K_YEARMONTH : K_MONTHDAY, &f)); TRY(read_fields(ctx, t->cal, argv[0], kind == T_YEARMONTH ? F_DAY : F_YEAR, 0, 0, &w)); w.has &= ~F_TIME; merge_fields(t->cal, &f, &w);
@@ -386,7 +386,7 @@ static JSValue datetime_to_zoned(ARGS)
 static JSValue instant_to_zoned(ARGS) { THIS(T_INSTANT); char zone[ZONE_MAX]; TRY(zone_from_value(ctx, ARG(0), zone)); return make_zoned(ctx, JS_UNDEFINED, t->ns, zone, TCAL_ISO); }
 
 /* ---------- round ---------- */
-/* O argumento de round e total: a unidade em texto, ou as opcoes. unit fica U_NONE se vieram opcoes. */
+/* The argument of round and total: the unit as a string, or the options. unit is U_NONE if options were given. */
 static int round_argument(JSContext *ctx, JSValueConst v, const char *name, int *unit)
 {
     char b[24]; *unit = U_NONE;
@@ -406,11 +406,11 @@ static JSValue js_round(ARGS, int kind)
     if (unit == U_NS && inc == 1) return wrap(ctx, u, t);
     if (kind == T_DATETIME) { round_datetime(&d, &h, inc, unit, mode); return make_datetime(ctx, u, d, h, t->cal); }
     TRY(zone_offset(ctx, t->u.zone, t->ns, &offset)); ns_utc(i_add(t->ns, i_of(offset)), &d, &h);
-    if (unit == U_DAY) { TRY(zone_day_start(ctx, t->u.zone, d, &a)); TRY(day_shift(ctx, d, 1, &d)); TRY(zone_day_start(ctx, t->u.zone, d, &b)); ns = i_cmp(t->ns, b) < 0 ? i_add(a, i_round(i_sub(t->ns, a), i_sub(b, a), mode)) : mode == R_FLOOR || mode == R_TRUNC ? a : b; }   /* o dia pode comecar duas vezes: nao passa do segundo comeco */
+    if (unit == U_DAY) { TRY(zone_day_start(ctx, t->u.zone, d, &a)); TRY(day_shift(ctx, d, 1, &d)); TRY(zone_day_start(ctx, t->u.zone, d, &b)); ns = i_cmp(t->ns, b) < 0 ? i_add(a, i_round(i_sub(t->ns, a), i_sub(b, a), mode)) : mode == R_FLOOR || mode == R_TRUNC ? a : b; }   /* the day can start twice: do not go past the second start */
     else { r = round_datetime(&d, &h, inc, unit, mode); if (!r) { out_of_range(ctx); return JS_EXCEPTION; } TRY(interpret(ctx, d, &h, B_OPTION, offset, t->u.zone, D_COMPATIBLE, O_PREFER, 0, &ns)); }
     return make_zoned(ctx, u, ns, t->u.zone, t->cal);
 }
-static int relative_target(JSContext *ctx, const double *dur, Temporal *rel, Origin *g, TDate *d, TTime *h)   /* a data em que a duracao acaba */
+static int relative_target(JSContext *ctx, const double *dur, Temporal *rel, Origin *g, TDate *d, TTime *h)   /* the date on which the duration ends */
 {
     Internal r = dur_internal_24(dur); int64_t days; add_time(midnight, r.time, h, &days); r.d[3] = (double)days; *g = (Origin){ rel->date, midnight, NULL, rel->cal }; return cal_add(ctx, rel->cal, rel->date, r.d, 0, d);
 }
@@ -472,7 +472,7 @@ static JSValue zoned_transition(ARGS)
     return !r || x > INT64_C(8640000000000000) || x < -INT64_C(8640000000000000) ? JS_NULL : make_zoned(ctx, JS_UNDEFINED, i_mul64(i_of(x), 1000000), t->u.zone, t->cal);
 }
 static void now_zone(JSContext *ctx, char *zone) { const JSTemporalHost *h = host_of(ctx); strcpy(zone, "UTC"); if (h && h->zone_default) h->zone_default(ctx, zone); }
-static JSValue js_now(ARGS, int kind)   /* T_COUNT: so o nome do fuso */
+static JSValue js_now(ARGS, int kind)   /* T_COUNT: only the zone name */
 {
     char zone[ZONE_MAX]; TDate d; TTime h; TInt ns; JSValueConst u = JS_UNDEFINED;
     if (kind == T_INSTANT) return make_instant(ctx, u, i_of(JS_GetRealTime(JS_GetRuntime(ctx))));
@@ -488,7 +488,7 @@ static JSValue date_to_instant(ARGS)
     return make_instant(ctx, JS_UNDEFINED, i_mul64(i_of((int64_t)d), 1000000));
 }
 
-/* ---------- tabelas ---------- */
+/* ---------- tables ---------- */
 #define M(name, len, fn, magic) JS_CFUNC_MAGIC_DEF(name, len, fn, magic)
 #define P(name, k, id) JS_CGETSET_MAGIC_DEF(name, js_get, NULL, G(k, id))
 #define TAG(s) JS_PROP_STRING_DEF("[Symbol.toStringTag]", s, JS_PROP_CONFIGURABLE)
@@ -507,7 +507,7 @@ static JSValue date_to_instant(ARGS)
 #define D(name, id) JS_CGETSET_MAGIC_DEF(name, js_duration_get, NULL, id)
 #define TO(name, from, to) M(name, 0, js_convert, (to) << 4 | (from))
 
-/* Na ordem do Bun: e a ordem em que o console mostra as propriedades. */
+/* In Bun's order: the order in which the console shows the properties. */
 static const JSCFunctionListEntry duration_proto[] = {
     JS_CFUNC_DEF("with", 1, duration_with), M("negated", 0, duration_sign, 1), M("abs", 0, duration_sign, 0), M("add", 1, js_add, T_DURATION), M("subtract", 1, js_add, T_DURATION | SUB),
     JS_CFUNC_DEF("round", 1, duration_round), JS_CFUNC_DEF("total", 1, duration_total), TEXT(T_DURATION),

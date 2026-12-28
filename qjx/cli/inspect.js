@@ -1,4 +1,4 @@
-// util.inspect, util.format e util.formatWithOptions, no formato do Node que o Bun 1.5.0 usa (o console tem outro formato: ver wirch.js).
+// util.inspect, util.format and util.formatWithOptions, in the Node format that Bun 1.5.0 uses (the console has another format: see base.js).
 (function (N, G) {
 "use strict";
 const { E, classOf } = N, { apply, ownKeys } = Reflect, { getPrototypeOf, getOwnPropertyDescriptor: descriptor, getOwnPropertyNames, getOwnPropertySymbols, keys: keysOf, hasOwn } = Object;
@@ -29,7 +29,7 @@ Object.defineProperty(inspect, "replDefaults", { get: () => ({ ...defaults, show
 const alias = { grey: "gray", blackBright: "gray", swapcolors: "inverse", swapColors: "inverse", crossedout: "strikethrough", crossedOut: "strikethrough", strikeThrough: "strikethrough", conceal: "hidden", faint: "dim", doubleUnderline: "doubleunderline", bgGrey: "bgGray", bgBlackBright: "bgGray" };
 const colors = inspect.colors = { __proto__: null, reset: [0, 0], bold: [1, 22], dim: [2, 22], italic: [3, 23], underline: [4, 24], blink: [5, 25], inverse: [7, 27], hidden: [8, 28], strikethrough: [9, 29], doubleunderline: [21, 24], black: [30, 39], red: [31, 39], green: [32, 39], yellow: [33, 39], blue: [34, 39], magenta: [35, 39], cyan: [36, 39], white: [37, 39], bgBlack: [40, 49], bgRed: [41, 49], bgGreen: [42, 49], bgYellow: [43, 49], bgBlue: [44, 49], bgMagenta: [45, 49], bgCyan: [46, 49], bgWhite: [47, 49], framed: [51, 54], overlined: [53, 55], gray: [90, 39], redBright: [91, 39], greenBright: [92, 39], yellowBright: [93, 39], blueBright: [94, 39], magentaBright: [95, 39], cyanBright: [96, 39], whiteBright: [97, 39], bgGray: [100, 49], bgRedBright: [101, 49], bgGreenBright: [102, 49], bgYellowBright: [103, 49], bgBlueBright: [104, 49], bgMagentaBright: [105, 49], bgCyanBright: [106, 49], bgWhiteBright: [107, 49] };
 for (const k in alias) Object.defineProperty(colors, k, { get() { return this[alias[k]]; }, set(v) { this[alias[k]] = v; }, configurable: true, enumerable: false });
-function highlightRegExp(text) {   // delimitadores em verde, texto em amarelo, opcoes em vermelho
+function highlightRegExp(text) {   // delimiters in green, text in yellow, options in red
   const end = text.lastIndexOf("/"), paint = (s, c) => s && `\x1B[${colors[c][0]}m${s}\x1B[${colors[c][1]}m`;
   return paint("/", "green") + paint(text.slice(1, end), "yellow") + paint("/", "green") + paint(text.slice(end + 1), "red");
 }
@@ -38,7 +38,7 @@ const plain = s => s;
 function color(s, style) { const c = inspect.styles[style]; if (typeof c === "function") return c(s); const p = c === undefined ? undefined : colors[c]; return p ? `\x1B[${p[0]}m${s}\x1B[${p[1]}m` : s; }
 const userOptions = ctx => { const r = { stylize: (s, k) => { s = `${s}`; return s === "" ? "" : ctx.stylize(s, k); } }; for (const k in defaults) r[k] = ctx[k]; return Object.assign(r, ctx.user); };
 
-/* ---------- textos ---------- */
+/* ---------- strings ---------- */
 const meta = ["\\x00", "\\x01", "\\x02", "\\x03", "\\x04", "\\x05", "\\x06", "\\x07", "\\b", "\\t", "\\n", "\\x0B", "\\f", "\\r"];
 function escape(s) {
   let q = "'"; if (s.includes("'")) { if (!s.includes('"')) q = '"'; else if (!s.includes("`") && !s.includes("${")) q = "`"; }
@@ -71,7 +71,7 @@ function primitive(fn, v, ctx) {
   }
 }
 
-/* ---------- nomes ---------- */
+/* ---------- names ---------- */
 const isInstance = (o, f) => { try { return o instanceof f; } catch { return false; } };
 const isModule = o => getPrototypeOf(o) === null && isNamespace(o), isNamespace = o => { if (Object.isExtensible(o)) return false; const d = descriptor(o, Symbol.toStringTag); return !!d && d.value === "Module" && !d.writable && !d.configurable; };
 N.isModule = isModule;
@@ -132,7 +132,7 @@ function functionBase(f, name, tag) {
   if (name !== type && name !== null) s += ` ${name}`; if (tag !== "" && name !== tag) s += ` [${tag}]`; return s;
 }
 
-/* ---------- valores ---------- */
+/* ---------- values ---------- */
 function format(ctx, value, depth, typed) {
   if (value === null) return ctx.stylize("null", "null");
   if (typeof value !== "object" && typeof value !== "function") return primitive(ctx.stylize, value, ctx);
@@ -242,7 +242,7 @@ function property(ctx, o, depth, k, type, d, original = o) {
   return `${key}:${gap}${s}`;
 }
 
-/* ---------- conteudo ---------- */
+/* ---------- content ---------- */
 function arrayItems(ctx, a, depth) {
   const out = [], len = Math.min(Math.max(0, ctx.maxArrayLength), a.length), empty = n => ctx.stylize(`<${n} empty item${n > 1 ? "s" : ""}>`, "undefined");
   let i = 0;
@@ -264,7 +264,7 @@ function typedItems(ctx, a, depth, keys, size) {
 function limited(ctx, size, each) { const max = Math.min(Math.max(0, ctx.maxArrayLength), size), out = []; ctx.level += 2; let i = 0; each(s => { if (i++ < max) out.push(s()); }); if (size > max) out.push(more(size - max)); ctx.level -= 2; return out; }
 const setItems = (ctx, o, depth, keys, size) => limited(ctx, size, add => setEach(o, v => add(() => format(ctx, v, depth))));
 const mapItems = (ctx, o, depth, keys, size) => limited(ctx, size, add => mapEach(o, (v, k) => add(() => `${format(ctx, k, depth)} => ${format(ctx, v, depth)}`)));
-// como no Bun, util.inspect mostra a colecao inteira, tambem o que o iterador ja passou
+// as in Bun, util.inspect shows the whole collection, including what the iterator has already passed
 const restItems = (ctx, o, depth) => { const a = N.iteratorRest(o, false, true); return limited(ctx, a.length, add => a.forEach(v => add(() => format(ctx, v, depth)))); };
 const pairItems = (ctx, o, depth) => { const a = N.iteratorRest(o, false, true); return limited(ctx, a.length, add => a.forEach(p => add(() => reduce(ctx, [format(ctx, p[0], depth), format(ctx, p[1], depth)], "", ["[", "]"], EXTRAS, depth, p)))); };
 function bufferItems(ctx, b) {
@@ -288,7 +288,7 @@ function error(e, name, tag, ctx, keys) {
   if (ctx.level) s = s.replaceAll("\n", `\n${" ".repeat(ctx.level)}`); return s;
 }
 
-// Poe na primeira linha o nome da classe, quando e outro: "My [Error]: texto".
+// Puts the class name on the first line, when it is a different one: "My [Error]: text".
 function named(s, ctor, name, tag) {
   let n = name.length;
   if (ctor === null || name.endsWith("Error") && s.startsWith(name) && (s.length === n || s[n] === ":" || s[n] === "\n")) {
@@ -300,7 +300,7 @@ function named(s, ctor, name, tag) {
   return s;
 }
 
-/* ---------- linhas ---------- */
+/* ---------- lines ---------- */
 const below = (ctx, out, start, base) => { let n = out.length + start; if (n + out.length > ctx.breakLength) return false; for (const s of out) { n += ctx.colors ? strip(s).length : s.length; if (n > ctx.breakLength) return false; } return base === "" || !base.includes("\n"); };
 function reduce(ctx, out, base, braces, type, depth, value) {
   if (ctx.compact !== true) {
@@ -330,7 +330,7 @@ function columns(ctx, out, value) {
 }
 
 /* ---------- format ---------- */
-function ownText(v) {   // objeto cujo toString foi escrito pelo programa
+function ownText(v) {   // an object whose toString was written by the program
   if (hasOwn(v, "toString") || hasOwn(v, Symbol.toPrimitive)) return true; if (typeof v.toString !== "function") return false;
   let p = v; do { p = getPrototypeOf(p); if (p === null) return false; } while (!hasOwn(p, "toString"));
   const d = descriptor(p, "constructor"); return d !== undefined && typeof d.value === "function" && !builtin.has(d.value.name);

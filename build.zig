@@ -43,7 +43,7 @@ pub fn build(b: *std.Build) void {
     }
 
     const small = program(b, "qjs", target, flags, version, embedded.getDirectory());
-    small.root_module.addCMacro("WIRCH_SEM_INTL", "1");
+    small.root_module.addCMacro("WIRCH_NO_INTL", "1");
     b.installArtifact(small);
 
     if (icu) |path| {

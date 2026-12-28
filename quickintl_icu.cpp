@@ -1,7 +1,7 @@
-/* O que o ICU so oferece em C++: trocar apelidos de idioma, escrita, regiao, variante e extensoes (UTS 35). */
+/* What ICU only offers in C++: replacing aliases of language, script, region, variant and extensions (UTS 35). */
 #include "unicode/locid.h"
 #include "unicode/bytestream.h"
-/* tag BCP 47 ja validada -> tag canonica. Devolve o tamanho, ou -1. */
+/* an already validated BCP 47 tag -> the canonical tag. Returns the length, or -1. */
 extern "C" int quickintl_canonicalize(const char *tag, char *out, int size)
 {
     UErrorCode e = U_ZERO_ERROR; icu::Locale l = icu::Locale::forLanguageTag(tag, e); icu::CheckedArrayByteSink sink(out, size - 1);

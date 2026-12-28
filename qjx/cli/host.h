@@ -1,4 +1,4 @@
-/* O que qjs.c, libc.c e test262.c dividem. Sem libuv: threads e relogio vem do cutils.h do motor. */
+/* What qjs.c, libc.c and test262.c share. No libuv: threads and the clock come from the engine's cutils.h. */
 #ifndef QJS_HOST_H
 #define QJS_HOST_H
 #include <stdint.h>
@@ -7,31 +7,31 @@
 #include "quickjs.h"
 #include "cutils.h"
 #include "quicktemporal.h"
-#ifdef WIRCH_SEM_INTL
+#ifdef WIRCH_NO_INTL
 #define core_intrinsics(ctx) JS_AddIntrinsicTemporal(ctx, NULL)
 #else
 #include "quickintl.h"
 extern int (*js_std_zone_changed)(const char *name);   /* quickjs-libc.c: std.setenv("TZ", ...) */
 #define core_intrinsics(ctx) (js_std_zone_changed = JS_SetLocalZone, JS_AddIntrinsicIntl(ctx) || JS_AddIntrinsicTemporal(ctx, JS_GetIntlTemporalHost()))
 #endif
-/* .ts, .tsx, .jsx... pelo nome; --ts e --jsx valem para o que nao tem arquivo ("<cmdline>", "<stdin>", "<evalScript>") */
+/* .ts, .tsx, .jsx... by the name; --ts and --jsx apply to what has no file ("<cmdline>", "<stdin>", "<evalScript>") */
 int qjs_base(JSContext *ctx);
 extern int qjs_lang;
-extern bool qjs_pure;   /* contexto so com a linguagem */
+extern bool qjs_pure;   /* a context with only the language */
 static inline int qjs_flags(const char *name)
 {
     int f = *name == '<' ? qjs_lang : qjs_pure ? quickts_eval_flags(name) : quickts_file_flags(name); size_t n = strlen(name);
-    return f || qjs_pure || *name == '<' || n < 3 || strcmp(name + n - 3, ".js") ? f : JS_EVAL_FLAG_JSX;   /* .js aceita JSX, como no Bun */
+    return f || qjs_pure || *name == '<' || n < 3 || strcmp(name + n - 3, ".js") ? f : JS_EVAL_FLAG_JSX;   /* .js accepts JSX, as in Bun */
 }
 JSModuleDef *qjs_loader(JSContext *ctx, const char *name, void *opaque, JSValueConst attributes);
 int qjs_check_attributes(JSContext *ctx, void *opaque, JSValueConst attributes);
-int qjs_job(JSRuntime *rt, JSContext **pctx);   /* JS_ExecutePendingJob mais a espera de Atomics.waitAsync */
-extern _Thread_local JSContext *qjs_ctx;   /* o contexto principal desta thread */
+int qjs_job(JSRuntime *rt, JSContext **pctx);   /* JS_ExecutePendingJob plus the wait of Atomics.waitAsync */
+extern _Thread_local JSContext *qjs_ctx;   /* the main context of this thread */
 #define TEST262_SOURCE "<module source>"
 JSModuleDef *test262_source(JSContext *ctx);
 void *test262_new(JSContext *ctx);
 void test262_free(JSContext *ctx, void *at);
-int test262_busy(void *at);   /* ainda ha agente rodando */
+int test262_busy(void *at);   /* an agent is still running */
 extern void *qjs_test;
 #ifdef QJS_THREADS
 #define uv_thread_t js_thread_t

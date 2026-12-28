@@ -1,0 +1,1 @@
+console.log("s"); setTimeout(() => console.log("t0"), 0); setImmediate(() => console.log("i")); queueMicrotask(() => { console.log("t1"); queueMicrotask(() => console.log("q")); }); throw Error("top");
