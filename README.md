@@ -61,6 +61,7 @@ It builds two executables:
 | `suites/cli/` | the command line tests |
 | `suites/quickjs/` | QuickJS-ng's engine tests and C API tests |
 | `suites/test262/` | the test262 runner, its configuration and the test262 submodule |
+| `suites/typescript/` | the runner of the TypeScript suite and its list of known failures |
 | `vendor/` | sources from other projects that the build uses, such as ICU |
 
 ## Building
@@ -275,6 +276,47 @@ is not in `test262_errors.txt` counts as new, and one in the list that passes co
 `-u` writes the list again. All 103966 cases pass, so the list is empty:
 `Result: 0/103966 errors`.
 
+The TypeScript suite is the `tests/cases/compiler` and `tests/cases/conformance` folders of
+[microsoft/TypeScript], with the baselines that tsc writes for them. Most of those cases test the
+type checker, and QuickJX erases types without checking them, so `suites/typescript/run.js`
+measures what QuickJX does with them:
+
+- **parse:** every file that tsc reads without a syntax error compiles in `qjx`, read as `qjx`
+  reads it from disk. Files that tsc reads with an error that makes the source invalid (TS1xxx,
+  a duplicate declaration, a type in a `.js` file and the like) do not count, nor files whose
+  JavaScript from tsc does not compile either, nor files that are only valid as scripts, since
+  `qjx` reads TypeScript as modules, as Bun does.
+- **run:** in the cases whose files all compile, the main file behaves, run by `qjx`, as the
+  JavaScript that tsc wrote for it, also run by `qjx`: the same output, exit code and kind of
+  error. Cases whose JavaScript does not run in `qjx` (CommonJS, tsc's helpers, a JSX factory, a
+  module that is not in the case) do not count.
+
+The comment at the top of `run.js` has the details. The suite is not in the repository: the
+runner reads it from `suites/typescript/TypeScript`, a sparse checkout of TypeScript commit
+`89f3317`, of December 23, 2026, which has 13311 cases (about 330 MB). Fetch it once, from the
+root of the repository:
+
+```sh
+git init suites/typescript/TypeScript
+cd suites/typescript/TypeScript
+git remote add origin https://github.com/microsoft/TypeScript
+git sparse-checkout set tsc/testdata/tests/cases/compiler tsc/testdata/tests/cases/conformance tsc/testdata/baselines/reference/compiler tsc/testdata/baselines/reference/conformance
+git fetch --depth 1 --filter=blob:none origin 89f33179f4362995cc4a9d523e49493f52127b31
+git checkout FETCH_HEAD
+cd ../../..
+binary/qjx suites/typescript/run.js
+```
+
+A whole run takes about 10 minutes with 4 processes (`-j` changes that); `-p` measures only
+parse, which takes seconds, and `-f text` takes only the cases whose path has `text`. As with
+test262, the failures in `suites/typescript/typescript_errors.txt` are known, the summary names
+new failures and known ones that now pass, and `-u` writes the list again. Today:
+
+```
+parse: 14655 of 14919 files compile (98.23%)
+run: 7781 of 7849 cases behave as tsc's JavaScript (99.13%)
+```
+
 The CI in `.github/workflows/ci.yml` runs the command line tests, `api-test` and the build of
 the suites and test262 on Linux and Windows, and the quickjs-ng tests on Linux, for every push
 to `main` and every pull request.
@@ -305,4 +347,5 @@ same terms.
 [ICU4X]: https://github.com/unicode-org/icu4x
 [Zig]: https://ziglang.org
 [Bun]: https://bun.sh
+[microsoft/TypeScript]: https://github.com/microsoft/TypeScript
 [tc39/test262]: https://github.com/tc39/test262
