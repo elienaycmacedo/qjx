@@ -1,7 +1,7 @@
 //! qjx: the engine and its command line, built only with Zig (0.17.1).
 //!
 //!   zig build                                 qjs, without Intl
-//!   zig build -Dicu=PATH/icu/source           also qjx, with Intl (ICU 79.1)
+//!   zig build -Dicu=vendor/icu/source         also qjx, with Intl (ICU 79.1, see vendor/README.md)
 //!   zig build suites                          api-test and run-test262, for suites/
 //!   zig build qjsc                            qjsc, which makes source/engine/builtin-*.h
 //!

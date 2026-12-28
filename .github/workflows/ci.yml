@@ -37,7 +37,7 @@ jobs:
         id: icu
         uses: actions/cache@v6
         with:
-          path: icu
+          path: vendor/icu
           key: icu4c-79.1
       - name: Download ICU 79.1
         if: steps.icu.outputs.cache-hit != 'true'
@@ -45,10 +45,10 @@ jobs:
         run: |
           curl -fsSL -o icu.tgz "$ICU_URL"
           echo "$ICU_SHA256  icu.tgz" | sha256sum -c -
-          tar xzf icu.tgz
+          tar xzf icu.tgz -C vendor
           rm icu.tgz
       - name: Build
-        run: zig build -Dicu=icu/source
+        run: zig build -Dicu=vendor/icu/source
       - name: Test
         run: ./binary/qjx suites/cli/run.js
 
