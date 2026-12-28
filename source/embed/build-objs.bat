@@ -1,6 +1,6 @@
 @echo off
 rem quickjs-ng + quickts static linking: builds the 7 Win64 objects that Free Pascal links with {$L}.
-rem Output in %OUT% (default: %TEMP%\qjx-build):
+rem Output in %OUT% (default: %TEMP%\quickjx-build):
 rem   quickjs.obj, dtoa.obj, libregexp.obj, libunicode.obj,
 rem   qts_shim.obj, qts_rt.obj, qts_int128.obj
 setlocal enableextensions enabledelayedexpansion
@@ -16,7 +16,7 @@ if errorlevel 1 (
 where clang-cl >nul 2>nul || (echo clang-cl not found on PATH & goto :fail)
 
 set /p QTS_VERSION=<VERSION
-if not defined OUT set "OUT=%TEMP%\qjx-build"
+if not defined OUT set "OUT=%TEMP%\quickjx-build"
 if exist "%OUT%\*.obj" del /q "%OUT%\*.obj"
 if not exist "%OUT%\check" mkdir "%OUT%\check"
 

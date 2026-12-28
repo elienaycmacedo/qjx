@@ -1,6 +1,6 @@
-# qjx
+# QuickJX
 
-qjx is a JavaScript engine and command line built on [QuickJS-ng] 0.19.0. It has the
+QuickJX is a JavaScript engine and command line built on [QuickJS-ng] 0.19.0. It has the
 features of ECMAScript 2026 and, from ES2027, Temporal, `using` and the new iterator methods,
 plus Intl, and it runs TypeScript and JSX directly. There is no transpiler, no generated
 source and no source map: the parser erases types as it reads them, turns the few constructs
@@ -29,7 +29,7 @@ R$ 1.234,50
 2026-12-31
 ```
 
-What qjx adds to QuickJS-ng, inside the engine itself:
+What QuickJX adds to QuickJS-ng, inside the engine itself:
 
 - **TypeScript and JSX in the parser**, from [quickts](#credits), extended with TC39
   decorators, `accessor` fields, namespaces that declare values, CommonJS and the automatic
@@ -65,7 +65,7 @@ It builds two executables:
 
 ## Building
 
-qjx builds with [Zig] 0.17.1 alone. The CI builds and tests it on Linux and Windows:
+QuickJX builds with [Zig] 0.17.1 alone. The CI builds and tests it on Linux and Windows:
 
 ```sh
 zig build                                   # qjs, without Intl
@@ -151,7 +151,7 @@ small built-in runtime that makes plain `{ type, key, props }` objects, as in th
 - TC39 decorators and `accessor` fields, also in plain JavaScript
 - JSX and fragments
 
-**Not supported:** `import x = require("m")`. qjx is a parser, not a type checker: it accepts
+**Not supported:** `import x = require("m")`. QuickJX is a parser, not a type checker: it accepts
 some code that tsc refuses, so keep running tsc for type errors.
 
 ## Embedding
@@ -182,10 +182,10 @@ Code evaluated without these flags goes through the JavaScript parser unchanged.
 
 ## Compatibility
 
-qjx takes [Bun] 1.5.0 as its reference wherever the language leaves the behavior to the
+QuickJX takes [Bun] 1.5.0 as its reference wherever the language leaves the behavior to the
 runtime: the output of `console` and the inspector, error messages and stack traces, the order
 of timers and immediates, and how a file is told apart as an ES module or CommonJS. When the
-two differ there, qjx is the one that changes. The command line tests check this against
+two differ there, QuickJX is the one that changes. The command line tests check this against
 Bun's output, kept in `suites/cli/bun/`.
 
 ## Differences from QuickJS-ng
@@ -195,7 +195,7 @@ Bun's output, kept in `suites/cli/bun/`.
 - Running out of memory throws an `InternalError` that a script can catch, and a string that is
   too long throws `RangeError: Out of memory`.
 - A growable `SharedArrayBuffer` needs no allocator hooks: `maxByteLength` is allocated up front.
-- The atom table has more names, so bytecode written by QuickJS-ng or by an older qjx must be
+- The atom table has more names, so bytecode written by QuickJS-ng or by an older QuickJX must be
   compiled again.
 
 ## Tests
@@ -217,9 +217,9 @@ binary/api-test
 binary/run-test262 -c suites/quickjs/tests.conf
 ```
 
-test262 is a submodule that git does not fetch by itself. Fetch it once, at the commit the
-repository pins, then run it from `suites/test262`, where the list of known errors,
-`test262_errors.txt`, has its paths:
+test262 is a submodule that git does not fetch by itself. The repository pins it to
+[tc39/test262] commit `e4fbf57`, of November 6, 2026. Fetch it once, then run it from
+`suites/test262`, where the list of known errors, `test262_errors.txt`, has its paths:
 
 ```sh
 git submodule update --init --checkout --depth 1 suites/test262/test262
@@ -227,10 +227,19 @@ cd suites/test262
 ../../binary/run-test262 -c test262.conf -a
 ```
 
+Some tests check the exact bytes of their files, so the files must keep their LF line endings.
+Where git turns them into CRLF, as with `core.autocrlf=true` on Windows, check the submodule
+out again without that, from the root of the repository:
+
+```sh
+git -C suites/test262/test262 config core.autocrlf false
+git -C suites/test262/test262 rm -rq --cached .
+git -C suites/test262/test262 reset -q --hard
+```
+
 `run-test262` exits with 0 even when a test fails, so read its summary: a test that fails and
 is not in `test262_errors.txt` counts as new, and one in the list that passes counts as fixed.
-`-u` writes the list again. On Windows the runner does not set the time zone, so some `Date`
-tests can fail there.
+`-u` writes the list again.
 
 The CI in `.github/workflows/ci.yml` runs the command line tests, `api-test` and the build of
 the suites on Linux and Windows, and the quickjs-ng and test262 tests on Linux, for every push
@@ -240,16 +249,16 @@ to `main` and every pull request.
 
 - **[QuickJS]** by Fabrice Bellard and Charlie Gordon: the engine.
 - **[QuickJS-ng]** by Ben Noordhuis, Saúl Ibarra Corretgé and its contributors: the fork that
-  qjx is built on.
-- **[quickts]** by Marius Andra, written for [FrameOS]: most of qjx's TypeScript and JSX code,
-  which is type erasure, enums, parameter properties and JSX. qjx added decorators, `accessor`
+  QuickJX is built on.
+- **[quickts]** by Marius Andra, written for [FrameOS]: most of QuickJX's TypeScript and JSX code,
+  which is type erasure, enums, parameter properties and JSX. QuickJX added decorators, `accessor`
   fields, namespaces that declare values, CommonJS and the automatic JSX runtime on top of it.
 - **[ICU]** by the Unicode Consortium, under the Unicode license: Intl.
 
 ## License
 
 MIT, as QuickJS, QuickJS-ng and quickts; see [LICENSE](LICENSE). Their copyright notices are
-kept there unchanged, and the qjx additions are Copyright (c) 2026 Elienay C. Macedo, under the
+kept there unchanged, and the QuickJX additions are Copyright (c) 2026 Elienay C. Macedo, under the
 same terms.
 
 [QuickJS]: https://bellard.org/quickjs/
@@ -259,3 +268,4 @@ same terms.
 [ICU]: https://icu.unicode.org
 [Zig]: https://ziglang.org
 [Bun]: https://bun.sh
+[tc39/test262]: https://github.com/tc39/test262

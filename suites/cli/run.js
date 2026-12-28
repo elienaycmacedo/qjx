@@ -1,4 +1,4 @@
-// Tests of qjx (with Intl) and qjs (without Intl), run by qjx itself: binary/qjx suites/cli/run.js [qjx|qjs] [folder of the executables].
+// Tests of QuickJX's qjx (with Intl) and qjs (without Intl), run by qjx itself: binary/qjx suites/cli/run.js [qjx|qjs] [folder of the executables].
 // The expected output of the files in bun-files.js is Bun 1.5.0's, kept in bun/ and written again by bun-refs.js.
 import * as std from "qjs:std";
 import * as os from "qjs:os";
@@ -47,7 +47,7 @@ for (const v of ["qjx", "qjs"]) {
   const q = join(BIN, v + EXE), small = v === "qjs", c = (name, args, expected, o) => addCase(`${v} ${name}`, q, args, expected, o);
   c("ts", ["ts.ts"], TS); c("ts with a backslash", [join(here, "ts.ts")], TS); c("tsx", ["jsx.tsx"], JSX); c("classic jsx", ["classic.jsx"], "<a href><b>hi</b></a>\n");
   const d = join(tmp, v + " ç"); mkdirSync(d, { recursive: true });
-  c("std", ["std.js", d.replaceAll("\\", "/")], `line 1 line 2 null\n${WIN ? "16 16" : "14 14"} true\n0 null\n00042 x 1.50 undefined string\n{"a":[1,"é",null]}\nundefined undefined undefined undefined object quickjs-ng\npopen\ns m t1 t2\n`);
+  c("std", ["std.js", d.replaceAll("\\", "/")], `line 1 line 2 null\n${WIN ? "16 16" : "14 14"} true\n0 null\n00042 x 1.50 undefined string\n{"a":[1,"é",null]}\nundefined undefined undefined undefined object QuickJX\npopen\ns m t1 t2\n`);
   c("limit in a worker", ["--memory-limit", "32000", "limit.js"], "InternalError out of memory\n");
   c("long path", ["long.js", join(tmp, v + "-long").replaceAll("\\", "/"), q], `true 7 7 ${WIN ? 21 : 20} 0 m.js,s.js\n0 0 0 2\n`.repeat(WIN ? 2 : 1) + "0000000\n");
   c("long string", ["-e", "try { 'x'.repeat(2 ** 30) } catch (e) { print(e.name, e.message) }"], "RangeError Out of memory\n");

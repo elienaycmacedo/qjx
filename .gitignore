@@ -6,5 +6,5 @@ zig-out/
 binary/
 suites/cli/.tmp/
 
-# ICU sources, unpacked for the qjx build: see vendor/README.md
+# ICU sources, unpacked for the QuickJX build: see vendor/README.md
 vendor/icu

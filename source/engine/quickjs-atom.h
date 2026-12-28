@@ -625,7 +625,7 @@ DEF(wait, "wait")
 DEF(windows, "windows")
 DEF(withResolvers, "withResolvers")
 DEF(xor, "xor")
-// qjx: the names that its intrinsics (CallSite, the legacy RegExp statics,
+// QuickJX: the names that its intrinsics (CallSite, the legacy RegExp statics,
 // Promise.allKeyed, ShadowRealm) use, so that JS_NewContext creates no atoms
 DEF(getMethodName, "getMethodName")
 DEF(getScriptNameOrSourceURL, "getScriptNameOrSourceURL")
