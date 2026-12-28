@@ -1,4 +1,4 @@
-/* qjs.exe do Wirch: o qjs.c do quickjs-ng com TypeScript, JSX, Intl, Temporal, --test262 e o seu proprio -c e -i. */
+/* The qjx command line: the qjs.c of quickjs-ng with TypeScript, JSX, Intl, Temporal, --test262 and its own -c and -i. */
 /*
  * QuickJS stand alone interpreter
  *
@@ -44,9 +44,9 @@
 #endif
 
 void help(int exit_status);
-int qjs_lang;                /* --ts e --jsx */
-void *qjs_test;              /* o $262, so com --test262 */
-bool qjs_pure;               /* contexto so com a linguagem */
+int qjs_lang;                /* --ts and --jsx */
+void *qjs_test;              /* the $262 object, only with --test262 */
+bool qjs_pure;               /* a context with only the language */
 _Thread_local JSContext *qjs_ctx;
 JSValue qjs_await(JSContext *ctx, JSValue promise);
 
@@ -63,7 +63,7 @@ static const uint8_t repl_code[] = {
 static int qjs__argc;
 static char **qjs__argv;
 
-/* No Windows o caminho pode vir com '\'; o motor resolve os imports relativos por '/'. */
+/* On Windows a path may come with '\'; the engine resolves relative imports by '/'. */
 static char *slashes(char *path)
 {
 #ifdef _WIN32
@@ -74,7 +74,7 @@ static char *slashes(char *path)
     return path;
 }
 
-/* Quanto da pilha da thread principal o JS pode usar. */
+/* How much of the main thread's stack JS may use. */
 #ifdef _WIN32
 #include <windows.h>
 #include <io.h>
@@ -84,7 +84,7 @@ static int64_t stack_room(void)
     GetCurrentThreadStackLimits(&low, &high);
     return (int64_t)(high - low) * 3 / 4;
 }
-/* O texto sai e entra em UTF-8, e o modo interativo muda o console; devolve como estava. */
+/* Text goes out and comes in as UTF-8, and interactive mode changes the console; restores it as it was. */
 static DWORD console_mode[2];
 static UINT console_cp[2];
 static void restore_console(void)
@@ -127,16 +127,16 @@ static int realm_intrinsics(JSContext *realm, void *opaque)
     return core_intrinsics(realm) ? -1 : 0;
 }
 
-/* --- Modulos guardados dentro do executavel (-c) ---
-   No fim do arquivo: os modulos, o tamanho deles (u32) e a marca. O ultimo e o principal.
-   Cada um: tipo (0 bytecode; 1 json, 2 text, 3 bytes: o arquivo como e), tamanho do nome, tamanho dos dados, nome com \0, dados. */
+/* --- Modules stored inside the executable (-c) ---
+   At the end of the file: the modules, their size (u32) and the magic. The last one is the main one.
+   Each one: type (0 bytecode; 1 json, 2 text, 3 bytes: the file as is), name length, data length, name with \0, data. */
 enum { CODE, RAW_JSON, RAW_TEXT, RAW_BYTES };
 typedef struct { int raw; const char *name; const uint8_t *data; uint32_t size; } Packed;
 static Packed *packed;
 static int packed_count;
-static DynBuf *packing;      /* so durante o -c */
-static int pack_type;        /* o do arquivo que o loader esta lendo */
-static bool linking;         /* ja saiu do fonte principal para os imports dele */
+static DynBuf *packing;      /* only during -c */
+static int pack_type;        /* that of the file the loader is reading */
+static bool linking;         /* has moved on from the main source to its imports */
 static const char bundle_magic[] = "wirchqj1";
 #define BUNDLE_TRAILER 12
 
@@ -152,7 +152,7 @@ static void pack(int raw, const char *name, const uint8_t *data, size_t size)
     dbuf_put(packing, (const uint8_t *)name, n);
     dbuf_put(packing, data, size);
 }
-/* 1 se 'exe' traz um programa, 0 se nao, -1 se veio estragado */
+/* 1 if 'exe' carries a program, 0 if not, -1 if it is corrupt */
 static int load_bundle(const char *exe)
 {
     uint8_t t[BUNDLE_TRAILER], *buf;
@@ -214,7 +214,7 @@ static uint8_t *load_and_pack(JSContext *ctx, size_t *size, const char *name)
     return b;
 }
 
-/* import ... with { x: "y" }: so "type" existe, e outro nome e SyntaxError, como manda a especificacao. */
+/* import ... with { x: "y" }: only "type" exists, and any other name is a SyntaxError, as the specification requires. */
 int qjs_check_attributes(JSContext *ctx, void *opaque, JSValueConst attributes)
 {
     JSValue e, m;
@@ -233,8 +233,8 @@ int qjs_check_attributes(JSContext *ctx, void *opaque, JSValueConst attributes)
     return -1;
 }
 
-/* JSX sem o React a mao: elementos simples, { type, key, props }, feitos como o React faz: a key sai das props,
-   e a que veio em um spread vale mais. O createElement e para a key escrita depois de um spread. */
+/* JSX without React at hand: plain elements, { type, key, props }, built the way React does: the key comes out of the props,
+   and one that came in a spread takes precedence. createElement is for a key written after a spread. */
 static const char jsx_runtime[] =
     "export const Fragment = Symbol.for('react.fragment');\n"
     "function element(type, config, key) {\n"
@@ -258,7 +258,7 @@ static bool file_exists(const char *name)
         fclose(f);
     return f != NULL;
 }
-/* O runtime de um @jsxImportSource e pedido sem extensao: procura uma em 'path'. */
+/* The runtime of a @jsxImportSource is requested without an extension: looks for one in 'path'. */
 static bool find_runtime(const char *name, char *path, size_t size)
 {
     static const char *const ext[] = { ".js", ".mjs", ".ts", ".mts", ".jsx", ".tsx" };
@@ -280,13 +280,13 @@ JSModuleDef *qjs_loader(JSContext *ctx, const char *name, void *opaque, JSValueC
     int raw;
 
     linking = true;
-    if (strstr(name, "\xC0\x80")) {   /* byte nulo no nome: ver JS_ToCStringPath */
+    if (strstr(name, "\xC0\x80")) {   /* null byte in the name: see JS_ToCStringPath */
         JS_ThrowReferenceError(ctx, "could not load module filename '%s'", name);
         return NULL;
     }
     if (qjs_test && !strcmp(name, TEST262_SOURCE))
         return test262_source(ctx);
-    if (p && p->raw) {   /* o bytecode de quem importa nao guarda o { type } */
+    if (p && p->raw) {   /* the importer's bytecode does not keep the { type } */
         static const char *const types[] = { "", "json", "text", "bytes" };
         v = JS_NewObject(ctx);
         JS_SetPropertyStr(ctx, v, "type", JS_NewString(ctx, types[p->raw]));
@@ -358,15 +358,15 @@ js:
         return NULL;
     }
     m = JS_VALUE_GET_PTR(v);
-    JS_FreeValue(ctx, v);   /* o modulo ja esta na lista do contexto */
+    JS_FreeValue(ctx, v);   /* the module is already in the context's list */
     return m;
 }
 
 
-/* TypeScript e JSX sao sempre modulos, menos .cts, e o --jsx tambem pede um, por causa do import do runtime; o resto e o que o fonte mostrar. */
+/* TypeScript and JSX are always modules, except .cts, and --jsx also asks for one, because of the runtime import; the rest is whatever the source shows. */
 static bool is_module(JSContext *ctx, const char *name, const char *buf, size_t len, int lang)
 {
-    if (*name != '<' && js__has_suffix(name, ".js")) {   /* com JSX automatico tem de ser modulo, porque importa o runtime */
+    if (*name != '<' && js__has_suffix(name, ".js")) {   /* with automatic JSX it must be a module, because it imports the runtime */
         JSValue v; const char *s; bool jsx = false;
         if (JS_DetectModule(buf, len)) return true;
         if (!(lang & JS_EVAL_FLAG_JSX) || !memchr(buf, '<', len)) return false;
@@ -384,7 +384,7 @@ static bool is_module(JSContext *ctx, const char *name, const char *buf, size_t 
     return (*name == '<' && lang & JS_EVAL_FLAG_JSX) || JS_DetectModule(buf, len);
 }
 
-/* O codigo principal lancou um erro. Como no Bun, as microtarefas que ele deixou ainda rodam; depois sai o erro. */
+/* The main code threw an error. As in Bun, the microtasks it left behind still run; then the error is printed. */
 static void main_failed(JSContext *ctx)
 {
     JSValue err = JS_GetException(ctx);
@@ -397,7 +397,7 @@ static void main_failed(JSContext *ctx)
     js_std_dump_error(ctx);
 }
 
-/* Roda um modulo ja compilado, ou o bytecode de um script. Consome val. */
+/* Runs an already compiled module, or the bytecode of a script. Consumes val. */
 static int run_compiled(JSContext *ctx, JSValue val, bool use_realpath)
 {
     if (JS_VALUE_GET_TAG(val) == JS_TAG_MODULE) {
@@ -462,7 +462,7 @@ static int run_bundle(JSContext *ctx)
     return run_compiled(ctx, v, false);
 }
 
-/* O modelo de --exe pode ser de outro sistema: PE, ELF ou Mach-O. */
+/* The --exe template may be for another system: PE, ELF or Mach-O. */
 static bool is_executable(FILE *f)
 {
     uint8_t h[64];
@@ -476,7 +476,7 @@ static bool is_executable(FILE *f)
     return !memcmp(h, "\x7f" "ELF", 4) || m == 0xfeedfacf || m == 0xfeedface || m == 0xbebafeca;
 }
 
-/* -c: o executavel 'exe' (sem o programa que ele ja tiver) mais 'file' e tudo o que ele importa. */
+/* -c: the executable 'exe' (without any program it already carries) plus 'file' and everything it imports. */
 static int compile_bundle(JSContext *ctx, const char *file, const char *exe, const char *out, int module)
 {
     DynBuf b;
@@ -495,7 +495,7 @@ static int compile_bundle(JSContext *ctx, const char *file, const char *exe, con
         module = is_module(ctx, file, (char *)src, n, lang);
     dbuf_init(&b);
     packing = &b;
-    /* aqui o motor ja carrega os imports, e o loader guarda cada um */
+    /* here the engine already loads the imports, and the loader stores each one */
     v = JS_Eval(ctx, (char *)src, n, file, lang | JS_EVAL_FLAG_COMPILE_ONLY | (module ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL));
     js_free(ctx, src);
     if (JS_IsException(v)) {
@@ -555,7 +555,7 @@ end:
     return r;
 }
 
-/* Para o .load: soma a linguagem do arquivo a --ts e --jsx e devolve a anterior; com um numero, volta a ela. */
+/* For .load: adds the file's language to --ts and --jsx and returns the previous one; with a number, goes back to it. */
 static JSValue repl_lang(JSContext *ctx, JSValueConst this_, int argc, JSValueConst *av)
 {
     int old = qjs_lang; const char *s;
@@ -565,7 +565,7 @@ static JSValue repl_lang(JSContext *ctx, JSValueConst this_, int argc, JSValueCo
     return JS_NewInt32(ctx, old);
 }
 
-/* O repl.js embutido e uma funcao; std, os e bjson ja estao no objeto global, como no qjs original. */
+/* The embedded repl.js is a function; std, os and bjson are already on the global object, as in the original qjs. */
 static int start_repl(JSContext *ctx)
 {
     JSValue f = JS_ReadObject(ctx, repl_code, sizeof repl_code, JS_READ_OBJ_BYTECODE), r, a[2];
@@ -743,7 +743,7 @@ static JSContext *JS_NewCustomContext(JSRuntime *rt)
     return ctx;
 }
 
-/* --test262: um caso por processo, so com a linguagem e $262. O erro sai em uma linha: "@@erro fase Nome: mensagem". */
+/* --test262: one case per process, with only the language and $262. The error is printed on one line: "@@erro phase Name: message". */
 static int test_error(JSContext *ctx, const char *phase)
 {
     JSValue err = JS_GetException(ctx);
@@ -1003,7 +1003,7 @@ static void invalid_parameter(const wchar_t *expr, const wchar_t *func, const wc
 }
 #endif
 
-/* cada Worker recebe o mesmo --memory-limit, contado a parte; vale tambem para Worker criado por Worker */
+/* each Worker gets the same --memory-limit, counted separately; this also applies to a Worker created by a Worker */
 static size_t worker_limit;
 static JSRuntime *new_worker_runtime(void)
 {
@@ -1041,7 +1041,7 @@ int main(int argc, char **argv)
     int64_t stack_size = stack_room();
 
 #ifdef _WIN32
-    /* um descritor invalido da erro (EBADF), como nos outros sistemas, em vez de fechar o programa */
+    /* an invalid descriptor gives an error (EBADF), as on other systems, instead of closing the program */
     _set_invalid_parameter_handler(invalid_parameter);
     save_console();
 #endif
@@ -1059,7 +1059,7 @@ int main(int argc, char **argv)
             return 1;
         }
         if (standalone) {
-            optind = 0;   /* scriptArgs[0] e o programa, como ao rodar o script */
+            optind = 0;   /* scriptArgs[0] is the program, as when running the script */
             goto start;
         }
     }
@@ -1268,7 +1268,7 @@ start:
 
     if (!empty_run) {
         js_std_add_helpers(ctx, argc - optind, argv + optind);
-        js_std_set_finish_turn(rt, !interactive);   /* como no Bun */
+        js_std_set_finish_turn(rt, !interactive);   /* as in Bun */
 
         /* make 'std' and 'os' visible to non module code */
         if (load_std || interactive || (!standalone && !compile_file && !expr && optind >= argc)) {

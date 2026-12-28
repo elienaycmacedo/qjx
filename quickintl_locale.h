@@ -87,7 +87,7 @@ static const char *tag_ext(const char *s, char c, int *n)   /* the content after
         if (!s[k]) { if (p) *n = (int)(s + k - p); return p; }
     }
 }
-static int tag_base(const char *s) { const char *t = s; for (;;) { int k = (int)strcspn(t, "-"); if (k == 1) return (int)(t - 1 - s); if (!t[k]) return (int)(t + k - s); t += k + 1; } }   /* tamanho sem as extensoes */
+static int tag_base(const char *s) { const char *t = s; for (;;) { int k = (int)strcspn(t, "-"); if (k == 1) return (int)(t - 1 - s); if (!t[k]) return (int)(t + k - s); t += k + 1; } }   /* the length without the extensions */
 static int tag_key(const char *s, const char *key, char *out, int size)   /* 1 if the -u- key exists; out may be left empty */
 {
     int n, k; const char *p = tag_ext(s, 'u', &n), *e, *v = NULL;
@@ -135,7 +135,7 @@ static int available(int kind, const char *tag, int n)   /* tag[0..n): language,
     if (!uloc_getCountry(id, region, sizeof region, &e) || uloc_getScript(id, script, sizeof script, &e)) return 0;
     uloc_addLikelySubtags(id, full, sizeof full, &e); return U_SUCCESS(e) && listed(kind, full);
 }
-static int best_available(int kind, const char *tag)   /* tamanho do maior prefixo disponivel, ou 0 */
+static int best_available(int kind, const char *tag)   /* the length of the longest available prefix, or 0 */
 {
     int n = tag_base(tag);
     while (n > 0) { if (available(kind, tag, n)) return n; while (n > 0 && tag[n - 1] != '-') n--; if (n > 2 && tag[n - 3] == '-') n -= 2; n--; }

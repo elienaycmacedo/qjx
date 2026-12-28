@@ -1,4 +1,4 @@
-// console.Console: o console do Node sobre streams (ou qualquer objeto com write), com o formato do util.inspect. O console global e outro: base.js.
+// console.Console: the Node console over streams (or any object with write), with the util.inspect format. The global console is another one: base.js.
 (function (N, G, global) {
 "use strict";
 const { classOf } = N, made = new WeakSet([global]), isMade = made.has.bind(made), inspect = (...a) => N.inspector().inspect(...a), formatWithOptions = (...a) => N.inspector().formatWithOptions(...a), { keys, defineProperty, hasOwn, getPrototypeOf: getProto } = Object, { isArray } = Array, nothing = () => {};
@@ -53,7 +53,7 @@ const base = {
   put(stream, text) {
     if (this.indent) text = this.indent + text.replaceAll("\n", "\n" + this.indent); text += "\n";
     if (!this.ignore) return void stream.write(text);
-    try { if (stream.listenerCount("error") === 0) stream.once("error", nothing); stream.write(text, nothing); } catch (e) { if (/stack|recursion/i.test(e?.message)) throw e; } finally { stream.removeListener("error", nothing); }   // um objeto so com write exige ignoreErrors: false, como no Bun
+    try { if (stream.listenerCount("error") === 0) stream.once("error", nothing); stream.write(text, nothing); } catch (e) { if (/stack|recursion/i.test(e?.message)) throw e; } finally { stream.removeListener("error", nothing); }   // an object with only write requires ignoreErrors: false, as in Bun
   },
   lap(name, l, a) { const t = this.times.get(l); if (t === undefined) { warn(`No such label '${l}' for console.${name}()`); return false; } this.out([`${l}: ${time(N.now() - t)}`, ...a]); return true; },
 };
@@ -70,7 +70,7 @@ function Console(options, ...more) {
   hide(this, "_stdout", stdout); hide(this, "_stderr", stderr); defineProperty(this, Symbol.toStringTag, { value: "console", configurable: true });
 }
 for (const k of keys(methods)) defineProperty(Console.prototype, k, { value: { [k]() {} }[k], writable: true, configurable: true, enumerable: true });
-// como no Bun: o console global e o que herda de um deles tambem valem, e null lanca TypeError
+// as in Bun: the global console and whatever inherits from one of them are also accepted, and null throws a TypeError
 defineProperty(Console, Symbol.hasInstance, { value: { value(o) { if (o == null) throw new TypeError(`${o} is not an object`); for (let i = o; i !== null && typeof i === "object"; i = getProto(i)) if (i !== global ? isMade(i) : o === global) return true; return false; } }.value });
 delete Console.prototype.constructor; defineProperty(Console, "length", { value: 1 });
 return Console;

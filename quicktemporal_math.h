@@ -45,7 +45,7 @@ static double i_ratio(TInt n, TInt d)
     int neg = n.hi < 0, e = 0; TInt q, r; uint64_t sticky; n = i_abs(n);
     if (!i_sign(n)) return 0;
     q = i_div(n, d, &r);
-    while (!q.hi && q.lo < ((uint64_t)1 << 56)) {   /* mais um bit do quociente */
+    while (!q.hi && q.lo < ((uint64_t)1 << 56)) {   /* one more bit of the quotient */
         r = i_shl(r); q = i_shl(q); e--; if (i_cmp(r, d) >= 0) { r = i_sub(r, d); q.lo |= 1; }
     }
     sticky = i_sign(r) != 0;

@@ -1,41 +1,41 @@
-// Modo interativo do qjs. Vira bytecode no build e recebe a versao do motor; usa std, os e bjson do objeto global.
+// The interactive mode of qjs. It becomes bytecode in the build and gets the engine's version; it uses std, os and bjson from the global object.
 ((version, lang) => {
 "use strict";
-const { std, os } = globalThis, tty = os.isatty(0) && os.isatty(1), out = std.out, cor = (n, s) => tty ? `\x1b[${n}m${s}\x1b[0m` : s;
+const { std, os } = globalThis, tty = os.isatty(0) && os.isatty(1), out = std.out, color = (n, s) => tty ? `\x1b[${n}m${s}\x1b[0m` : s;
 const keep = { ownKeys: Reflect.ownKeys, desc: Object.getOwnPropertyDescriptor, proto: Object.getPrototypeOf, tag: Object.prototype.toString, json: JSON.stringify };
 
-// --- mostrar um valor ---
+// --- showing a value ---
 const name = k => typeof k === "symbol" ? `[${String(k)}]` : /^[\p{ID_Start}$_][\p{ID_Continue}$]*$/u.test(k) ? k : keep.json(k);
 function show(v, depth = 0, seen = []) {
   switch (typeof v) {
-    case "string": return cor(32, keep.json(v));
-    case "number": return cor(33, Object.is(v, -0) ? "-0" : String(v));
-    case "bigint": return cor(33, v + "n");
-    case "boolean": return cor(33, String(v));
-    case "undefined": return cor(90, "undefined");
-    case "symbol": return cor(32, String(v));
+    case "string": return color(32, keep.json(v));
+    case "number": return color(33, Object.is(v, -0) ? "-0" : String(v));
+    case "bigint": return color(33, v + "n");
+    case "boolean": return color(33, String(v));
+    case "undefined": return color(90, "undefined");
+    case "symbol": return color(32, String(v));
   }
-  if (v === null) return cor(1, "null");
-  if (seen.includes(v)) return cor(36, "[Circular]");
+  if (v === null) return color(1, "null");
+  if (seen.includes(v)) return color(36, "[Circular]");
   try { return object(v, depth, [...seen, v]); } catch (e) { return keep.tag.call(v); }
 }
 function object(v, depth, seen) {
   const kind = keep.tag.call(v).slice(8, -1), p = keep.proto(v), cls = p === null ? "[null prototype]" : typeof p.constructor === "function" && p.constructor.name || kind;
   const sub = x => show(x, depth + 1, seen), items = []; let open = "{", close = "}", head = cls === "Object" ? "" : cls + " ", keys = keep.ownKeys(v);
-  if (typeof v === "function") { head = cor(36, `[${/^class\b/.test(Function.prototype.toString.call(v)) ? "class" : cls} ${v.name || "(anonymous)"}]`); keys = keys.filter(k => !["length", "name", "prototype", "arguments", "caller"].includes(k)); if (!keys.length) return head; head += " "; }
+  if (typeof v === "function") { head = color(36, `[${/^class\b/.test(Function.prototype.toString.call(v)) ? "class" : cls} ${v.name || "(anonymous)"}]`); keys = keys.filter(k => !["length", "name", "prototype", "arguments", "caller"].includes(k)); if (!keys.length) return head; head += " "; }
   else if (Error.isError(v)) { const s = v.stack === undefined ? "" : String(v.stack).trimEnd(), t = String(v); head = s === t || s.startsWith(t + "\n") ? s : t + (s ? "\n" + s : ""); keys = keys.filter(k => !["message", "stack"].includes(k)); if (!keys.length) return head; head += " "; }
-  else if (v instanceof Date) return cor(35, isNaN(v) ? "Invalid Date" : v.toISOString());
-  else if (v instanceof RegExp) return cor(31, String(v));
-  else if (/^(Timeout|Immediate)$/.test(kind) && typeof v.label === "function") return cor(36, v.label());
+  else if (v instanceof Date) return color(35, isNaN(v) ? "Invalid Date" : v.toISOString());
+  else if (v instanceof RegExp) return color(31, String(v));
+  else if (/^(Timeout|Immediate)$/.test(kind) && typeof v.label === "function") return color(36, v.label());
   else if (v instanceof Promise) { head = "Promise "; }
-  else if (/^(Number|String|Boolean|BigInt|Symbol)$/.test(kind) && typeof v.valueOf() !== "object") return cor(36, `[${kind}: ${show(v.valueOf())}]`);
-  else if (globalThis.Temporal && /^Temporal\./.test(kind)) return `${kind} ${cor(35, String(v))}`;
-  if (depth > 2) return cor(36, Array.isArray(v) ? "[Array]" : `[${cls}]`);
+  else if (/^(Number|String|Boolean|BigInt|Symbol)$/.test(kind) && typeof v.valueOf() !== "object") return color(36, `[${kind}: ${show(v.valueOf())}]`);
+  else if (globalThis.Temporal && /^Temporal\./.test(kind)) return `${kind} ${color(35, String(v))}`;
+  if (depth > 2) return color(36, Array.isArray(v) ? "[Array]" : `[${cls}]`);
   const list = Array.isArray(v) || ArrayBuffer.isView(v) && !(v instanceof DataView);
   if (list) {
     open = "["; close = "]"; head = cls === "Array" ? "" : `${cls}(${v.length}) `;
     for (let i = 0, hole = 0; i < v.length && items.length < 100; i++) {
-      if (i in v) items.push(sub(v[i])); else { hole++; if (!(i + 1 in v)) { while (i + 1 < v.length && !(i + 1 in v)) { i++; hole++; } items.push(cor(90, `<${hole} empty>`)); hole = 0; } }
+      if (i in v) items.push(sub(v[i])); else { hole++; if (!(i + 1 in v)) { while (i + 1 < v.length && !(i + 1 in v)) { i++; hole++; } items.push(color(90, `<${hole} empty>`)); hole = 0; } }
     }
     if (v.length > 100) items.push(`... ${v.length - 100} more`);
     keys = keys.filter(k => k !== "length" && !(typeof k === "string" && /^\d+$/.test(k)));
@@ -46,7 +46,7 @@ function object(v, depth, seen) {
   for (const k of keys) {
     if (items.length > 100) { items.push("..."); break; }
     const d = keep.desc(v, k); if (!d || !d.enumerable) continue;
-    items.push(`${name(k)}: ${"value" in d ? sub(d.value) : cor(36, d.get ? d.set ? "[Getter/Setter]" : "[Getter]" : "[Setter]")}`);
+    items.push(`${name(k)}: ${"value" in d ? sub(d.value) : color(36, d.get ? d.set ? "[Getter/Setter]" : "[Getter]" : "[Setter]")}`);
   }
   if (!items.length) return head + open + close;
   const plain = items.join(", "), pad = "  ".repeat(depth + 1);
@@ -56,7 +56,7 @@ function object(v, depth, seen) {
 // --- avaliar ---
 const opt = { backtrace_barrier: true, async: true };
 const compiles = s => { try { std.evalScript(s, { ...opt, compile_only: true }); return true; } catch (e) { return e; } };
-// O trecho termina no meio? Conta o que ficou aberto, pulando textos, comentarios e expressoes regulares.
+// Does the snippet end in the middle? Counts what was left open, skipping strings, comments and regular expressions.
 function open_ended(s) {
   const st = []; let prev = "", i = 0;
   while (i < s.length) {
@@ -72,7 +72,7 @@ function open_ended(s) {
   }
   return st.length > 0 || /(=>|[=+\-*%&|^?:,.<]|\b(in|of|instanceof|else|new|typeof|await))\s*$/.test(s) && !/(\+\+|--)\s*$/.test(s);
 }
-// Com --jsx: o runtime automatico pede um modulo, e aqui tudo e script.
+// With --jsx: the automatic runtime needs a module, and here everything is a script.
 const JSX = "/** @jsxRuntime classic @jsx __jsx @jsxFrag __jsxFragment */";
 function jsx(src) {
   const e = compiles(src); if (e === true || !/automatic JSX/.test(e.message)) return src;
@@ -85,11 +85,11 @@ function jsx(src) {
 const unfinished = s => { const e = compiles(jsx(s)); return e !== true && (/^unterminated JSX/.test(e.message) || open_ended(s)); };
 async function run(src) {
   let code = src = jsx(src);
-  if (/^\s*\{/.test(src) && !/;\s*$/.test(src) && compiles(`(${src}\n)`) === true) code = `(${src}\n)`;   // { a: 1 } e um objeto, nao um bloco
+  if (/^\s*\{/.test(src) && !/;\s*$/.test(src) && compiles(`(${src}\n)`) === true) code = `(${src}\n)`;   // { a: 1 } is an object, not a block
   try {
     const r = await std.evalScript(code, opt), v = r.value;
     globalThis._ = v; if (v !== undefined) out.puts(show(v) + "\n");
-  } catch (e) { out.puts(cor(31, "Uncaught ") + show(e) + "\n"); }
+  } catch (e) { out.puts(color(31, "Uncaught ") + show(e) + "\n"); }
   out.flush();
 }
 const commands = {
@@ -98,20 +98,20 @@ const commands = {
   exit: () => std.exit(0),
 };
 let pending = "";
-async function line(s) {   // devolve se falta o resto
+async function line(s) {   // returns whether the rest is missing
   const c = !pending && /^\s*\.(\w+)\s*(.*?)\s*$/.exec(s);
   if (c && Object.hasOwn(commands, c[1])) { await commands[c[1]](c[2]); out.flush(); return false; }
   const all = pending ? pending + "\n" + s : s;
   if (!all.trim()) return false;
-  if (unfinished(all)) {   // linha em branco nao encerra, como no Bun; Ctrl-C desiste do bloco
+  if (unfinished(all)) {   // a blank line does not end it, as in Bun; Ctrl-C abandons the block
     pending = all; return true; }
   pending = ""; await run(all); return false;
 }
 
-// --- entrada que nao e um console: linha a linha, sem prompt ---
+// --- input that is not a console: line by line, without a prompt ---
 if (!tty) return (async () => { for (let s; (s = std.in.getline()) !== null;) await line(s); if (pending) { const s = pending; pending = ""; await run(s); } })();
 
-// --- editor de linha ---
+// --- line editor ---
 out.puts(`QuickJS-ng ${version} (qjs) - .help for help\n`);
 os.ttySetRaw(0);
 const wide = c => /\p{M}/u.test(c) ? 0 : /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6]|\p{Emoji_Presentation}/u.test(c) ? 2 : 1;
@@ -119,7 +119,7 @@ const history = []; let buf = [], at = 0, row = 0, h = 0, saved = "", busy = fal
 const place = n => { const w = os.ttyGetWinSize(1)?.[0] ?? 80; let x = prompt.length, y = 0; for (let i = 0; i < n; i++) { const k = wide(buf[i]); if (x + k > w) { x = 0; y++; } x += k; if (x >= w) { x = 0; y++; } } return [x, y]; };
 function draw() {
   const [x, y] = place(at), [ex, ey] = place(buf.length);
-  let s = (row ? `\x1b[${row}A` : "") + `\r\x1b[J${cor(36, prompt)}${buf.join("")}`;
+  let s = (row ? `\x1b[${row}A` : "") + `\r\x1b[J${color(36, prompt)}${buf.join("")}`;
   if (ex === 0 && ey) s += " \r";
   if (ey > y) s += `\x1b[${ey - y}A`;
   s += "\r" + (x ? `\x1b[${x}C` : ""); row = y; out.puts(s); out.flush();
@@ -128,7 +128,7 @@ const set = s => { buf = [...s]; at = buf.length; };
 const word = d => { let i = at; if (d < 0) { while (i && !/[\w$]/.test(buf[i - 1])) i--; while (i && /[\w$]/.test(buf[i - 1])) i--; } else { while (i < buf.length && !/[\w$]/.test(buf[i])) i++; while (i < buf.length && /[\w$]/.test(buf[i])) i++; } return i; };
 function complete() {
   const m = /((?:[\w$]+\.)*)([\w$]*)$/.exec(buf.slice(0, at).join("")), found = new Set(); let o = globalThis;
-  try { for (const k of m[1].split(".").slice(0, -1)) { const d = (function f(x) { return x == null ? undefined : keep.desc(x, k) ?? f(keep.proto(Object(x))); })(Object(o)); if (!d || !("value" in d) && o !== globalThis) return; o = "value" in d ? d.value : o[k]; if (o == null) return; } } catch { return; }   // sem disparar getters
+  try { for (const k of m[1].split(".").slice(0, -1)) { const d = (function f(x) { return x == null ? undefined : keep.desc(x, k) ?? f(keep.proto(Object(x))); })(Object(o)); if (!d || !("value" in d) && o !== globalThis) return; o = "value" in d ? d.value : o[k]; if (o == null) return; } } catch { return; }   // without triggering getters
   for (let x = Object(o); x; x = keep.proto(x)) for (const k of keep.ownKeys(x)) if (typeof k === "string" && k.startsWith(m[2]) && /^[A-Za-z_$][\w$]*$/.test(k)) found.add(k);
   const all = [...found].sort(); if (!all.length) return;
   let common = all[0]; for (const k of all) while (!k.startsWith(common)) common = common.slice(0, -1);
@@ -157,7 +157,7 @@ function key(k) {
   if (!queue.length) draw();
 }
 function byte(b) {
-  if (esc) {   // sequencia de tecla especial
+  if (esc) {   // special key sequence
     if (b === 27) { esc = "\x1b"; return; }
     esc += String.fromCharCode(b); if (esc.length === 2 && /[[O]$/.test(esc) || esc.length > 2 && !(b >= 0x40 && b <= 0x7e)) return;
     const k = esc.slice(1); esc = ""; if (k.length > 1) key(k); return;

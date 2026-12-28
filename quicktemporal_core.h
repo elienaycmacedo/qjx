@@ -118,7 +118,7 @@ static int seconds_precision(JSContext *ctx, int unit, int digits, int *precisio
     return 0;
 }
 typedef struct { int largest, smallest, mode; int64_t inc; } Settings;
-/* GetDifferenceSettings. min e max: as unidades aceitas; bad: mascara das proibidas no meio delas. */
+/* GetDifferenceSettings. min and max: the accepted units; bad: the mask of the forbidden ones among them. */
 static int difference_settings(JSContext *ctx, JSValueConst o, int since, int max, int min, unsigned bad, int fallback, int def, Settings *s)
 {
     if (opt_object(ctx, o) || opt_unit(ctx, o, "largestUnit", &s->largest) || opt_increment(ctx, o, &s->inc) || opt_mode(ctx, o, R_TRUNC, &s->mode) || opt_unit(ctx, o, "smallestUnit", &s->smallest)) return -1;

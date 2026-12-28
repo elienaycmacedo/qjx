@@ -1,9 +1,9 @@
-/* Objeto $262 do test262. So existe quando a CLI recebe --test262; nada aqui e alcancavel no uso normal.
-   Cada agente e uma thread com runtime proprio; o estado comum fica no Host, preso ao runtime principal. */
+/* The $262 object of test262. It exists only when the CLI gets --test262; nothing here is reachable in normal use.
+   Each agent is a thread with its own runtime; the shared state lives in the Host, tied to the main runtime. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifdef QJS_THREADS   /* o qjs.exe usa este arquivo sem libuv */
+#ifdef QJS_THREADS   /* the qjs executable uses this file without libuv */
 #include "host.h"
 int test262_busy(void *at);
 #else
@@ -12,7 +12,7 @@ int test262_busy(void *at);
 
 typedef struct Report { struct Report *next; char s[]; } Report;
 typedef struct Agent { struct Agent *next; uv_thread_t tid; struct Host *host; char *script; JSValue fn, sab; uint8_t *buf; size_t size; int32_t val; int pending, done; } Agent;
-/* O opaque do runtime: o do principal tem self nulo, o de um agente aponta para ele. */
+/* The runtime's opaque: the main one has a null self, an agent's points to it. */
 typedef struct Host { uv_mutex_t lock; uv_cond_t cond; Agent *agents; Report *reports; int ending; } Host;
 typedef struct Where { Host *host; Agent *self; } Where;
 static JSValue make(JSContext *ctx);
@@ -28,7 +28,7 @@ static void agent_main(void *p)
         for (;;) {
             int64_t ms; int end;
             while ((k = JS_ExecutePendingJob(rt, &c)) != 0) if (k < 0) JS_FreeValue(c, JS_GetException(c));
-            if (JS_IsUndefined(a->fn)) {   /* acabou, a nao ser por Atomics.waitAsync */
+            if (JS_IsUndefined(a->fn)) {   /* finished, except for Atomics.waitAsync */
                 ms = JS_PollAsyncWaiters(rt); uv_mutex_lock(&h->lock); end = h->ending; uv_mutex_unlock(&h->lock);
                 if (JS_IsJobPending(rt)) continue;
                 if (ms < 0 || end) break;
@@ -84,7 +84,7 @@ static JSValue fn262(JSContext *ctx, JSValueConst this_, int argc, JSValueConst 
     switch (what) {
     case 0:
         if (!(c = JS_NewContext(JS_GetRuntime(ctx)))) return JS_ThrowOutOfMemory(ctx);
-        core_intrinsics(c); JS_SetContextOpaque(c, JS_GetContextOpaque(ctx)); v = make(c); JS_FreeContext(c); return v;   /* v mantem o contexto vivo */
+        core_intrinsics(c); JS_SetContextOpaque(c, JS_GetContextOpaque(ctx)); v = make(c); JS_FreeContext(c); return v;   /* v keeps the context alive */
     case 1: JS_DetachArrayBuffer(ctx, av[0]); return JS_NULL;
     case 2: if (!(s = JS_ToCStringLen(ctx, &n, av[0]))) return JS_EXCEPTION; v = JS_Eval(ctx, s, n, "<evalScript>", JS_EVAL_TYPE_GLOBAL); JS_FreeCString(ctx, s); return v;
     case 3: JS_RunGC(JS_GetRuntime(ctx)); return JS_UNDEFINED;
@@ -92,7 +92,7 @@ static JSValue fn262(JSContext *ctx, JSValueConst this_, int argc, JSValueConst 
     }
 }
 static JSValue print(JSContext *ctx, JSValueConst this_, int argc, JSValueConst *av) { const char *s = JS_ToCString(ctx, av[0]); if (!s) return JS_EXCEPTION; puts(s); fflush(stdout); JS_FreeCString(ctx, s); return JS_UNDEFINED; }
-/* %AbstractModuleSource%, e o modulo que tem uma fonte dela (INTERPRETING.md) */
+/* %AbstractModuleSource%, and the module that has a source of it (INTERPRETING.md) */
 static const char SOURCE_CLASS[] = "(class AbstractModuleSource { constructor() { throw new TypeError('abstract') } get [Symbol.toStringTag]() { return undefined } })";
 static int source_init(JSContext *ctx, JSModuleDef *m) { return 0; }
 JSModuleDef *test262_source(JSContext *ctx)
@@ -103,7 +103,7 @@ JSModuleDef *test262_source(JSContext *ctx)
     v = JS_Eval(ctx, make_source, sizeof make_source - 1, "<host>", JS_EVAL_TYPE_GLOBAL); if (JS_IsException(v)) return NULL;
     JS_SetModuleSource(ctx, m, v); return m;
 }
-static JSValue make(JSContext *ctx)   /* cria $262 no realm de ctx e o devolve */
+static JSValue make(JSContext *ctx)   /* creates $262 in the realm of ctx and returns it */
 {
     static const char *const names[] = { "createRealm", "detachArrayBuffer", "evalScript", "gc", "IsHTMLDDA" }, *const agent[] = { "start", "getReport", "broadcast", "report", "leaving", "receiveBroadcast", "sleep", "monotonicNow" };
     static const uint8_t len[] = { 0, 1, 1, 0, 0 }, alen[] = { 1, 0, 2, 1, 0, 1, 1, 0 };
