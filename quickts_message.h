@@ -76,10 +76,11 @@ static bool js_find_expr(JSContext *ctx, JSStackFrame *sf, JSNoteKind kind,
     uint32_t lo, hi, i;
     bool found = false;
 
-    if (!sf || !sf->cur_pc || JS_VALUE_GET_TAG(sf->cur_func) != JS_TAG_OBJECT)
+    if (!sf || JS_VALUE_GET_TAG(sf->cur_func) != JS_TAG_OBJECT)
         return false;
     p = JS_VALUE_GET_OBJ(sf->cur_func);
-    if (!js_class_has_bytecode(p->class_id))
+    // cur_pc is only set in the frames of bytecode functions
+    if (!js_class_has_bytecode(p->class_id) || !sf->cur_pc)
         return false;
     b = p->u.func.function_bytecode;
     t = b->text;
