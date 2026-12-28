@@ -70,7 +70,6 @@ fn program(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, fl
     m.addIncludePath(b.path("qjx/cli"));
     m.addEmbedPath(embedded);
     m.addCMacro("CONFIG_VERSION", version);
-    m.addCMacro("QJS_THREADS", "1");
     const exe = b.addExecutable(.{ .name = name, .root_module = m });
     if (target.result.os.tag == .windows) {
         m.addWin32ResourceFile(.{ .file = b.path("qjx/cli/qjs.rc") });

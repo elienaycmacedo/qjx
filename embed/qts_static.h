@@ -1,8 +1,9 @@
 /*
- * quickts static linking: force-included (/FI) after quickts_msvc.h when
- * building the objects for Free Pascal. Renames the Win32 calls of the
- * compat/win32 headers to the qts_k32_ thunks of qts_rt.c, so the objects
- * reference __imp_qts_k32_* and never the host's own kernel32 imports.
+ * quickts static linking: force-included (/FI) when building the objects for
+ * Free Pascal (win\build-objs.bat). Renames the Win32 calls that the engine
+ * makes (threads, the clock, the time zone) to the qts_k32_ thunks of qts_rt.c,
+ * so the objects reference __imp_qts_k32_* and never the host's own kernel32
+ * imports.
  * Keep in step with the QTS_K32 entries of qts_rt_syms.h.
  */
 #ifndef QTS_STATIC_H

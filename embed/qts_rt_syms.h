@@ -154,7 +154,7 @@ QTS_CRT(_get_daylight)
 QTS_CRT(_get_dstbias)
 QTS_CRT(_get_tzname)
 
-/* kernel32 (compat/win32/pthread.h and friends) */
+/* kernel32 (the engine's threads, clock and time zone) */
 QTS_K32(AcquireSRWLockExclusive)
 QTS_K32(ReleaseSRWLockExclusive)
 QTS_K32(InitializeSRWLock)

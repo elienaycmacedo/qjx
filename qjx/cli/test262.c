@@ -3,12 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifdef QJS_THREADS   /* the qjs executable uses this file without libuv */
 #include "host.h"
-int test262_busy(void *at);
-#else
-#include "core.h"
-#endif
 
 typedef struct Report { struct Report *next; char s[]; } Report;
 typedef struct Agent { struct Agent *next; uv_thread_t tid; struct Host *host; char *script; JSValue fn, sab; uint8_t *buf; size_t size; int32_t val; int pending, done; } Agent;
@@ -130,9 +125,7 @@ void test262_free(JSContext *ctx, void *at)
     for (; (r = h->reports); free(r)) h->reports = r->next;
     uv_mutex_destroy(&h->lock); uv_cond_destroy(&h->cond); free(at);
 }
-#ifdef QJS_THREADS
 int test262_busy(void *at)
 {
     Host *h = ((Where *)at)->host; int n = 0; uv_mutex_lock(&h->lock); for (Agent *a = h->agents; a; a = a->next) n += !a->done; uv_mutex_unlock(&h->lock); return n;
 }
-#endif
