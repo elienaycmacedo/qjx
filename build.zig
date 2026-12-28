@@ -1,4 +1,4 @@
-//! qjx: the engine and its command line, built only with Zig (0.17.1).
+//! QuickJX: the engine and its command line, built only with Zig (0.17.1).
 //!
 //!   zig build                                 qjs, without Intl
 //!   zig build -Dicu=vendor/icu/source         also qjx, with Intl (ICU 79.1, see vendor/README.md)
@@ -87,7 +87,7 @@ fn put(b: *std.Build, out: *std.Build.Step.UpdateSourceFiles, exe: *std.Build.St
     out.addCopyFileToSource(exe.getEmittedBin(), b.fmt("binary/{s}{s}", .{ exe.name, ext }));
 }
 
-/// A program of the engine with quickjs-libc, without the qjx command line.
+/// A program of the engine with quickjs-libc, without the QuickJX command line.
 fn helper(b: *std.Build, name: []const u8, file: []const u8, target: std.Build.ResolvedTarget, flags: []const []const u8, version: []const u8) *std.Build.Step.Compile {
     const m = module(b, target);
     m.addCSourceFiles(.{ .files = &core ++ [_][]const u8{ "source/engine/quickjs-libc.c", file }, .flags = flags });

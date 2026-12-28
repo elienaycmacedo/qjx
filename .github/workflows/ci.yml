@@ -1,4 +1,4 @@
-# qjx CI: builds qjs and qjx the way they ship (Zig, with ICU for qjx) and runs
+# QuickJX CI: builds qjs and qjx the way they ship (Zig, with ICU for qjx) and runs
 # the command line tests with qjx itself, plus the engine's C API, quickjs-ng
 # and test262 tests.
 name: ci

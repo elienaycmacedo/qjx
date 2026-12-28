@@ -1306,7 +1306,7 @@ static void large_allocation_accounting(void)
     JS_SetMemoryLimit(rt, (size_t)before.malloc_size + 4 * block_size);
     ret = eval(ctx, "globalThis.a = [];\n"
                     "for (let i = 0; i < 64; i++) {\n"
-                    "    // qjx lets scripts catch out of memory, so pass it on\n"
+                    "    // QuickJX lets scripts catch out of memory, so pass it on\n"
                     "    try {\n"
                     "        a.push(new Uint8Array(1024 * 1024));"
                     "    } catch (e) {\n"
@@ -1577,7 +1577,7 @@ static void shared_array_buffer_growth(void)
     assert(JS_VALUE_GET_BOOL(ret));
     JS_FreeValue(ctx, ret);
 
-    // qjx needs no allocator hooks for a growable SharedArrayBuffer:
+    // QuickJX needs no allocator hooks for a growable SharedArrayBuffer:
     // it allocates maxByteLength up front
     ret = eval(ctx,
                "const sab2 = new SharedArrayBuffer(16, { maxByteLength: 16384 });"

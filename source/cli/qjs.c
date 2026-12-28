@@ -1,4 +1,4 @@
-/* The qjx command line: the qjs.c of quickjs-ng with TypeScript, JSX, Intl, Temporal, --test262 and its own -c and -i. */
+/* The QuickJX command line: the qjs.c of quickjs-ng with TypeScript, JSX, Intl, Temporal, --test262 and its own -c and -i. */
 /*
  * QuickJS stand alone interpreter
  *
@@ -137,6 +137,13 @@ static int packed_count;
 static DynBuf *packing;      /* only during -c */
 static int pack_type;        /* that of the file the loader is reading */
 static bool linking;         /* has moved on from the main source to its imports */
+/* the name in usage and error messages */
+#ifdef QJX_NO_INTL
+#define PROG_NAME "qjs"
+#else
+#define PROG_NAME "qjx"
+#endif
+
 static const char bundle_magic[] = "qjxbund1";
 #define BUNDLE_TRAILER 12
 
@@ -515,7 +522,7 @@ static int compile_bundle(JSContext *ctx, const char *file, const char *exe, con
         goto end;
     }
     if (!is_executable(in)) {
-        fprintf(stderr, "qjs: '%s' is not an executable\n", exe);
+        fprintf(stderr, PROG_NAME ": '%s' is not an executable\n", exe);
         fclose(in);
         goto end;
     }
@@ -529,7 +536,7 @@ static int compile_bundle(JSContext *ctx, const char *file, const char *exe, con
         t[i] = b.size >> 8 * i;
     memcpy(t + 4, bundle_magic, 8);
     if (dbuf_error(&b) || b.size >= INT32_MAX - BUNDLE_TRAILER)
-        fprintf(stderr, "qjs: program too big\n");
+        fprintf(stderr, PROG_NAME ": program too big\n");
     else if (!(f = fopen(out, "wb")))
         perror(out);
     else {
@@ -687,7 +694,7 @@ static JSValue js_gc(JSContext *ctx, JSValueConst this_val,
 static JSValue js_navigator_get_userAgent(JSContext *ctx, JSValueConst this_val)
 {
     char version[32];
-    snprintf(version, sizeof(version), "quickjs-ng/%s", JS_GetVersion());
+    snprintf(version, sizeof(version), "QuickJX/%s", JS_GetVersion());
     return JS_NewString(ctx, version);
 }
 
@@ -964,11 +971,10 @@ static const JSMallocFunctions mi_mf = {
 };
 #endif
 
-#define PROG_NAME "qjs"
 
 void help(int exit_status)
 {
-    printf("QuickJS-ng version %s\n"
+    printf("QuickJX version %s\n"
            "usage: " PROG_NAME " [options] [file | - [args]]\n"
            "-h  --help         list options\n"
            "-v  --version      print version string and then exit\n"
@@ -1055,7 +1061,7 @@ int main(int argc, char **argv)
     /* check if this is a standalone executable */
     if (!emscripten_or_wasi && !js_exepath(exebuf, &exebuf_size)) {
         if ((standalone = load_bundle(exebuf)) < 0) {
-            fprintf(stderr, "qjs: damaged standalone executable\n");
+            fprintf(stderr, PROG_NAME ": damaged standalone executable\n");
             return 1;
         }
         if (standalone) {
@@ -1104,7 +1110,7 @@ int main(int argc, char **argv)
             if (opt == 'e' || !strcmp(longopt, "eval")) {
                 if (!optarg) {
                     if (optind >= argc) {
-                        fprintf(stderr, "qjs: missing expression for -e\n");
+                        fprintf(stderr, PROG_NAME ": missing expression for -e\n");
                         exit(1);
                     }
                     optarg = argv[optind++];
@@ -1186,7 +1192,7 @@ int main(int argc, char **argv)
                     (opt == 'c' || !strcmp(longopt, "compile"))) {
                 if (!optarg) {
                     if (optind >= argc) {
-                        fprintf(stderr, "qjs: missing file for -c\n");
+                        fprintf(stderr, PROG_NAME ": missing file for -c\n");
                         exit(1);
                     }
                     optarg = argv[optind++];
@@ -1197,7 +1203,7 @@ int main(int argc, char **argv)
             if (!emscripten_or_wasi && (opt == 'o' || !strcmp(longopt, "out"))) {
                 if (!optarg) {
                     if (optind >= argc) {
-                        fprintf(stderr, "qjs: missing file for -o\n");
+                        fprintf(stderr, PROG_NAME ": missing file for -o\n");
                         exit(1);
                     }
                     optarg = argv[optind++];
@@ -1208,7 +1214,7 @@ int main(int argc, char **argv)
             if (!emscripten_or_wasi && !strcmp(longopt, "exe")) {
                 if (!optarg) {
                     if (optind >= argc) {
-                        fprintf(stderr, "qjs: missing file for --exe\n");
+                        fprintf(stderr, PROG_NAME ": missing file for --exe\n");
                         exit(1);
                     }
                     optarg = argv[optind++];
@@ -1217,9 +1223,9 @@ int main(int argc, char **argv)
                 break;
             }
             if (opt) {
-                fprintf(stderr, "qjs: unknown option '-%c'\n", opt);
+                fprintf(stderr, PROG_NAME ": unknown option '-%c'\n", opt);
             } else {
-                fprintf(stderr, "qjs: unknown option '--%s'\n", longopt);
+                fprintf(stderr, PROG_NAME ": unknown option '--%s'\n", longopt);
             }
             help(1);
         }
@@ -1241,7 +1247,7 @@ start:
 #endif
     }
     if (!rt) {
-        fprintf(stderr, "qjs: cannot allocate JS runtime\n");
+        fprintf(stderr, PROG_NAME ": cannot allocate JS runtime\n");
         exit(2);
     }
     if (memory_limit >= 0)
@@ -1255,7 +1261,7 @@ start:
     js_std_init_handlers(rt);
     ctx = JS_NewCustomContext(rt);
     if (!ctx) {
-        fprintf(stderr, "qjs: cannot allocate JS context\n");
+        fprintf(stderr, PROG_NAME ": cannot allocate JS context\n");
         exit(2);
     }
 
