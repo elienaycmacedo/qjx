@@ -69,8 +69,8 @@ last_line() {
 
 # run-test262 exits with 0 even when a test fails: read its summary instead.
 check_test262() { grep -q 'Result: ' "$1" && ! grep -E 'Result: .*(new|fixed)' "$1" >/dev/null; }
-# the quickjs-ng tests: any line but the excluded files and the summary is a failure
-check_engine() { ! grep -vE '^(ignoring |Result: |===== |\+ )' "$1" | grep -E '\S' >/dev/null; }
+# the quickjs-ng tests: any line but the excluded files, the progress counts and the summary is a failure
+check_engine() { ! grep -vE '^(ignoring |Result: |===== |\+ |[0-9]+/[0-9]+/[0-9]+[[:space:]]*$)' "$1" | grep -E '\S' >/dev/null; }
 
 sha256_of() { sha256sum "$1" | cut -d' ' -f1; }
 

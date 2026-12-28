@@ -97,8 +97,8 @@ function Run-Step([string]$name, $check, [string]$cmdline) {
 
 # run-test262 exits with 0 even when a test fails: read its summary instead.
 $CheckTest262 = { param($f) (Select-String -Path $f -Pattern 'Result: ' -Quiet) -and -not (Select-String -Path $f -Pattern 'Result: .*(new|fixed)' -Quiet) }
-# the quickjs-ng tests: any line but the excluded files and the summary is a failure
-$CheckEngine = { param($f) -not (Get-Content $f | Where-Object { $_ -match '\S' -and $_ -notmatch '^(ignoring |Result: )' }) }
+# the quickjs-ng tests: any line but the excluded files, the progress counts and the summary is a failure
+$CheckEngine = { param($f) -not (Get-Content $f | Where-Object { $_ -match '\S' -and $_ -notmatch '^(ignoring |Result: |\d+/\d+/\d+\s*$)' }) }
 
 function Check-Sha256([string]$file, [string]$expected) {
   return ((Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLower() -eq $expected)
