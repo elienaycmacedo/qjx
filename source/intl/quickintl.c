@@ -29,6 +29,7 @@
 enum { I_COLLATOR, I_NUMBER, I_PLURAL, I_DATE, I_RELATIVE, I_LIST, I_NAMES, I_SEGMENTER, I_DURATION, I_LOCALE, I_SEGMENTS, I_SEGMENT_ITER, I_COUNT, I_CACHE, I_ITERATOR };   /* the last three are not classes: the legacy symbol, the cached formatters and Symbol.iterator */
 static JSClassID intl_id(int kind) { return JS_GetIntlClassID() + kind; }
 int quickintl_canonicalize(const char *tag, char *out, int size);
+void quickintl_chinese_format(UDateFormat *f);   /* the Chinese calendar of Temporal for a formatter (quickintl_icu.cpp) */
 
 /* ---------- values and options ---------- */
 #define TAG_MAX 1024   /* the whole tag, with extensions */

@@ -271,10 +271,8 @@ git -C suites/test262/test262 reset -q --hard
 
 `run-test262` exits with 0 even when a test fails, so read its summary: a test that fails and
 is not in `test262_errors.txt` counts as new, and one in the list that passes counts as fixed.
-`-u` writes the list again. Of its 103338 cases, 22 are known to fail:
+`-u` writes the list again. Of its 103338 cases, 4 are known to fail:
 
-- 18 of the Chinese calendar in Temporal: in a year with a leap month, `monthCode` and
-  `daysInYear` come out wrong.
 - 2 of `intl402/Temporal/ZonedDateTime/links.js`: the time zone data of ICU 79.1 still has
   `CST6CDT` as a zone of its own, not as a link to `America/Chicago`.
 - 2 in `staging/sm/`, from SpiderMonkey, that expect a block function named `arguments` to
@@ -293,6 +291,8 @@ to `main` and every pull request.
   which is type erasure, enums, parameter properties and JSX. QuickJX added decorators, `accessor`
   fields, namespaces that declare values, CommonJS and the automatic JSX runtime on top of it.
 - **[ICU]** by the Unicode Consortium, under the Unicode license: Intl.
+- **[ICU4X]** by the Unicode Consortium, under the Unicode license: the table of the Chinese
+  calendar from 1900 to 2102, which follows the Purple Mountain and Hong Kong observatories.
 
 ## License
 
@@ -305,6 +305,7 @@ same terms.
 [quickts]: https://github.com/FrameOS/quickts
 [FrameOS]: https://github.com/FrameOS/frameos
 [ICU]: https://icu.unicode.org
+[ICU4X]: https://github.com/unicode-org/icu4x
 [Zig]: https://ziglang.org
 [Bun]: https://bun.sh
 [tc39/test262]: https://github.com/tc39/test262

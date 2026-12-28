@@ -190,6 +190,7 @@ static int date_build(JSContext *ctx, DateFormat *f, const char *keep)
         f->f = udat_open(UDAT_PATTERN, UDAT_PATTERN, f->id, u, n, f->pattern, -1, &e);
     }
     if (U_FAILURE(e)) { icu_error(ctx, e); return -1; }
+    if (!strcmp(f->cal, "chinese")) quickintl_chinese_format(f->f);
     f->islamic = f->comp[D_ERA] >= 0 && !strncmp(f->cal, "islamic", 7);
     if (!strcmp(f->cal, "coptic")) for (i = 0; i < 2; i++) { UDateFormatSymbolType type = i ? UDAT_ERA_NAMES : UDAT_ERAS; n = udat_getSymbols(f->f, type, 1, u, PATTERN, &e); if (U_SUCCESS(e)) udat_setSymbols(f->f, type, 0, u, n, &e); e = U_ZERO_ERROR; }   /* a single era; CLDR leaves the other one unnamed */
     ucal_setGregorianChange((UCalendar *)udat_getCalendar(f->f), -8.65e15, &e);   /* only exists in the Gregorian calendar */
