@@ -1,3 +1,0 @@
-test262/test/annexB/language/function-code/block-decl-func-skip-arguments.js:27: Test262Error: Expected SameValue(«"function arguments() {}"», «"[object Arguments]"») to be true
-test262/test/built-ins/RegExp/unicode_restricted_identity_escape_alpha.js:17: Test262Error: IdentityEscape in AtomEscape: 'A' Expected a SyntaxError to be thrown but no exception was thrown at all
-test262/test/built-ins/RegExp/unicode_restricted_identity_escape_alpha.js:17: strict mode: Test262Error: IdentityEscape in AtomEscape: 'A' Expected a SyntaxError to be thrown but no exception was thrown at all
