@@ -65,7 +65,9 @@ for (const v of ["qjx", "qjs"]) {
   c("memory limit", ["--memory-limit", "4M", "-e", "let a=[]; for(;;) a.push('x'.repeat(1e5)+a.length+Math.random())"], "", { code: 1, error: /^InternalError: out of memory/ });
   c("out of memory can be caught", ["--memory-limit", "2M", "memory.js"], "true InternalError out of memory\n0 InternalError: out of memory\n1 InternalError: out of memory\n2 InternalError: out of memory\np InternalError: out of memory\n");
   c("-c with a template that is not an executable", ["-c", "args.js", "--exe", "args.js", "-o", join(tmp, v + "-modelo.exe")], "", { code: 1, error: /is not an executable/ });
-  c("goes on after a top-level error", ["resume1.js"], "s\nt1\nq\n", { code: 1, error: /^Error: top\n/ }); c("goes on after an error in a timer", ["resume2.js"], "a\nt0\nn1\n", { code: 1, error: /^Error: x\n/ });
+  c("goes on after a top-level error", ["resume1.js"], "s\nt1\nq\n", { code: 1, error: /^Error: top\n/ });
+  // t0 is due in the same millisecond as a, or in the next one: Bun prints t0 before or after n1 by that.
+  c("goes on after an error in a timer", ["resume2.js"], ["a\nt0\nn1\n", "a\nn1\nt0\n"], { code: 1, error: /^Error: x\n/ });
   c("repl", ["-i"], '3\n3\n{ a: 1, b: [ 1, "é", undefined ] }\n5\n42\nUncaught ReferenceError: missing is not defined\n    at <anonymous> (<evalScript>:1:1)\n14\nMap(1) { "k" => { z: null } }\n"a\\nb"\n', { input: '1+2\n_\n{a:1, b:[1,"é",undefined]}\nconst k = 5; k\nawait Promise.resolve(42)\nmissing\nfunction f(x) {\n  return x * 2 // }\n}\nf(7)\nnew Map([["k",{z:null}]])\n`a\nb`\n' });
   c("repl blank line", ["-i"], "1\n3\n", { input: "function h() {\n\n  return 1\n}\nh()\n\n1+2\n" });
   c("repl .load", ["-i"], '7\n{ type: "b", key: null, props: { a: "1", children: "t" } }\nSyntaxError\n', { input: ".load load.ts\n.load load.tsx\ntry { std.evalScript('let q: number = 1') } catch (e) { print(e.name) }\n" });
