@@ -388,12 +388,12 @@ exceptions, where qjx follows ECMAScript and tsc does not: 14 of 14
 ```
 
 **All of it at once.** `test.sh` on Linux and `test.bat` on Windows, at the root, fetch what is
-missing (Zig 0.17.1 when the `zig` on the `PATH` is another version, ICU, test262 and the
-TypeScript suite, at the versions above), build `qjs` and `qjx`, and run every suite in order:
-the command line tests, the quickjs-ng tests, `api-test`, the TypeScript suite and test262.
-Downloads are kept in `~/Downloads/quickjx-deps` (`%USERPROFILE%\Downloads\quickjx-deps` on
-Windows, or the folder in `QUICKJX_CACHE`) and copied from there, so a new clone downloads
-nothing again. Each run writes `quickjx-test-linux.log` or `quickjx-test-windows.log`, with the
+missing (Zig 0.17.1, ICU, test262 and the TypeScript suite, at the versions above), build `qjs`
+and `qjx`, and run every suite in order: the command line tests, the quickjs-ng tests,
+`api-test`, the TypeScript suite and test262. `test.bat` uses the `zig` on the `PATH`, whatever
+its version, and `test.sh` uses it when it is 0.17.1. Downloads are kept in
+`~/Downloads/quickjx-deps` (in `%USERPROFILE%\Downloads` itself on Windows, or in the folder in
+`QUICKJX_CACHE`) and copied from there, so a new clone downloads nothing again. Each run writes `quickjx-test-linux.log` or `quickjx-test-windows.log`, with the
 commit, a summary and then the details.
 
 The CI in `.github/workflows/ci.yml` runs the command line tests, `api-test` and the build of

@@ -2,8 +2,8 @@
 # calls this script. The first run downloads what the repository does not hold, at pinned
 # versions, to a cache outside the clone (see $Cache below), and copies it in; later runs and
 # other clones use the cache again:
-#   Zig 0.17.1             .deps\zig            (the PyPI wheel, checked by its SHA-256), unless
-#                          the zig on the PATH is already 0.17.1
+#   Zig 0.17.1             .deps\zig            (the PyPI wheel, checked by its SHA-256), only
+#                          when there is no zig on the PATH
 #   ICU 79.1               vendor\icu           (checked by its SHA-256)
 #   test262 3bdf15a        suites\test262\test262              (the submodule's commit)
 #   TypeScript 89f3317     suites\typescript\TypeScript        (a sparse checkout, about 330 MB)
@@ -110,9 +110,9 @@ function Native([string]$what) {
 }
 
 # Downloads are kept in a cache outside the repository, so that a fresh clone does not fetch
-# them again: QUICKJX_CACHE, or quickjx-deps in the Downloads folder. The script copies them
-# into the clone from there.
-if ($env:QUICKJX_CACHE) { $Cache = $env:QUICKJX_CACHE } else { $Cache = Join-Path $env:USERPROFILE 'Downloads\quickjx-deps' }
+# them again: QUICKJX_CACHE, or the Downloads folder itself, where each file is looked for
+# first and downloaded only when it is missing. The script copies them into the clone.
+if ($env:QUICKJX_CACHE) { $Cache = $env:QUICKJX_CACHE } else { $Cache = Join-Path $env:USERPROFILE 'Downloads' }
 
 # The file in the cache, downloaded and checked when it is missing: its path goes in $CachedPath
 function Cached-File([string]$name, [string]$url, [string]$sha) {
@@ -209,10 +209,9 @@ function Run-Deps {
   return (Record-Step 'deps' $status $start $outFile)
 }
 
-# Zig: the one on the PATH when it is the right version, otherwise the one in .deps
+# Zig: the one on the PATH, whatever its version (the log says which); .deps only without one
 $Zig = '.deps\zig\zig.exe'
-$onPath = Get-Command zig -ErrorAction SilentlyContinue
-if ($onPath -and ((& $onPath.Source version) -eq $ZigVersion)) { $Zig = 'zig' }
+if (Get-Command zig -ErrorAction SilentlyContinue) { $Zig = 'zig' }
 $Icu = '-Dicu=vendor/icu/source'
 
 function Run-Steps($list) {
