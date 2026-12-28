@@ -55,6 +55,8 @@ jobs:
         run: zig build suites
       - name: C API tests
         run: ./binary/api-test
+      - name: Objects to link into other programs
+        run: zig build static
 
   engine:
     name: engine tests

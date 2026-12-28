@@ -4,8 +4,9 @@
 //!   zig build -Dicu=vendor/icu/source         also qjx, with Intl (ICU 79.1, see vendor/README.md)
 //!   zig build suites                          api-test and run-test262, for suites/
 //!   zig build qjsc                            qjsc, which makes source/engine/builtin-*.h
+//!   zig build static                          the engine as objects, to link into other programs
 //!
-//! The executables go to binary/.
+//! The executables go to binary/, the objects of `zig build static` to binary/static/.
 const std = @import("std");
 
 const core = [_][]const u8{ "source/engine/quickjs.c", "source/engine/libregexp.c", "source/engine/libunicode.c", "source/engine/dtoa.c" };
@@ -75,6 +76,96 @@ pub fn build(b: *std.Build) void {
     const qjsc_out = b.addUpdateSourceFiles();
     qjsc.dependOn(&qjsc_out.step);
     put(b, qjsc_out, helper(b, "qjsc", "source/engine/qjsc.c", host, host_flags, version));
+
+    staticObjects(b, target, host, host_flags, version);
+}
+
+/// `zig build static`: the engine (quickjs.c, libregexp.c, libunicode.c, dtoa.c) as
+/// objects in binary/static/, with quickjs.h, for a program written in any language
+/// to link. The host program supplies lre_realloc, lre_check_stack_overflow,
+/// lre_check_timeout and lre_hash_key to libregexp.c: quickjs.c names its own
+/// qjx_lre_* here, so that the host can wrap them.
+///
+/// On Windows the objects need no C library to be linked: they name no default
+/// library, the Win32 calls go through the thunks of qts_rt.c, and qts_shim.c and
+/// qts_int128.c bring the rest. qts_coffsym then gives each COFF section symbol a
+/// name of its own, for linkers that look symbols up by name, and a DLL linked
+/// from the objects alone, with qts_closure.c in place of the host program,
+/// checks that nothing is missing.
+fn staticObjects(b: *std.Build, target: std.Build.ResolvedTarget, host: std.Build.ResolvedTarget, host_flags: []const []const u8, version: []const u8) void {
+    const step = b.step("static", "Build the engine as objects into binary/static/, to link into other programs");
+    const windows = target.result.os.tag == .windows;
+    if (windows and target.result.abi != .msvc) {
+        step.dependOn(&b.addFail("zig build static: on Windows the objects are for the Microsoft ABI, the default (-Dtarget=x86_64-windows-msvc)").step);
+        return;
+    }
+    const ext = if (windows) ".obj" else ".o";
+    const out = b.addUpdateSourceFiles();
+    out.addCopyFileToSource(b.path("source/engine/quickjs.h"), "binary/static/quickjs.h");
+
+    const rename = [_][]const u8{ "-Dlre_realloc=qjx_lre_realloc", "-Dlre_check_stack_overflow=qjx_lre_check_stack_overflow", "-Dlre_check_timeout=qjx_lre_check_timeout", "-Dlre_hash_key=qjx_lre_hash_key" };
+    const engine_flags: []const []const u8 = if (windows)
+        &(c_windows ++ [_][]const u8{ "-fms-omit-default-lib", "-include", "source/embed/qts_static.h" })
+    else
+        &c_posix;
+    const runtime_flags = plain ++ [_][]const u8{"-fms-omit-default-lib"};
+
+    var objects: std.ArrayList(*std.Build.Step.Compile) = .empty;
+    for (core) |file| {
+        const extra: []const []const u8 = if (std.mem.endsWith(u8, file, "quickjs.c")) &rename else &.{};
+        objects.append(b.graph.arena, object(b, target, file, std.mem.concat(b.graph.arena, []const u8, &.{ engine_flags, extra }) catch @panic("OOM"), version, true)) catch @panic("OOM");
+    }
+    if (windows) {
+        objects.append(b.graph.arena, object(b, target, "source/embed/qts_shim.c", engine_flags, version, true)) catch @panic("OOM");
+        for ([_][]const u8{ "source/embed/qts_rt.c", "source/embed/qts_int128.c" }) |file|
+            objects.append(b.graph.arena, object(b, target, file, &runtime_flags, version, false)) catch @panic("OOM");
+    }
+
+    var copies: std.ArrayList(std.Build.LazyPath) = .empty;
+    for (objects.items) |o| {
+        const dest = b.fmt("binary/static/{s}{s}", .{ o.name, ext });
+        out.addCopyFileToSource(o.getEmittedBin(), dest);
+        copies.append(b.graph.arena, b.path(dest)) catch @panic("OOM");
+    }
+
+    if (!windows) {
+        step.dependOn(&out.step);
+        return;
+    }
+
+    // Unique section symbol names, in place in binary/static/.
+    const tm = module(b, host);
+    tm.addCSourceFile(.{ .file = b.path("source/embed/qts_coffsym.c"), .flags = host_flags });
+    const coffsym = b.addExecutable(.{ .name = "qts_coffsym", .root_module = tm });
+    const fix = b.addRunArtifact(coffsym);
+    fix.has_side_effects = true;
+    fix.step.dependOn(&out.step);
+    for (objects.items) |o| fix.addArg(b.fmt("binary/static/{s}{s}", .{ o.name, ext }));
+
+    // The closure check: a DLL of the objects alone, without the C library.
+    const cm = b.createModule(.{ .target = target, .optimize = .ReleaseFast, .link_libc = false, .strip = true, .stack_protector = false, .sanitize_c = .off });
+    for (objects.items) |o| cm.addObjectFile(o.getEmittedBin());
+    cm.addCSourceFile(.{ .file = b.path("source/embed/qts_closure.c"), .flags = &runtime_flags });
+    const closure = b.addLibrary(.{ .name = "closure-check", .linkage = .dynamic, .root_module = cm });
+    closure.entry = .disabled;
+    closure.bundle_compiler_rt = false;
+    closure.bundle_ubsan_rt = false;
+    _ = closure.getEmittedBin(); // without this Zig skips the link
+    fix.step.dependOn(&closure.step);
+
+    step.dependOn(&fix.step);
+}
+
+/// One object of `zig build static`.
+fn object(b: *std.Build, target: std.Build.ResolvedTarget, file: []const u8, flags: []const []const u8, version: []const u8, with_includes: bool) *std.Build.Step.Compile {
+    const m = b.createModule(.{ .target = target, .optimize = .ReleaseFast, .link_libc = true, .strip = true, .omit_frame_pointer = true, .sanitize_c = .off, .stack_protector = false });
+    m.addCSourceFile(.{ .file = b.path(file), .flags = flags });
+    if (with_includes) {
+        includes(b, m);
+        m.addCMacro("CONFIG_VERSION", version);
+    }
+    const name = std.fs.path.stem(file);
+    return b.addObject(.{ .name = name, .root_module = m });
 }
 
 fn includes(b: *std.Build, m: *std.Build.Module) void {

@@ -57,7 +57,7 @@ It builds two executables:
 | `source/intl/` | Intl over ICU |
 | `source/temporal/` | Temporal |
 | `source/cli/` | the `qjs` and `qjx` command line |
-| `source/embed/` | shims and a script that build the engine as static objects for Windows |
+| `source/embed/` | shims and checks for the objects of `zig build static` on Windows, and `build-objs.bat`, which builds them with clang-cl |
 | `suites/cli/` | the command line tests |
 | `suites/quickjs/` | QuickJS-ng's engine tests and C API tests |
 | `suites/test262/` | the test262 runner, its configuration and the test262 submodule |
@@ -71,6 +71,7 @@ QuickJX builds with [Zig] 0.17.1 alone. The CI builds and tests it on Linux and 
 zig build                                   # qjs, without Intl
 zig build -Dicu=vendor/icu/source           # qjs and qjx, with Intl (ICU 79.1)
 zig build qjsc                              # qjsc, to make source/engine/builtin-*.h again
+zig build static                            # the engine as objects in binary/static/, to link
 ```
 
 The executables go to `binary/`. For `qjx`, unpack the ICU 79.1 sources in `vendor/` first:
@@ -179,6 +180,30 @@ JSValue v = JS_Eval(ctx, src, len, "app.tsx", JS_EVAL_TYPE_MODULE | quickts_eval
 ```
 
 Code evaluated without these flags goes through the JavaScript parser unchanged.
+
+### Objects to link into other programs
+
+```sh
+zig build static
+```
+
+builds the engine (`quickjs.c`, `libregexp.c`, `libunicode.c` and `dtoa.c`, with TypeScript and
+JSX, without Intl and Temporal) as objects in `binary/static/`, with `quickjs.h`, for a program in
+any language that links object files. The program supplies four functions that `libregexp.c`
+calls, and can forward them to the engine's own, which `quickjs.c` names `qjx_lre_*`:
+
+```c
+void *lre_realloc(void *opaque, void *ptr, size_t size)       { return qjx_lre_realloc(opaque, ptr, size); }
+bool lre_check_stack_overflow(void *opaque, size_t size)      { return qjx_lre_check_stack_overflow(opaque, size); }
+int lre_check_timeout(void *opaque)                           { return qjx_lre_check_timeout(opaque); }
+const uint64_t *lre_hash_key(void *opaque)                    { return qjx_lre_hash_key(opaque); }
+```
+
+On Windows the objects are for the Microsoft ABI and need no C library at link time: they name
+no default library, their Win32 calls go through the thunks of `qts_rt.obj`, and `qts_shim.obj`
+and `qts_int128.obj` bring the rest. Each COFF section symbol gets a name of its own, for linkers
+that look symbols up by name, and the build links a DLL from the objects alone to check that no
+symbol is missing. `source/embed/build-objs.bat` builds the same objects with clang-cl.
 
 ## Compatibility
 
