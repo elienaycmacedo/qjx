@@ -62,6 +62,13 @@ static int expr_note_cmp(const void *a, const void *b, void *opaque)
     return x->order < y->order ? -1 : x->order > y->order;
 }
 
+// a DynBuf calls its realloc as (opaque, ptr, size); calling js_realloc_rt
+// through a cast pointer of that type is undefined behavior
+static void *js_note_dbuf_realloc(void *opaque, void *ptr, size_t size)
+{
+    return js_realloc_rt(opaque, ptr, size);
+}
+
 /* The notes in their final form, with a copy of the source. NULL if there are
    none, or no memory for them: they are not worth an error. */
 static JSSourceText *expr_notes_finish(JSParseState *s, bool raw)
@@ -82,7 +89,7 @@ static JSSourceText *expr_notes_finish(JSParseState *s, bool raw)
     t->len = len;
     memcpy(t->buf, s->buf_start, len);
     t->index = js_malloc_rt(rt, blocks * sizeof(*t->index));
-    dbuf_init2(&db, rt, (DynBufReallocFunc *)js_realloc_rt);
+    dbuf_init2(&db, rt, js_note_dbuf_realloc);
     if (!t->index)
         goto fail;
     rqsort(s->notes, s->note_count, sizeof(*s->notes), expr_note_cmp, NULL);
