@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdbool.h>
 #include "quickjs.h"
 #ifndef _WIN32
 #include <unistd.h>
@@ -21,9 +22,33 @@
 #define TSC_PATH 4096
 #define TSC_EXTENDS 8
 
+/* "paths": each pattern and its targets, from `base` (baseUrl, or the folder of the
+   configuration that has "paths") */
+typedef struct {
+    int count;
+    bool base_url;      /* base is baseUrl: a bare name is looked for there too */
+    char base[TSC_PATH];
+    struct { char *key; int n; char *targets[8]; } map[64];
+} TSCPaths;
+
 typedef struct {
     int legacy, metadata, define, target, strict, nulls;   /* -1: not set */
+    TSCPaths *paths;
+    char base_url[TSC_PATH];    /* "" when not set */
 } TSCOptions;
+
+static void tsc_paths_free(TSCPaths *p)
+{
+    int i, k;
+    if (!p)
+        return;
+    for (i = 0; i < p->count; i++) {
+        free(p->map[i].key);
+        for (k = 0; k < p->map[i].n; k++)
+            free(p->map[i].targets[k]);
+    }
+    free(p);
+}
 
 typedef struct {
     const char *p, *end;
@@ -236,10 +261,64 @@ static int tsc_resolve(char *out, const char *dir, const char *name)
     }
 }
 
+/* "paths": { "pattern": ["target", ...] } */
+static TSCPaths *tsc_parse_paths(TSCText *t, const char *dir)
+{
+    TSCPaths *p = calloc(1, sizeof *p);
+    char key[TSC_PATH], value[TSC_PATH];
+    if (!p)
+        return NULL;
+    snprintf(p->base, sizeof p->base, "%s", dir);
+    if (t->p >= t->end || *t->p != '{') {
+        tsc_skip(t, 0);
+        return p;
+    }
+    for (t->p++;;) {
+        tsc_space(t);
+        if (t->p >= t->end || *t->p == '}') {
+            if (t->p < t->end)
+                t->p++;
+            break;
+        }
+        if (tsc_string(t, key, sizeof key))
+            break;
+        tsc_space(t);
+        if (t->p >= t->end || *t->p != ':')
+            break;
+        t->p++;
+        tsc_space(t);
+        if (t->p < t->end && *t->p == '[' && p->count < 64) {
+            int i = p->count++;
+            p->map[i].key = strdup(key);
+            for (t->p++;;) {
+                tsc_space(t);
+                if (t->p >= t->end || *t->p == ']') {
+                    if (t->p < t->end)
+                        t->p++;
+                    break;
+                }
+                if (tsc_string(t, value, sizeof value))
+                    break;
+                if (p->map[i].n < 8)
+                    p->map[i].targets[p->map[i].n++] = strdup(value);
+                tsc_space(t);
+                if (t->p < t->end && *t->p == ',')
+                    t->p++;
+            }
+        } else if (tsc_skip(t, 0)) {
+            break;
+        }
+        tsc_space(t);
+        if (t->p < t->end && *t->p == ',')
+            t->p++;
+    }
+    return p;
+}
+
 static void tsc_load(const char *path, TSCOptions *o, int depth)
 {
     char dir[TSC_PATH], key[64], value[TSC_PATH], ext[TSC_EXTENDS][TSC_PATH], target[TSC_PATH];
-    TSCOptions own = { -1, -1, -1, -1, -1, -1 };
+    TSCOptions own = { -1, -1, -1, -1, -1, -1, NULL, "" };
     TSCText t;
     size_t len, n_ext = 0, i;
     char *buf;
@@ -303,6 +382,22 @@ static void tsc_load(const char *path, TSCOptions *o, int depth)
                         own.strict = tsc_bool(&t);
                     } else if (!strcmp(key, "strictNullChecks")) {
                         own.nulls = tsc_bool(&t);
+                    } else if (!strcmp(key, "paths")) {
+                        tsc_space(&t);
+                        tsc_paths_free(own.paths);
+                        own.paths = tsc_parse_paths(&t, dir);
+                    } else if (!strcmp(key, "baseUrl")) {
+                        tsc_space(&t);
+                        if (t.p < t.end && *t.p == '"') {
+                            if (tsc_string(&t, value, sizeof value))
+                                goto done;
+                            if (tsc_absolute(value))
+                                snprintf(own.base_url, sizeof own.base_url, "%s", value);
+                            else
+                                snprintf(own.base_url, sizeof own.base_url, "%s/%s", dir, value);
+                        } else if (tsc_skip(&t, 0)) {
+                            goto done;
+                        }
                     } else if (!strcmp(key, "target")) {
                         tsc_space(&t);
                         if (t.p < t.end && *t.p == '"') {
@@ -344,6 +439,12 @@ done:
         o->strict = own.strict;
     if (own.nulls >= 0)
         o->nulls = own.nulls;
+    if (own.base_url[0])
+        snprintf(o->base_url, sizeof o->base_url, "%s", own.base_url);
+    if (own.paths) {
+        tsc_paths_free(o->paths);
+        o->paths = own.paths;
+    }
 }
 
 static int tsc_flags(const TSCOptions *o)
@@ -365,38 +466,89 @@ static int tsc_flags(const TSCOptions *o)
 typedef struct TSCDir {
     struct TSCDir *next;
     int flags;
+    TSCPaths *paths;    /* owned by the folder of the tsconfig.json, shared by those below */
     char dir[];
 } TSCDir;
 
 static _Thread_local TSCDir *tsc_dirs;
 
+static TSCDir *tsc_entry(const char *dir, int depth);
+
 static int tsc_for_dir(const char *dir, int depth)
 {
+    TSCDir *e = tsc_entry(dir, depth);
+    return e ? e->flags : 0;
+}
+
+static TSCDir *tsc_entry(const char *dir, int depth)
+{
     char path[TSC_PATH], up[TSC_PATH];
-    TSCDir *e;
+    TSCDir *e, *above = NULL;
+    TSCPaths *paths = NULL;
     int flags = 0;
     size_t n;
     for (e = tsc_dirs; e; e = e->next)
         if (!strcmp(e->dir, dir))
-            return e->flags;
+            return e;
     snprintf(path, sizeof path, "%s%stsconfig.json", dir, dir[0] && tsc_slash(dir[strlen(dir) - 1]) ? "" : "/");
     if (tsc_exists(path)) {
-        TSCOptions o = { -1, -1, -1, -1, -1, -1 };
+        TSCOptions o = { -1, -1, -1, -1, -1, -1, NULL, "" };
         tsc_load(path, &o, 0);
         flags = tsc_flags(&o);
+        if (!o.paths && o.base_url[0])
+            o.paths = calloc(1, sizeof *o.paths);   /* baseUrl alone: "x" is base/x */
+        if (o.paths && o.base_url[0]) {
+            snprintf(o.paths->base, sizeof o.paths->base, "%s", o.base_url);
+            o.paths->base_url = true;
+        }
+        paths = o.paths;
     } else {
         tsc_dir(up, dir);
-        if (up[0] && strcmp(up, dir) && depth < 256)
-            flags = tsc_for_dir(up, depth + 1);
+        if (up[0] && strcmp(up, dir) && depth < 256 && (above = tsc_entry(up, depth + 1))) {
+            flags = above->flags;
+            paths = above->paths;
+        }
     }
     n = strlen(dir);
     if ((e = malloc(sizeof *e + n + 1))) {
         e->flags = flags;
+        e->paths = paths;
         memcpy(e->dir, dir, n + 1);
         e->next = tsc_dirs;
         tsc_dirs = e;
     }
-    return flags;
+    return e;
+}
+
+/* The folder of a file, made absolute; "" when it cannot be */
+static void tsc_file_dir(char *dir, const char *file)
+{
+    char full[TSC_PATH];
+    dir[0] = 0;
+#ifdef _WIN32
+    if (!_fullpath(full, file, sizeof full))
+        return;
+#else
+    if (file[0] == '/') {
+        snprintf(full, sizeof full, "%s", file);
+    } else {
+        char cwd[TSC_PATH];
+        if (!getcwd(cwd, sizeof cwd))
+            return;
+        snprintf(full, sizeof full, "%s/%s", cwd, file);
+    }
+#endif
+    tsc_dir(dir, full);
+}
+
+/* The "paths" of the tsconfig.json of the file `file`, or NULL */
+static const TSCPaths *tsc_file_paths(const char *file)
+{
+    char dir[TSC_PATH];
+    TSCDir *e;
+    tsc_file_dir(dir, file);
+    e = dir[0] ? tsc_entry(dir, 0) : NULL;
+    return e ? e->paths : NULL;
 }
 
 /* The flags for a TypeScript file from its tsconfig.json; 0 without one */

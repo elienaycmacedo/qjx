@@ -102,6 +102,7 @@ for (const v of ["qjx", "qjs"]) {
   c(".cts with import and export", ["esm.cts"], "42\n"); c(".cts without them", ["script.cts"], "3 object\n");
   c("CommonJS imported by an ES module, and require() of both", [join("cjs", "main.mjs")], "b.cjs object true\na.mjs\nmain 1 default,k,later 1 D 1\n1 2 2 true\n");
   c("a CommonJS main file", [join("cjs", "main.cjs")], "b.cjs object true\n1 1 object true true\nMODULE_NOT_FOUND true\n");
+  c("paths and baseUrl of tsconfig.json", [join("paths", "src", "app", "main.ts")], "lib/a vendor lib/a base\n");
   c("unhandled rejection at the last turn", ["-e", "(async () => { throw new TypeError('late') })(); console.log('end')"], "end\n", { code: 1, error: /^TypeError: late\n/ });
   c("legacy decorators, metadata and assigned fields from tsconfig.json", [join("legacy", "decorators.ts")],
     "run design:returntype Boolean\nrun design:paramtypes String,Number\nrun design:type Function\narg run 0\nmethod run desc\n" +

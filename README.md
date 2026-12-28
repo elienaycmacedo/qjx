@@ -36,8 +36,10 @@ What QuickJX adds to QuickJS-ng, inside the engine itself:
   JSX runtime.
 - **Intl** (ECMA-402) over ICU 79.1, loaded on first use.
 - **Temporal**, with the time zones and calendars of ICU when Intl is present.
-- **Behavior as in [Bun]**, where the language leaves it to the runtime: see
-  [Compatibility](#compatibility).
+- **CommonJS and `node_modules`**: `require`, `module.exports` and packages found as Bun
+  finds them.
+- **Behavior as in [Bun]**, where the language leaves it to the runtime, and **TypeScript as
+  in tsc**: see [Compatibility](#compatibility).
 
 It builds two executables:
 
@@ -119,10 +121,37 @@ is read, for the file that is run and for the files that it imports:
 | `.mjs`, `.cjs`, `.json` | off | off |
 | none, or any other | on | on |
 
-A `.js`, `.cjs` or `.cts` file runs as a script when it is a valid script and as a module
-otherwise, as in Bun; the other TypeScript and JSX files, and `.mjs`, run as modules.
+How a file runs:
+
+- **ES module:** a file with `import` or `export`, a `.mjs` or `.mts`, and any file that is not
+  a valid script.
+- **CommonJS:** a `.cjs` or `.cts` file, and a file without `import` or `export` that uses
+  `module`, `exports` or `require`. It gets `require`, `module`, `exports`, `__filename` and
+  `__dirname`, as in Bun.
+- **Script:** any other file. A TypeScript file runs in strict mode, as tsc emits it
+  (`"use strict"`); a JavaScript file does not, as in Bun.
+
 Timers and `setImmediate` are global, and `qjs:std`, `qjs:os` (with `Worker`) and `qjs:bjson`
 are there as in QuickJS-ng.
+
+**Modules and packages.** A relative path may leave out the extension or name a folder, as in
+Bun: `./a` finds `a.ts`, `a.tsx`, `a.js`... or `a/index.ts`, and `./a.js` finds `a.ts` when
+there is no `a.js`. A bare name such as `pkg` or `@scope/pkg/x` is looked for:
+
+1. in the `paths` and `baseUrl` of the importer's `tsconfig.json`;
+2. in the `imports` (`#x`) or the own name of the nearest `package.json`;
+3. in the `node_modules` folders from the importer's folder up, with the package's `exports`
+   (conditions `bun`, `node`, `import` or `require`, and `default`, in the package's order),
+   else `main`, `index` and `module`.
+
+`require()` loads CommonJS, JSON and ES modules (it gives an ES module's namespace, and throws
+for one with top-level `await`), with `require.resolve`, `require.cache` and `require.main`. An
+ES module can `import` a CommonJS module: `module.exports` is its default export, or
+`exports.default` when `exports.__esModule` is set, and its keys are named exports. As in Bun,
+the CommonJS module runs while the module graph loads, before the ES modules beside it.
+
+A promise rejected with no handler stops the program with the error and exit code 1, as in
+Bun, also when nothing else is left to run.
 
 **JSX.** By default an element becomes a call to the automatic runtime, as with tsc and Babel:
 
@@ -162,8 +191,28 @@ small built-in runtime that makes plain `{ type, key, props }` objects, as in th
 - TC39 decorators and `accessor` fields, also in plain JavaScript
 - JSX and fragments
 
-**Not supported:** `import x = require("m")`. QuickJX is a parser, not a type checker: it accepts
-some code that tsc refuses, so keep running tsc for type errors.
+- legacy decorators (`experimentalDecorators`), with `emitDecoratorMetadata`
+- `import x = require("m")` and `export = x`
+
+**`tsconfig.json`.** For each TypeScript file, `qjx` reads the nearest `tsconfig.json` from the
+file's folder up, with `extends` and the comments and trailing commas that tsc allows. These
+options change what runs; every other option is ignored:
+
+| Option | What it does |
+|---|---|
+| `experimentalDecorators` | decorators are the legacy ones, called as tsc's `__decorate` calls them |
+| `emitDecoratorMetadata` | legacy decorators also get `design:type`, `design:paramtypes` and `design:returntype` |
+| `useDefineForClassFields`, `target` | `false`, or a target below ES2022 without the option, assigns class fields in the constructor instead of defining them |
+| `strict`, `strictNullChecks` | how `emitDecoratorMetadata` writes a type with `null` or `undefined` |
+| `paths`, `baseUrl` | where a bare import is found, as Bun reads them |
+
+QuickJX reads types without checking them, so `emitDecoratorMetadata` writes what the source
+shows: a class, an interface (as `Object`), a primitive, an array, a function type, or an enum
+declared in the same file. A type that only the checker knows, such as an alias from another
+file, becomes `Object`.
+
+QuickJX is a parser, not a type checker: it accepts some code that tsc refuses, so keep running
+tsc for type errors.
 
 ## Embedding
 
@@ -218,11 +267,19 @@ symbol is missing. `source/embed/build-objs.bat` builds the same objects with cl
 
 ## Compatibility
 
-QuickJX takes [Bun] 1.5.0 as its reference wherever the language leaves the behavior to the
-runtime: the output of `console` and the inspector, error messages and stack traces, the order
-of timers and immediates, and how a file is told apart as an ES module or CommonJS. When the
-two differ there, QuickJX is the one that changes. The command line tests check this against
-Bun's output, kept in `suites/cli/bun/`.
+QuickJX has three references:
+
+- **JavaScript:** ECMAScript 2026, with the proposals for ES2027 that test262 covers. test262
+  passes whole.
+- **TypeScript:** TypeScript 7, the tsc that compiles it to JavaScript. In TypeScript, tsc
+  decides: a TypeScript file runs as tsc's JavaScript for it would run, even where Bun does
+  otherwise. For example, a `.ts` file without `import` or `export` is a script in strict mode,
+  as tsc emits it, where Bun runs it in sloppy mode.
+- **Runtime:** [Bun] 1.5.0, wherever the language leaves the behavior to the runtime: the output
+  of `console` and the inspector, error messages and stack traces, the order of timers and
+  immediates, how a file is told apart as an ES module or CommonJS, CommonJS itself, and how a
+  module or package is found. When the two differ there, QuickJX is the one that changes. The
+  command line tests check this against Bun's output, kept in `suites/cli/bun/`.
 
 ## Differences from QuickJS-ng
 
@@ -288,14 +345,18 @@ type checker, and QuickJX erases types without checking them, so `suites/typescr
 measures what QuickJX does with them:
 
 - **parse:** every file that tsc reads without a syntax error compiles in `qjx`, read as `qjx`
-  reads it from disk. Files that tsc reads with an error that makes the source invalid (TS1xxx,
-  a duplicate declaration, a type in a `.js` file and the like) do not count, nor files whose
-  JavaScript from tsc does not compile either, nor files that are only valid as scripts, since
-  `qjx` reads TypeScript as modules, as Bun does.
-- **run:** in the cases whose files all compile, the main file behaves, run by `qjx`, as the
-  JavaScript that tsc wrote for it, also run by `qjx`: the same output, exit code and kind of
-  error. Cases whose JavaScript does not run in `qjx` (CommonJS, tsc's helpers, a JSX factory, a
-  module that is not in the case) do not count.
+  reads it from disk, with the case's options in a `tsconfig.json`. Files that tsc reads with an
+  error that makes the source invalid (TS1xxx, a duplicate declaration, a type in a `.js` file
+  and the like) do not count, nor files whose JavaScript from tsc does not compile either.
+- **run:** in the cases that tsc compiles without any error, the main file behaves, run by `qjx`,
+  as the JavaScript that tsc wrote for it, also run by `qjx`: the same output, exit code and kind
+  of error. A case with a type error does not count, since tsc only shows what it would emit
+  there, and neither do cases whose JavaScript does not run in `qjx` (tsc's helpers, a module
+  that is not in the case) or whose output is random.
+
+Where tsc's JavaScript breaks ECMAScript, such as a JSON file with a trailing comma that tsc
+reads, QuickJX follows ECMAScript. `run.js` lists those cases, with the reason for each, and
+the summary counts them apart.
 
 The comment at the top of `run.js` has the details. The suite is not in the repository: the
 runner reads it from `suites/typescript/TypeScript`, a sparse checkout of TypeScript commit
@@ -313,15 +374,27 @@ cd ../../..
 binary/qjx suites/typescript/run.js
 ```
 
-A whole run takes about 10 minutes with 4 processes (`-j` changes that); `-p` measures only
+A whole run takes about 4 minutes with 8 processes (`-j` changes that); `-p` measures only
 parse, which takes seconds, and `-f text` takes only the cases whose path has `text`. As with
 test262, the failures in `suites/typescript/typescript_errors.txt` are known, the summary names
-new failures and known ones that now pass, and `-u` writes the list again. Today:
+new failures and known ones that now pass, and `-u` writes the list again. The list is empty:
+every file and case that does not pass is one of the 14 exceptions, where QuickJX follows
+ECMAScript.
 
 ```
-parse: 14904 of 14929 files compile (99.83%)
-run: 7798 of 7873 cases behave as tsc's JavaScript (99.05%)
+parse: 14753 of 14759 files compile (99.96%)
+run: 4774 of 4782 cases behave as tsc's JavaScript (99.83%)
+exceptions, where qjx follows ECMAScript and tsc does not: 14 of 14
 ```
+
+**All of it at once.** `test.sh` on Linux and `test.bat` on Windows, at the root, fetch what is
+missing (Zig 0.17.1 when the `zig` on the `PATH` is another version, ICU, test262 and the
+TypeScript suite, at the versions above), build `qjs` and `qjx`, and run every suite in order:
+the command line tests, the quickjs-ng tests, `api-test`, the TypeScript suite and test262.
+Downloads are kept in `~/Downloads/quickjx-deps` (`%USERPROFILE%\Downloads\quickjx-deps` on
+Windows, or the folder in `QUICKJX_CACHE`) and copied from there, so a new clone downloads
+nothing again. Each run writes `quickjx-test-linux.log` or `quickjx-test-windows.log`, with the
+commit, a summary and then the details.
 
 The CI in `.github/workflows/ci.yml` runs the command line tests, `api-test` and the build of
 the suites and test262 on Linux and Windows, and the quickjs-ng tests on Linux, for every push

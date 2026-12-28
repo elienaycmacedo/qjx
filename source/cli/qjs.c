@@ -615,6 +615,58 @@ static char *qjs_own_package(JSContext *ctx, const char *base, const char *name)
     return r;
 }
 
+/* A bare specifier by the "paths" (and baseUrl) of the importer's tsconfig.json, as Bun reads them:
+   the pattern that matches with the longest prefix, each of its targets in turn */
+static char *qjs_ts_paths(JSContext *ctx, const char *base, const char *name)
+{
+    const TSCPaths *p = tsc_file_paths(*base == '<' ? "<x>" : base);
+    const char *middle = NULL;
+    size_t mid_len = 0, best_pre = 0;
+    int best = -1, i, k;
+    char t[TSC_PATH], *r;
+
+    if (!p)
+        return NULL;
+    for (i = 0; i < p->count; i++) {
+        const char *key = p->map[i].key, *star = strchr(key, '*');
+        size_t n = strlen(name);
+        if (!star) {
+            if (!strcmp(key, name)) {
+                best = i;
+                middle = NULL;
+                break;
+            }
+            continue;
+        }
+        size_t pre = star - key, post = strlen(star + 1);
+        if (n >= pre + post && !strncmp(name, key, pre) && !strcmp(name + n - post, star + 1) &&
+            (best < 0 || pre > best_pre)) {
+            best = i;
+            best_pre = pre;
+            middle = name + pre;
+            mid_len = n - pre - post;
+        }
+    }
+    for (k = 0; best >= 0 && k < p->map[best].n; k++) {
+        const char *target = p->map[best].targets[k], *star = strchr(target, '*');
+        if (star && middle)
+            snprintf(t, sizeof t, "%.*s%.*s%s", (int)(star - target), target, (int)mid_len, middle, star + 1);
+        else
+            snprintf(t, sizeof t, "%s", target);
+        r = qjs_probe(ctx, tsc_absolute(t) ? js_strdup(ctx, t) : qjs_join(ctx, p->base, t));
+        if (r && is_file(r))
+            return r;
+        js_free(ctx, r);
+    }
+    if (p->base_url) {
+        r = qjs_probe(ctx, qjs_join(ctx, p->base, name));
+        if (r && is_file(r))
+            return r;
+        js_free(ctx, r);
+    }
+    return NULL;
+}
+
 /* A bare specifier, "pkg", "pkg/x" or "@scope/pkg/x", in the node_modules folders from the folder of
    `base` up: NULL when none has it */
 static char *qjs_node_modules(JSContext *ctx, const char *base, const char *name)
@@ -673,7 +725,9 @@ static char *qjs_normalize(JSContext *ctx, const char *base, const char *name, v
     if (name[0] == '.' || name[0] == '/')
         return qjs_probe(ctx, JS_DefaultModuleNormalize(ctx, base, name));
     if (name[0] && !strchr(name, ':') && name[0] != '\\' && !(packed_count && find_packed(name))) {
-        char *found = qjs_own_package(ctx, base, name);
+        char *found = qjs_ts_paths(ctx, base, name);
+        if (!found)
+            found = qjs_own_package(ctx, base, name);
         if (!found && name[0] != '#')
             found = qjs_node_modules(ctx, base, name);
         if (found)
