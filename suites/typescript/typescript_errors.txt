@@ -1,75 +1,26 @@
 parse compiler/bom-utf16be.ts: SyntaxError: unexpected character (1:1)
 parse compiler/bom-utf16le.ts: SyntaxError: unexpected character (1:1)
-parse compiler/conditionalExportsRequireTypesFallback.ts [/index.cts]: SyntaxError: Expected "(" but found "{" (1:8)
-parse compiler/ctsFileInEsnextHelpers.ts: SyntaxError: Unexpected export (1:1) {tsc: 2354}
 parse compiler/duplicateVarAndImport.ts: SyntaxError: "a" has already been declared (5:10)
 parse compiler/es6ImportDefaultBindingFollowedWithNamedImport1InEs5.ts [es6ImportDefaultBindingFollowedWithNamedImport1InEs5_1.ts]: SyntaxError: "x" has already been declared (7:27) {tsc: 2614}
-parse compiler/impliedNodeFormatEmit2.ts [/c.cts]: SyntaxError: Unexpected export (1:1)
-parse compiler/impliedNodeFormatEmit3.ts [/c.cts]: SyntaxError: Unexpected export (1:1)
-parse compiler/impliedNodeFormatEmit4.ts [/c.cts]: SyntaxError: Unexpected export (1:1)
-parse compiler/importHelpersVerbatimModuleSyntax.ts [/main.cts]: SyntaxError: Unexpected export (5:1)
 parse compiler/importedModuleClassNameClash.ts: SyntaxError: "foo" has already been declared (5:13)
 parse compiler/jsFileCompilationWithoutJsExtensions.ts: SyntaxError: Expected ";" but found "var" (1:9)
 parse compiler/jsdocThisTagWithThisParameter.ts: SyntaxError: missing formal parameter (3:12) {tsc: 7006}
-parse compiler/moduleNodeDefaultImports.ts [mod.cts]: SyntaxError: Unexpected export (2:1)
-parse compiler/modulePreserveImportHelpers.ts [/b.cts]: SyntaxError: Unexpected export (5:1)
-parse compiler/nodeModulesPackageImportsRootWildcard.ts [index.cts]: SyntaxError: Expected "(" but found "{" (2:8)
-parse compiler/nodeNextCjsNamespaceImportDefault1.ts [src/a.cts]: SyntaxError: Unexpected export (1:1)
-parse compiler/nodeNextCjsNamespaceImportDefault2.ts [src/a.cts]: SyntaxError: Unexpected export (1:1)
-parse compiler/nodeNextImportModeImplicitIndexResolution2.ts [/index.cts]: SyntaxError: Expected "(" but found "dedent" (1:8) {tsc: 2307}
-parse compiler/nodeNextPackageSelfNameExportsEqualsDeclarationDir.ts [/main.cts]: SyntaxError: Expected "(" but found "*" (1:8) {tsc: 2307}
 parse compiler/nonMergedOverloads.ts: SyntaxError: invalid redefinition of global identifier in module code (4:18) {tsc: 2395}
 parse compiler/parameterInitializerBeforeDestructuringEmit.ts: SyntaxError: "use strict" not allowed in function with default or destructuring parameter (7:5)
 parse compiler/prettyContextNotDebugAssertion.ts: SyntaxError: Unexpected end of file (1:12)
-parse compiler/rewriteRelativeImportExtensionsDynamicImportCjs.ts [index.cts]: SyntaxError: Expected "(" but found "{" (1:8)
-parse compiler/rewriteRelativeImportExtensionsDynamicImportCjs.ts [specifier.cts]: SyntaxError: Unexpected export (1:1)
 parse compiler/typeOperatorNamespaceReferences.ts: SyntaxError: TypeScript type expected (20:25)
 parse conformance/classes/members/privateNames/privateNameImplicitDeclaration.ts: SyntaxError: Private name "#x" must be declared in an enclosing class {tsc: 2339}
 parse conformance/classes/propertyMemberDeclarations/propertyNamedPrototype.ts: SyntaxError: invalid method name (3:24) {tsc: 2564 2699}
 parse conformance/externalModules/exportNonInitializedVariablesSystem.ts: SyntaxError: variable name expected (2:4)
 parse conformance/externalModules/exportNonInitializedVariablesUMD.ts: SyntaxError: variable name expected (2:4)
 parse conformance/externalModules/invalidSyntaxNamespaceImportWithSystem.ts [1.ts]: SyntaxError: Expected "as" but found "from" (1:10)
-parse conformance/externalModules/moduleResolutionWithoutExtension6.ts: SyntaxError: Expected "(" but found "{" (4:8) {tsc: 2307}
-parse conformance/externalModules/moduleResolutionWithoutExtension7.ts: SyntaxError: Expected "(" but found "foo" (2:8) {tsc: 2307}
 parse conformance/externalModules/topLevelAwait.2.ts: SyntaxError: Expected "from" but found "await" (5:8)
-parse conformance/importSource/importSource13.ts [c.cts]: SyntaxError: Expected "(" but found "source" (1:8) {tsc: 18115}
-parse conformance/importSource/importSource14.ts [b.cts]: SyntaxError: Unexpected export (1:1)
 parse conformance/jsx/jsxInvalidEsprimaTestSuite.tsx [18.tsx]: SyntaxError: unexpected end of regexp (1:53) {tsc: 7026 2657}
 parse conformance/jsx/jsxInvalidEsprimaTestSuite.tsx [19.tsx]: SyntaxError: unexpected end of regexp (1:59) {tsc: 7026 2657}
 parse conformance/jsx/tsxErrorRecovery2.tsx [file1.tsx]: SyntaxError: invalid JSX tag name (4:7) {tsc: 7026 2657}
 parse conformance/jsx/tsxErrorRecovery2.tsx [file2.tsx]: SyntaxError: invalid JSX tag name (1:26) {tsc: 7026 2657}
 parse conformance/jsx/tsxErrorRecovery3.tsx [file1.tsx]: SyntaxError: invalid JSX tag name (4:7) {tsc: 7026 2657 2874}
 parse conformance/jsx/tsxErrorRecovery3.tsx [file2.tsx]: SyntaxError: invalid JSX tag name (1:26) {tsc: 7026 2657 2874}
-parse conformance/moduleResolution/bundler/bundlerImportESM.ts [/not-actually-cjs.cts]: SyntaxError: Expected "(" but found "{" (1:8)
-parse conformance/moduleResolution/bundler/bundlerNodeModules1.ts [/main.cts]: SyntaxError: Expected "(" but found "{" (1:8) {tsc: 2305}
-parse conformance/node/allowJs/nodeAllowJsPackageSelfName.ts [index.cjs]: SyntaxError: Expected "(" but found "*" (2:8) {tsc: 2307}
-parse conformance/node/allowJs/nodeModulesAllowJsPackageImports.ts [index.cjs]: SyntaxError: Expected "(" but found "*" (2:8) {tsc: 2307}
-parse conformance/node/allowJs/nodeModulesAllowJsPackagePatternExportsExclude.ts [index.cjs]: SyntaxError: Expected "(" but found "*" (2:8) {tsc: 2307}
-parse conformance/node/esmModuleExports1.ts [/importer-cts.cts]: SyntaxError: Expected "(" but found "Foo" (1:8) {tsc: 2614}
-parse conformance/node/esmModuleExports2.ts [/importer-cts.cts]: SyntaxError: Expected "(" but found "Foo" (1:8) {tsc: 2351 2614}
-parse conformance/node/nodeModules1.ts [index.cts]: SyntaxError: Expected "(" but found "*" (2:8) {tsc: 2307 2835 2834}
-parse conformance/node/nodeModules1.ts [subfolder/index.cts]: SyntaxError: Unexpected export (3:1) {tsc: 2307 2835 2834}
-parse conformance/node/nodeModules1.ts [subfolder2/another/index.cts]: SyntaxError: Unexpected export (3:1) {tsc: 2307 2835 2834}
-parse conformance/node/nodeModules1.ts [subfolder2/index.cts]: SyntaxError: Unexpected export (3:1) {tsc: 2307 2835 2834}
-parse conformance/node/nodeModulesCJSEmit1.ts [/3.cjs]: SyntaxError: Expected "(" but found ""foo"" (1:8) {tsc: 2882 2304}
-parse conformance/node/nodeModulesDeclarationEmitDynamicImportWithPackageExports.ts [index.cts]: SyntaxError: Unexpected export (2:1)
-parse conformance/node/nodeModulesDeclarationEmitDynamicImportWithPackageExports.ts [other.cts]: SyntaxError: Unexpected export (2:1)
-parse conformance/node/nodeModulesDeclarationEmitDynamicImportWithPackageExports.ts [other2.cts]: SyntaxError: Unexpected export (2:1)
-parse conformance/node/nodeModulesDeclarationEmitWithPackageExports.ts [index.cts]: SyntaxError: Expected "(" but found "*" (2:8) {tsc: 2307}
-parse conformance/node/nodeModulesExportsBlocksTypesVersions.ts [/main.cts]: SyntaxError: Expected "(" but found "{" (1:8) {tsc: 7016 2307}
-parse conformance/node/nodeModulesForbidenSyntax.ts [index.cts]: SyntaxError: Unexpected export (3:1) {tsc: 7060 7059}
-parse conformance/node/nodeModulesForbidenSyntax.ts [subfolder/index.cts]: SyntaxError: Unexpected export (3:1) {tsc: 7060 7059}
-parse conformance/node/nodeModulesForbidenSyntax.ts [subfolder2/another/index.cts]: SyntaxError: Unexpected export (3:1) {tsc: 7060 7059}
-parse conformance/node/nodeModulesForbidenSyntax.ts [subfolder2/index.cts]: SyntaxError: Unexpected export (3:1) {tsc: 7060 7059}
-parse conformance/node/nodeModulesImportAssertions.ts [otherc.cts]: SyntaxError: Expected "(" but found "json" (1:8) {tsc: 2856}
-parse conformance/node/nodeModulesImportAttributes.ts [otherc.cts]: SyntaxError: Expected "(" but found "json" (1:8) {tsc: 2823}
-parse conformance/node/nodeModulesImportResolutionIntoExport.ts [index.cts]: SyntaxError: Expected "(" but found "*" (2:8)
-parse conformance/node/nodeModulesImportResolutionNoCycle.ts [index.cts]: SyntaxError: Expected "(" but found "*" (2:8) {tsc: 2307}
-parse conformance/node/nodeModulesJson.ts [/loosey.cts]: SyntaxError: Expected "(" but found "config" (1:8) {tsc: 2856 2339}
-parse conformance/node/nodeModulesPackageImportsRootWildcard_promoted.ts [index.cts]: SyntaxError: Expected "(" but found "{" (2:8)
-parse conformance/node/nodeModulesPackagePatternExportsExclude.ts [index.cts]: SyntaxError: Expected "(" but found "*" (2:8) {tsc: 2307}
-parse conformance/node/nodeModulesResolveJsonModule.ts [index.cts]: SyntaxError: Expected "(" but found "pkg" (1:8)
-parse conformance/node/nodeModulesTypesVersionPackageExports.ts [index.cts]: SyntaxError: Expected "(" but found "*" (2:8)
 parse conformance/parser/ecmascript5/ErrorRecovery/ParameterLists/parserErrorRecovery_ParameterList6.ts: SyntaxError: TypeScript type expected (2:23) {tsc: 2304}
 parse conformance/salsa/privateIdentifierExpando.ts: SyntaxError: Private name "#bar" must be declared in an enclosing class
 run compiler/acceptableAlias1.ts: exit 1 "ReferenceError: N is not defined", tsc's JavaScript: exit 0 ""
@@ -85,7 +36,7 @@ run compiler/classExpressionWithStaticPropertiesES63.ts: output "0\n2\n4\n", tsc
 run compiler/classStaticInitializersUsePropertiesBeforeDeclaration.ts: exit 1 "ReferenceError: Cannot access 'Enum' before initialization.", tsc's JavaScript: exit 1 "TypeError: undefined is not an object (evaluating 'Enum.A')"
 run compiler/collisionExportsRequireAndInternalModuleAlias.ts: exit 0 "", tsc's JavaScript: exit 1 "TypeError: Properties can only be defined on Objects."
 run compiler/constEnumBadPropertyNames.ts: exit 0 "", tsc's JavaScript: exit 1 "ReferenceError: E is not defined"
-run compiler/controlFlowFinallyNoCatchAssignments.ts: output "0.30621450952318496\n1\n", tsc's JavaScript: "0.960438238177018\n1\n"
+run compiler/controlFlowFinallyNoCatchAssignments.ts: output "0.01594958751330644\n1\n", tsc's JavaScript: "0.003822015784612942\n1\n"
 run compiler/declarationEmitQualifiedName.ts: exit 1 "ReferenceError: could not load module filename 'a.js'", tsc's JavaScript: exit 0 ""
 run compiler/emitDecoratorMetadataParamDecoratorNoModifiers.ts: exit 0 "", tsc's JavaScript: exit 1 "ReferenceError: paramDec is not defined"
 run compiler/enumPropertyAccessBeforeInitalisation.ts: exit 1 "ReferenceError: Cannot access 'A' before initialization.", tsc's JavaScript: exit 0 ""
@@ -112,6 +63,7 @@ run conformance/Symbols/ES5SymbolProperty1.ts (target=es2015): exit 1 "TypeError
 run conformance/Symbols/ES5SymbolProperty3.ts (target=es2015): exit 1 "TypeError: undefined is not an object (evaluating 'Symbol.iterator')", tsc's JavaScript: exit 0 ""
 run conformance/Symbols/ES5SymbolProperty4.ts (target=es2015): exit 1 "TypeError: undefined is not an object (evaluating 'Symbol.iterator')", tsc's JavaScript: exit 0 ""
 run conformance/Symbols/ES5SymbolProperty7.ts (target=es2015): exit 1 "TypeError: undefined is not an object (evaluating 'Symbol.iterator')", tsc's JavaScript: exit 0 ""
+run conformance/classes/propertyMemberDeclarations/initializationOrdering1.ts (target=esnext,usedefineforclassfields=false): exit 1 "TypeError: undefined is not an object (evaluating 'this.facade.create')", tsc's JavaScript: exit 0 ""
 run conformance/decorators/class/method/parameter/decoratorOnClassMethodParameter1.ts (target=es2015): exit 0 "", tsc's JavaScript: exit 1 "ReferenceError: dec is not defined"
 run conformance/decorators/class/method/parameter/decoratorOnClassMethodParameter2.ts (target=es2015): exit 0 "", tsc's JavaScript: exit 1 "ReferenceError: dec is not defined"
 run conformance/es2019/globalThisVarDeclaration.ts: exit 1 "TypeError: undefined is not an object (evaluating 'this.a')", tsc's JavaScript: exit 1 "ReferenceError: self is not defined"
@@ -123,18 +75,20 @@ run conformance/es6/decorators/class/method/parameter/decoratorOnClassMethodPara
 run conformance/expressions/thisKeyword/typeOfThisGeneral.ts: exit 1 "TypeError: undefined is not an object (evaluating 'this.spaaaaace = 4')", tsc's JavaScript: exit 0 ""
 run conformance/externalModules/exportClassNameWithObjectCommonJS.ts (target=es2015): exit 0 "", tsc's JavaScript: exit 1 "ReferenceError: Cannot access 'Object' before initialization."
 run conformance/externalModules/exportDefaultClassNameWithObject.ts (target=es2015): exit 0 "", tsc's JavaScript: exit 1 "ReferenceError: Cannot access 'Object' before initialization."
-run conformance/externalModules/rewriteRelativeImportExtensions/nonTSExtensions.ts (module=nodenext): exit 1 "ReferenceError: could not load module filename 'styles.css'", tsc's JavaScript: exit 0 ""
+run conformance/externalModules/rewriteRelativeImportExtensions/nonTSExtensions.ts (module=node18): exit 1 "ReferenceError: could not load module filename 'styles.css'", tsc's JavaScript: exit 0 ""
 run conformance/externalModules/verbatimModuleSyntaxConstEnumUsage.ts: exit 1 "ReferenceError: could not load module filename 'foo.js'", tsc's JavaScript: exit 0 ""
 run conformance/importAttributes/importAttributes7.ts: exit 1 "SyntaxError: import attribute 'a' is not supported", tsc's JavaScript: exit 0 ""
 run conformance/importAttributes/importAttributes8.ts: exit 1 "SyntaxError: import attribute 'a' is not supported", tsc's JavaScript: exit 0 ""
-run conformance/importDefer/importDeferNamespace.ts (module=esnext): exit 1 "ReferenceError: could not load module filename 'a.js'", tsc's JavaScript: exit 0 ""
+run conformance/importDefer/dynamicImportDefer.ts (module=es2015): output "", tsc's JavaScript: "foo from a\n"
+run conformance/importDefer/importDeferNamespace.ts (module=es2015): exit 1 "ReferenceError: could not load module filename 'a.js'", tsc's JavaScript: exit 0 ""
 run conformance/internalModules/exportDeclarations/ModuleWithExportedAndNonExportedImportAlias.ts: exit 1 "ReferenceError: A is not defined", tsc's JavaScript: exit 1 "TypeError: undefined is not an object (evaluating 'Geometry.Lines.Line')"
 run conformance/internalModules/importDeclarations/invalidImportAliasIdentifiers.ts: exit 0 "", tsc's JavaScript: exit 1 "ReferenceError: I is not defined"
 run conformance/jsx/tsxReactEmit6.tsx: exit 0 "", tsc's JavaScript: exit 1 "TypeError: undefined is not an object (evaluating 'M.React.createElement')"
-run conformance/moduleResolution/bundler/bundlerImportTsExtensions.ts (allowimportingtsextensions=true,noemit=false): exit 1 "ReferenceError: could not load module filename 'project/a'", tsc's JavaScript: exit 0 ""
-run conformance/moduleResolution/bundler/bundlerRelative1.ts (module=preserve): exit 1 "ReferenceError: could not load module filename 'dir/index'", tsc's JavaScript: exit 0 ""
-run conformance/node/nodeModulesImportAttributesModeDeclarationEmit2.ts (module=node20): exit 1 "SyntaxError: import attribute 'resolution-mode' is not supported", tsc's JavaScript: exit 0 ""
-run conformance/node/nodeModulesImportModeDeclarationEmit2.ts (module=node20): exit 1 "SyntaxError: import attribute 'resolution-mode' is not supported", tsc's JavaScript: exit 0 ""
+run conformance/moduleResolution/bundler/bundlerImportTsExtensions.ts (allowimportingtsextensions=false,noemit=false): exit 1 "ReferenceError: could not load module filename 'project/a'", tsc's JavaScript: exit 0 ""
+run conformance/moduleResolution/bundler/bundlerRelative1.ts (module=esnext): exit 1 "ReferenceError: could not load module filename 'dir/index'", tsc's JavaScript: exit 0 ""
+run conformance/node/nodeModulesExportsBlocksTypesVersions.ts (module=node16): exit 1 "ReferenceError: could not load module filename 'exports-and-types-versions/foo'", tsc's JavaScript: exit 0 ""
+run conformance/node/nodeModulesImportAttributesModeDeclarationEmit2.ts (module=node16): exit 1 "SyntaxError: import attribute 'resolution-mode' is not supported", tsc's JavaScript: exit 0 ""
+run conformance/node/nodeModulesImportModeDeclarationEmit2.ts (module=node16): exit 1 "SyntaxError: import attribute 'resolution-mode' is not supported", tsc's JavaScript: exit 0 ""
 run conformance/parser/ecmascript5/ComputedPropertyNames/parserES5ComputedPropertyName7.ts (target=es2015): exit 1 "ReferenceError: e is not defined", tsc's JavaScript: exit 0 ""
 run conformance/parser/ecmascript5/ComputedPropertyNames/parserES5ComputedPropertyName9.ts (target=es2015): exit 1 "ReferenceError: e is not defined", tsc's JavaScript: exit 0 ""
 run conformance/parser/ecmascript5/Expressions/parserConditionalExpression1.ts: exit 1 "TypeError: undefined is not an object (evaluating 'this.R')", tsc's JavaScript: exit 1 "ReferenceError: c is not defined"

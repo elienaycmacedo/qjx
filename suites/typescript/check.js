@@ -1,8 +1,8 @@
 // Compiles files without running them, as qjx reads them: binary/qjx check.js list
 // Each line of list is a mode and a path. std.evalScript gets the path as the file name, which
 // gives the language (.ts, .d.ts, .tsx, .js...) and the folder of relative imports. "m" compiles
-// the file as a module, "s" as a script, and "d" as qjx decides for a .js file: a script, or a
-// module if it only compiles as one. Prints one JSON line per file: [path, null] or
+// the file as a module, "s" as a script, and "d" as qjx decides for a .js, .cjs or .cts file: a
+// script, or a module if it only compiles as one. Prints one JSON line per file: [path, null] or
 // [path, "SyntaxError: message (line:column)", compiles as a script]. An error in another file,
 // one that the file imports, is reported as "elsewhere: ..."; it is not this file's.
 import * as std from "qjs:std";

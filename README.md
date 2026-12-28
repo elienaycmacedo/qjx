@@ -119,7 +119,8 @@ is read, for the file that is run and for the files that it imports:
 | `.mjs`, `.cjs`, `.json` | off | off |
 | none, or any other | on | on |
 
-A `.js` file runs as a script when it is a valid script and as a module otherwise.
+A `.js`, `.cjs` or `.cts` file runs as a script when it is a valid script and as a module
+otherwise, as in Bun; the other TypeScript and JSX files, and `.mjs`, run as modules.
 Timers and `setImmediate` are global, and `qjs:std`, `qjs:os` (with `Worker`) and `qjs:bjson`
 are there as in QuickJS-ng.
 
@@ -318,8 +319,8 @@ test262, the failures in `suites/typescript/typescript_errors.txt` are known, th
 new failures and known ones that now pass, and `-u` writes the list again. Today:
 
 ```
-parse: 14853 of 14927 files compile (99.50%)
-run: 7795 of 7867 cases behave as tsc's JavaScript (99.08%)
+parse: 14904 of 14929 files compile (99.83%)
+run: 7798 of 7873 cases behave as tsc's JavaScript (99.05%)
 ```
 
 The CI in `.github/workflows/ci.yml` runs the command line tests, `api-test` and the build of
