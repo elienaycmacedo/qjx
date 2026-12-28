@@ -1,16 +1,43 @@
 # qjx
 
-qjx is a JavaScript engine and command line built on [QuickJS-ng] 0.19.0. It adds what a
-modern runtime needs, inside the engine itself:
+qjx is a JavaScript engine and command line built on [QuickJS-ng] 0.19.0. It has the
+features of ECMAScript 2026 and, from ES2027, Temporal, `using` and the new iterator methods,
+plus Intl, and it runs TypeScript and JSX directly. There is no transpiler, no generated
+source and no source map: the parser erases types as it reads them, turns the few constructs
+that need code (enums, namespaces, parameter properties, decorators, JSX) straight into
+bytecode, and reports errors at the line of the `.ts` file.
 
-- **TypeScript and JSX in the parser.** Types are erased as the source is parsed, so a `.ts`
-  file compiles to the same bytecode as the same file without its types. Enums, namespaces
-  that declare values, parameter properties and JSX (automatic and classic runtimes) emit
-  code. TC39 decorators and `accessor` fields work in plain JavaScript too.
+```sh
+$ cat hello.tsx
+enum Mode { Draft, Live }
+interface Props { title: string; mode?: Mode }
+const Card = ({ title, mode = Mode.Draft }: Props) => <card mode={Mode[mode]}>{title}</card>;
+console.log(Card({ title: "hi" }));
+console.log(new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(1234.5));
+console.log(Temporal.PlainDate.from("2026-12-28").add({ days: 3 }).toString());
+
+$ qjx hello.tsx
+{
+  type: "card",
+  key: null,
+  props: {
+    mode: "Draft",
+    children: "hi",
+  },
+}
+R$ 1.234,50
+2026-12-31
+```
+
+What qjx adds to QuickJS-ng, inside the engine itself:
+
+- **TypeScript and JSX in the parser**, from [quickts](#credits), extended with TC39
+  decorators, `accessor` fields, namespaces that declare values, CommonJS and the automatic
+  JSX runtime.
 - **Intl** (ECMA-402) over ICU 79.1, loaded on first use.
 - **Temporal**, with the time zones and calendars of ICU when Intl is present.
-- **Bun-style output.** `console`, the inspector, error messages and stack traces print what
-  Bun 1.5.0 prints, so the same script gives the same output in both.
+- **Behavior as in [Bun]**, where the language leaves it to the runtime: see
+  [Compatibility](#compatibility).
 
 It builds two executables:
 
@@ -30,10 +57,11 @@ It builds two executables:
 | `source/intl/` | Intl over ICU |
 | `source/temporal/` | Temporal |
 | `source/cli/` | the `qjs` and `qjx` command line |
-| `source/embed/` | the shims and the script that build the objects for Free Pascal |
+| `source/embed/` | shims and a script that build the engine as static objects for Windows |
 | `suites/cli/` | the command line tests |
 | `suites/quickjs/` | QuickJS-ng's engine tests and C API tests |
 | `suites/test262/` | the test262 runner, its configuration and the test262 submodule |
+| `vendor/` | sources from other projects that the build uses, such as ICU |
 
 ## Building
 
@@ -41,16 +69,25 @@ qjx builds with [Zig] 0.17.1 alone. The CI builds and tests it on Linux and Wind
 
 ```sh
 zig build                                   # qjs, without Intl
-zig build -Dicu=PATH/icu/source             # qjs and qjx, with Intl (ICU 79.1)
+zig build -Dicu=vendor/icu/source           # qjs and qjx, with Intl (ICU 79.1)
 zig build qjsc                              # qjsc, to make source/engine/builtin-*.h again
 ```
 
-The executables go to `binary/`. For `qjx`, download and unpack the ICU 79.1 sources first:
+The executables go to `binary/`. For `qjx`, unpack the ICU 79.1 sources in `vendor/` first:
 
 ```sh
 curl -LO https://github.com/unicode-org/icu/releases/download/release-79.1/icu4c-79.1-sources.tgz
-tar xzf icu4c-79.1-sources.tgz
-zig build -Dicu=icu/source
+tar xzf icu4c-79.1-sources.tgz -C vendor
+zig build -Dicu=vendor/icu/source
+```
+
+In PowerShell, from the root of the repository, `curl` is another command, so call `curl.exe`:
+
+```powershell
+curl.exe -LO https://github.com/unicode-org/icu/releases/download/release-79.1/icu4c-79.1-sources.tgz
+tar -xzf icu4c-79.1-sources.tgz -C vendor
+Remove-Item icu4c-79.1-sources.tgz
+zig build -Dicu=vendor/icu/source
 ```
 
 On Windows the default target uses the MSVC ABI.
@@ -65,9 +102,57 @@ qjx -i                         # interactive mode
 qjx -c app.ts -o app.exe       # a standalone executable, with the files that app.ts imports
 ```
 
-`qjx -h` lists every option. A `.js` file runs as a script when it is a valid script and as a
-module otherwise, as in Bun. Timers and `setImmediate` are global, and `qjs:std`, `qjs:os`
-(with `Worker`) and `qjs:bjson` are there as in QuickJS-ng.
+`qjx -h` lists every option. The extension of a file, in upper or lower case, decides how it
+is read, for the file that is run and for the files that it imports:
+
+| Extension | TypeScript | JSX |
+|---|---|---|
+| `.ts`, `.mts`, `.cts` | on | off |
+| `.tsx` | on | on |
+| `.jsx`, `.js` | off | on |
+| `.mjs`, `.cjs`, `.json` | off | off |
+| none, or any other | on | on |
+
+A `.js` file runs as a script when it is a valid script and as a module otherwise.
+Timers and `setImmediate` are global, and `qjs:std`, `qjs:os` (with `Worker`) and `qjs:bjson`
+are there as in QuickJS-ng.
+
+**JSX.** By default an element becomes a call to the automatic runtime, as with tsc and Babel:
+
+```jsx
+<tag a={x}>{child}text</tag>
+// → jsx("tag", { a: x, children: [child, "text"] })   imported from "react/jsx-runtime"
+```
+
+The comments `@jsxRuntime`, `@jsxImportSource`, `@jsx` and `@jsxFrag` choose another runtime,
+or the classic `React.createElement`. When no `react` module is found, the command line uses a
+small built-in runtime that makes plain `{ type, key, props }` objects, as in the example above.
+
+## TypeScript
+
+**Erased**, with nothing emitted:
+
+- type annotations everywhere a binding, parameter, return value or class field can have
+  one, with the `?` and `!` markers
+- `interface`, `type`, `declare`, `abstract`, type-only namespaces, `import type` and
+  `export type`
+- generics in declarations, calls (`f<T>(x)`), `new X<T>()`, arrows and JSX elements
+- `as`, `as const`, `satisfies`, `x!`, and the legacy `<T>value` assertion in `.ts` files
+- class modifiers (`public`, `private`, `protected`, `readonly`, `override`, `declare`),
+  `implements`, index signatures and overload signatures
+- the whole type grammar: unions, intersections, conditional and mapped types, `keyof`,
+  `typeof`, `infer`, tuples, template literal types and type predicates
+
+**Turned into code:**
+
+- `enum`, with computed members, string members and reverse mappings
+- constructor parameter properties
+- namespaces that declare values, declaration merging and `import x = A.B`
+- TC39 decorators and `accessor` fields, also in plain JavaScript
+- JSX and fragments
+
+**Not supported:** `import x = require("m")`. qjx is a parser, not a type checker: it accepts
+some code that tsc refuses, so keep running tsc for type errors.
 
 ## Embedding
 
@@ -82,18 +167,33 @@ JS_AddIntrinsicIntl(ctx);
 JS_AddIntrinsicTemporal(ctx, JS_GetIntlTemporalHost());
 ```
 
-`JS_Eval` takes `JS_EVAL_FLAG_TYPESCRIPT`, `JS_EVAL_FLAG_JSX` and `JS_EVAL_FLAG_COMMONJS`, and
-`quickts_eval_flags()` picks the first two from a file name.
+`JS_Eval` takes three more flags, and `quickts_eval_flags()` picks the first two from a file
+name:
 
-For Free Pascal on Win64, `source\embed\build-objs.bat` builds, with clang-cl, the objects that a
-program links with `{$L}`. The shims beside it keep those objects free of the host's own imports.
+```c
+#define JS_EVAL_FLAG_TYPESCRIPT (1 << 8)   /* erase TypeScript */
+#define JS_EVAL_FLAG_JSX        (1 << 9)   /* turn JSX into calls */
+#define JS_EVAL_FLAG_COMMONJS   (1 << 11)  /* tell an ES module from CommonJS by its source */
+
+JSValue v = JS_Eval(ctx, src, len, "app.tsx", JS_EVAL_TYPE_MODULE | quickts_eval_flags("app.tsx"));
+```
+
+Code evaluated without these flags goes through the JavaScript parser unchanged.
+
+## Compatibility
+
+qjx takes [Bun] 1.5.0 as its reference wherever the language leaves the behavior to the
+runtime: the output of `console` and the inspector, error messages and stack traces, the order
+of timers and immediates, and how a file is told apart as an ES module or CommonJS. When the
+two differ there, qjx is the one that changes. The command line tests check this against
+Bun's output, kept in `suites/cli/bun/`.
 
 ## Differences from QuickJS-ng
 
-- Error messages are worded as in Bun, for example
+- Error messages are those of the reference, for example
   `undefined is not an object (evaluating 'u.x')`.
-- Running out of memory, or making a string too long, throws a `RangeError: Out of memory`, as in
-  Bun, and a script can catch it.
+- Running out of memory throws an `InternalError` that a script can catch, and a string that is
+  too long throws `RangeError: Out of memory`.
 - A growable `SharedArrayBuffer` needs no allocator hooks: `maxByteLength` is allocated up front.
 - The atom table has more names, so bytecode written by QuickJS-ng or by an older qjx must be
   compiled again.
@@ -101,12 +201,13 @@ program links with `{$L}`. The shims beside it keep those objects free of the ho
 ## Tests
 
 ```sh
-bun --no-install suites/cli/run.js [qjs|qjx] [folder of the executables]
+binary/qjx suites/cli/run.js [qjs|qjx] [folder of the executables]
 ```
 
-`suites/cli/run.js` runs the command line tests with [Bun] 1.5.0 against the executables in
-`binary/`. Bun's output for the files it compares with is kept in `suites/cli/bun/`, and
-`QJX_BUN_REFRESH=1` writes it again.
+`suites/cli/run.js` runs the command line tests of `qjs` and `qjx` in `binary/`, and needs
+nothing but `qjx` itself to run. Some of them compare with Bun's own output, kept in
+`suites/cli/bun/`. `suites/cli/bun-refs.js` writes those files again with Bun, or with
+`--check` only says which ones a Bun version prints differently; the tests never run Bun.
 
 The engine tests are QuickJS-ng's:
 
@@ -123,12 +224,26 @@ the excluded files and the summary.
 The CI in `.github/workflows/ci.yml` runs all of this on Linux and Windows for every push to
 `main` and every pull request.
 
+## Credits
+
+- **[QuickJS]** by Fabrice Bellard and Charlie Gordon: the engine.
+- **[QuickJS-ng]** by Ben Noordhuis, Saúl Ibarra Corretgé and its contributors: the fork that
+  qjx is built on.
+- **[quickts]** by Marius Andra, written for [FrameOS]: most of qjx's TypeScript and JSX code,
+  which is type erasure, enums, parameter properties and JSX. qjx added decorators, `accessor`
+  fields, namespaces that declare values, CommonJS and the automatic JSX runtime on top of it.
+- **[ICU]** by the Unicode Consortium, under the Unicode license: Intl.
+
 ## License
 
-MIT, as QuickJS and QuickJS-ng; see [LICENSE](LICENSE). QuickJS is by Fabrice Bellard and
-Charlie Gordon, QuickJS-ng by Ben Noordhuis, Saúl Ibarra Corretgé and its contributors, and
-quickts, the TypeScript and JSX parser, by Marius Andra. ICU is under the Unicode license.
+MIT, as QuickJS, QuickJS-ng and quickts; see [LICENSE](LICENSE). Their copyright notices are
+kept there unchanged, and the qjx additions are Copyright (c) 2026 Elienay C. Macedo, under the
+same terms.
 
+[QuickJS]: https://bellard.org/quickjs/
 [QuickJS-ng]: https://github.com/quickjs-ng/quickjs
+[quickts]: https://github.com/FrameOS/quickts
+[FrameOS]: https://github.com/FrameOS/frameos
+[ICU]: https://icu.unicode.org
 [Zig]: https://ziglang.org
 [Bun]: https://bun.sh

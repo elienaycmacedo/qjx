@@ -107,7 +107,7 @@ int qjs_base(JSContext *ctx)
 {
     JSValue f = JS_ReadObject(ctx, base_code, sizeof base_code, JS_READ_OBJ_BYTECODE), a[2], r;
     if (!JS_IsException(f)) f = JS_EvalFunction(ctx, f);
-    JS_SetOwnErrorStack(JS_GetRuntime(ctx), "wirch:");   /* error.stack as in Bun; --test262 does not come through here */
+    JS_SetOwnErrorStack(JS_GetRuntime(ctx), "qjx:");   /* error.stack as in Bun; --test262 does not come through here */
     a[0] = JS_NewObject(ctx); a[1] = JS_GetGlobalObject(ctx); JS_SetPropertyFunctionList(ctx, a[0], natives, countof(natives));
     r = JS_IsException(f) ? f : JS_Call(ctx, f, JS_UNDEFINED, 2, (JSValueConst *)a);
     JS_FreeValue(ctx, a[0]); JS_FreeValue(ctx, a[1]); JS_FreeValue(ctx, f); JS_FreeValue(ctx, r);

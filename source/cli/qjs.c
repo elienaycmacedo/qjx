@@ -137,7 +137,7 @@ static int packed_count;
 static DynBuf *packing;      /* only during -c */
 static int pack_type;        /* that of the file the loader is reading */
 static bool linking;         /* has moved on from the main source to its imports */
-static const char bundle_magic[] = "wirchqj1";
+static const char bundle_magic[] = "qjxbund1";
 #define BUNDLE_TRAILER 12
 
 static uint32_t get_u32le(const uint8_t *p)
