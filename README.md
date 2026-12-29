@@ -74,7 +74,7 @@ QuickJX builds with [Zig] 0.17.1 alone. The CI builds and tests it on Linux and 
 ```sh
 zig build                                   # qjs, without Intl
 zig build -Dicu=vendor/icu/source           # qjs and qjx, with Intl (ICU 79.1)
-zig build qjsc                              # qjsc, to make source/engine/builtin-*.h again
+zig build qjsc                              # qjsc, quickjs-ng's compiler of JavaScript to bytecode or C
 zig build static                            # the engine as objects in binary/static/, to link
 zig build bench                             # bench-embed, the C API benchmark of suites/bench/
 ```
@@ -292,6 +292,9 @@ QuickJX has three references:
 - A growable `SharedArrayBuffer` needs no allocator hooks: `maxByteLength` is allocated up front.
 - The atom table has more names, so bytecode written by QuickJS-ng or by an older QuickJX must be
   compiled again.
+- The engine holds no JavaScript: `Array.fromAsync`, `Iterator.zip` and `Iterator.zipKeyed`, which
+  QuickJS-ng writes in JavaScript and embeds as bytecode, are written in C, so the objects of
+  `zig build static` are native code alone.
 
 ## Tests
 
@@ -422,7 +425,7 @@ binary/qjs suites/bench/run.js --compare a.json     # ... and compare with them 
 | `micro` | quickjs-ng's `suites/quickjs/tests/microbench.js`: calls, arrays, strings, numbers |
 | `regexp` | searches, global matches, replace, split and a sticky tokenizer on a 380 KB text |
 | `props` | property reads and writes on one, four and sixteen object shapes, methods, getters |
-| `builtins` | `Array.fromAsync`, `Iterator.zip` and `Iterator.zipKeyed`, written in JavaScript today |
+| `builtins` | `Array.fromAsync`, `Iterator.zip` and `Iterator.zipKeyed` |
 | `console` | `console.log`, and `console.Console`, which formats with `util.inspect` |
 | `startup` | starting the engine and quitting |
 | `transpile` | reading a 4000-line TypeScript file and a JSX file of 400 components |

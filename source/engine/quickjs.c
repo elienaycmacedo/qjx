@@ -181,6 +181,8 @@ enum {
     JS_CLASS_ITERATOR_CONCAT,   /* u.iterator_concat_data */
     JS_CLASS_ITERATOR_HELPER,   /* u.iterator_helper_data */
     JS_CLASS_ITERATOR_WRAP,     /* u.iterator_wrap_data */
+    JS_CLASS_ITERATOR_ZIP,      /* u.iterator_zip_data */
+    JS_CLASS_ARRAY_FROM_ASYNC,  /* u.array_from_async_data */
     JS_CLASS_MAP_ITERATOR,      /* u.map_iterator_data */
     JS_CLASS_SET_ITERATOR,      /* u.map_iterator_data */
     JS_CLASS_ARRAY_ITERATOR,    /* u.array_iterator_data */
@@ -627,14 +629,7 @@ typedef enum {
     JS_AUTOINIT_ID_PROTOTYPE,
     JS_AUTOINIT_ID_MODULE_NS,
     JS_AUTOINIT_ID_PROP,
-    JS_AUTOINIT_ID_BYTECODE,
 } JSAutoInitIDEnum;
-
-enum {
-    JS_BUILTIN_ARRAY_FROMASYNC = 1,
-    JS_BUILTIN_ITERATOR_ZIP,
-    JS_BUILTIN_ITERATOR_ZIP_KEYED,
-};
 
 /* must be large enough to have a negligible runtime cost and small
    enough to call the interrupt callback often. */
@@ -1302,6 +1297,8 @@ struct JSObject {
         struct JSIteratorConcatData *iterator_concat_data; /* JS_CLASS_ITERATOR_CONCAT */
         struct JSIteratorHelperData *iterator_helper_data; /* JS_CLASS_ITERATOR_HELPER */
         struct JSIteratorWrapData *iterator_wrap_data; /* JS_CLASS_ITERATOR_WRAP */
+        struct JSIteratorZipData *iterator_zip_data; /* JS_CLASS_ITERATOR_ZIP */
+        struct JSArrayFromAsyncData *array_from_async_data; /* JS_CLASS_ARRAY_FROM_ASYNC */
         struct JSProxyData *proxy_data; /* JS_CLASS_PROXY */
         struct JSPromiseData *promise_data; /* JS_CLASS_PROMISE */
         struct JSPromiseFunctionData *promise_function_data; /* JS_CLASS_PROMISE_RESOLVE_FUNCTION, JS_CLASS_PROMISE_REJECT_FUNCTION */
@@ -1532,6 +1529,12 @@ static void js_iterator_helper_finalizer(JSRuntime *rt, JSValueConst val);
 static void js_iterator_helper_mark(JSRuntime *rt, JSValueConst val,
                                     JS_MarkFunc *mark_func);
 static void js_iterator_wrap_finalizer(JSRuntime *rt, JSValueConst val);
+static void js_iterator_zip_finalizer(JSRuntime *rt, JSValueConst val);
+static void js_iterator_zip_mark(JSRuntime *rt, JSValueConst val,
+                                 JS_MarkFunc *mark_func);
+static void js_array_from_async_finalizer(JSRuntime *rt, JSValueConst val);
+static void js_array_from_async_mark(JSRuntime *rt, JSValueConst val,
+                                     JS_MarkFunc *mark_func);
 static void js_iterator_wrap_mark(JSRuntime *rt, JSValueConst val,
                                   JS_MarkFunc *mark_func);
 static void js_regexp_string_iterator_finalizer(JSRuntime *rt,
@@ -2451,6 +2454,8 @@ static JSClassShortDef const js_std_class_def[] = {
     { JS_ATOM_IteratorConcat, js_iterator_concat_finalizer, js_iterator_concat_mark }, /* JS_CLASS_ITERATOR_CONCAT */
     { JS_ATOM_IteratorHelper, js_iterator_helper_finalizer, js_iterator_helper_mark }, /* JS_CLASS_ITERATOR_HELPER */
     { JS_ATOM_IteratorWrap, js_iterator_wrap_finalizer, js_iterator_wrap_mark }, /* JS_CLASS_ITERATOR_WRAP */
+    { JS_ATOM_IteratorHelper, js_iterator_zip_finalizer, js_iterator_zip_mark }, /* JS_CLASS_ITERATOR_ZIP */
+    { JS_ATOM_Array, js_array_from_async_finalizer, js_array_from_async_mark }, /* JS_CLASS_ARRAY_FROM_ASYNC */
     { JS_ATOM_Map_Iterator, js_map_iterator_finalizer, js_map_iterator_mark }, /* JS_CLASS_MAP_ITERATOR */
     { JS_ATOM_Set_Iterator, js_map_iterator_finalizer, js_map_iterator_mark }, /* JS_CLASS_SET_ITERATOR */
     { JS_ATOM_Array_Iterator, js_array_iterator_finalizer, js_array_iterator_mark }, /* JS_CLASS_ARRAY_ITERATOR */
@@ -9904,150 +9909,6 @@ int JS_IsInstanceOf(JSContext *ctx, JSValueConst val, JSValueConst obj)
     return JS_OrdinaryIsInstanceOf(ctx, val, obj);
 }
 
-#include "builtin-array-fromasync.h"
-#include "builtin-iterator-zip-keyed.h"
-#include "builtin-iterator-zip.h"
-
-// like Function.prototype.call but monkey patch-proof
-static JSValue js_call_function(JSContext *ctx, JSValueConst this_val,
-                                int argc, JSValueConst *argv)
-{
-    return JS_Call(ctx, argv[1], argv[0], argc-2, argv+2);
-}
-
-// returns enumerable and non-enumerable strings *and* symbols
-static JSValue js_getOwnPropertyKeys(JSContext *ctx, JSValueConst this_val,
-                                     int argc, JSValueConst *argv)
-{
-    int flags = JS_GPN_STRING_MASK|JS_GPN_SYMBOL_MASK;
-    return JS_GetOwnPropertyNames2(ctx, argv[0], flags, JS_ITERATOR_KIND_KEY);
-}
-
-static JSValue js_hasOwnEnumProperty(JSContext *ctx, JSValueConst this_val,
-                                     int argc, JSValueConst *argv)
-{
-    JSObject *p;
-    JSAtom key;
-    int flags, res;
-
-    if (JS_TAG_OBJECT != JS_VALUE_GET_TAG(argv[0]))
-        return JS_ThrowTypeErrorNotAnObject(ctx);
-    p = JS_VALUE_GET_OBJ(argv[0]);
-    key = JS_ValueToAtomInternal(ctx, argv[1], JS_TO_STRING_NO_SIDE_EFFECTS);
-    if (key == JS_ATOM_NULL)
-        return JS_EXCEPTION;
-    res = JS_GetOwnPropertyFlagsInternal(ctx, &flags, p, key);
-    JS_FreeAtom(ctx, key);
-    if (res < 0)
-        return JS_EXCEPTION;
-    if (res > 0 && (flags & JS_PROP_ENUMERABLE))
-        return JS_TRUE;
-    return JS_FALSE;
-}
-
-// note: takes ownership of |argv|
-static JSValue js_bytecode_eval(JSContext *ctx, const uint8_t *bytecode,
-                                size_t len, int argc, JSValue *argv)
-{
-    JSValue obj, fun, result;
-    int i;
-
-    obj = JS_ReadObject(ctx, bytecode, len, JS_READ_OBJ_BYTECODE);
-    if (JS_IsException(obj))
-        return JS_EXCEPTION;
-    fun = JS_EvalFunction(ctx, obj);
-    if (JS_IsException(fun))
-        return JS_EXCEPTION;
-    assert(JS_IsFunction(ctx, fun));
-    result = JS_Call(ctx, fun, JS_UNDEFINED, argc, vc(argv));
-    for (i = 0; i < argc; i++)
-        JS_FreeValue(ctx, argv[i]);
-    JS_FreeValue(ctx, fun);
-    if (JS_SetPrototypeInternal(ctx, result, ctx->function_proto,
-                                /*throw_flag*/true) < 0) {
-        JS_FreeValue(ctx, result);
-        return JS_EXCEPTION;
-    }
-    return result;
-}
-
-static JSValue js_is_constructor(JSContext *ctx, JSValueConst this_val,
-                                 int argc, JSValueConst *argv)
-{
-    return js_bool(JS_IsConstructor(ctx, argv[0]));
-}
-
-static JSValue js_bytecode_autoinit(JSContext *ctx, JSObject *p, JSAtom atom,
-                                    void *opaque)
-{
-    switch ((uintptr_t)opaque) {
-    default:
-        abort();
-    case JS_BUILTIN_ARRAY_FROMASYNC:
-        {
-            JSValue argv[] = {
-                JS_NewCFunction(ctx, js_array_constructor, "Array", 0),
-                JS_NewCFunctionMagic(ctx, js_error_constructor, "TypeError",
-                                     1, JS_CFUNC_constructor_or_func_magic,
-                                     JS_TYPE_ERROR),
-                JS_AtomToValue(ctx, JS_ATOM_Symbol_asyncIterator),
-                JS_NewCFunctionMagic(ctx, js_object_defineProperty,
-                                     "Object.defineProperty", 3,
-                                     JS_CFUNC_generic_magic, 0),
-                JS_AtomToValue(ctx, JS_ATOM_Symbol_iterator),
-                JS_NewCFunction(ctx, js_call_function, "call", 2),
-                JS_NewCFunction(ctx, js_is_constructor, "isConstructor", 1),
-            };
-            return js_bytecode_eval(ctx, qjsc_builtin_array_fromasync,
-                                    sizeof(qjsc_builtin_array_fromasync),
-                                    countof(argv), argv);
-        }
-    case JS_BUILTIN_ITERATOR_ZIP:
-        {
-            JSValue argv[] = {
-                js_dup(ctx->class_proto[JS_CLASS_ITERATOR_HELPER]),
-                JS_NewCFunctionMagic(ctx, js_error_constructor, "InternalError",
-                                     1, JS_CFUNC_constructor_or_func_magic,
-                                     JS_INTERNAL_ERROR),
-                JS_NewCFunctionMagic(ctx, js_error_constructor, "TypeError",
-                                     1, JS_CFUNC_constructor_or_func_magic,
-                                     JS_TYPE_ERROR),
-                JS_NewCFunction(ctx, js_call_function, "call", 2),
-                JS_AtomToValue(ctx, JS_ATOM_Symbol_iterator),
-            };
-            JSValue result = js_bytecode_eval(ctx, qjsc_builtin_iterator_zip,
-                                              sizeof(qjsc_builtin_iterator_zip),
-                                              countof(argv), argv);
-            JS_SetConstructorBit(ctx, result, false);
-            return result;
-        }
-    case JS_BUILTIN_ITERATOR_ZIP_KEYED:
-        {
-            JSValue argv[] = {
-                js_dup(ctx->class_proto[JS_CLASS_ITERATOR_HELPER]),
-                JS_NewCFunctionMagic(ctx, js_error_constructor, "InternalError",
-                                     1, JS_CFUNC_constructor_or_func_magic,
-                                     JS_INTERNAL_ERROR),
-                JS_NewCFunctionMagic(ctx, js_error_constructor, "TypeError",
-                                     1, JS_CFUNC_constructor_or_func_magic,
-                                     JS_TYPE_ERROR),
-                JS_NewCFunction(ctx, js_call_function, "call", 2),
-                JS_NewCFunction(ctx, js_hasOwnEnumProperty,
-                                "hasOwnEnumProperty", 2),
-                JS_NewCFunction(ctx, js_getOwnPropertyKeys,
-                                "getOwnPropertyKeys", 1),
-                JS_AtomToValue(ctx, JS_ATOM_Symbol_iterator),
-            };
-            JSValue result = js_bytecode_eval(ctx, qjsc_builtin_iterator_zip_keyed,
-                                              sizeof(qjsc_builtin_iterator_zip_keyed),
-                                              countof(argv), argv);
-            JS_SetConstructorBit(ctx, result, false);
-            return result;
-        }
-    }
-    return JS_UNDEFINED;
-}
-
 /* return the value associated to the autoinit property or an exception */
 typedef JSValue JSAutoInitFunc(JSContext *ctx, JSObject *p, JSAtom atom, void *opaque);
 
@@ -10055,7 +9916,6 @@ static JSAutoInitFunc *const js_autoinit_func_table[] = {
     js_instantiate_prototype, /* JS_AUTOINIT_ID_PROTOTYPE */
     js_module_ns_autoinit, /* JS_AUTOINIT_ID_MODULE_NS */
     JS_InstantiateFunctionListItem2, /* JS_AUTOINIT_ID_PROP */
-    js_bytecode_autoinit, /* JS_AUTOINIT_ID_BYTECODE */
 };
 
 /* warning: 'prs' is reallocated after it */
@@ -49055,9 +48915,431 @@ static JSValue JS_ArraySpeciesCreate(JSContext *ctx, JSValueConst obj,
     }
 }
 
+/* Array.fromAsync(): the steps of the async function it replaces, as a state
+ * machine. Each await is PromiseResolve and PerformPromiseThen with a pair of
+ * functions that hold the state object, as an async function's await is, so
+ * that the order of the promise jobs stays the same. */
+typedef enum {
+    JS_FROM_ASYNC_ITEM,      /* awaiting arrayLike[i] */
+    JS_FROM_ASYNC_MAPPED,    /* awaiting mapFn(value, i) of an array-like */
+    JS_FROM_ASYNC_NEXT,      /* awaiting next() of the iterator */
+    JS_FROM_ASYNC_ITER_MAPPED, /* awaiting mapFn(value, i) of an iterator */
+    JS_FROM_ASYNC_CLOSE,     /* awaiting return() after an abrupt completion */
+} JSFromAsyncStep;
+
+typedef struct JSArrayFromAsyncData {
+    JSValue resolving_funcs[2]; /* of the returned promise */
+    JSValue array_like;
+    JSValue map_fn;          /* JS_UNDEFINED without one */
+    JSValue this_arg;
+    JSValue result;
+    JSValue iter;            /* the async iterator, or JS_UNDEFINED */
+    JSValue next;
+    JSValue error;           /* the exception that return() was called for */
+    int64_t index;
+    int64_t length;          /* of an array-like */
+    uint8_t step;            /* JSFromAsyncStep */
+} JSArrayFromAsyncData;
+
+static void js_array_from_async_finalizer(JSRuntime *rt, JSValueConst val)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(val);
+    JSArrayFromAsyncData *s = p->u.array_from_async_data;
+    if (s) {
+        JS_FreeValueRT(rt, s->resolving_funcs[0]);
+        JS_FreeValueRT(rt, s->resolving_funcs[1]);
+        JS_FreeValueRT(rt, s->array_like);
+        JS_FreeValueRT(rt, s->map_fn);
+        JS_FreeValueRT(rt, s->this_arg);
+        JS_FreeValueRT(rt, s->result);
+        JS_FreeValueRT(rt, s->iter);
+        JS_FreeValueRT(rt, s->next);
+        JS_FreeValueRT(rt, s->error);
+        js_free_rt(rt, s);
+    }
+}
+
+static void js_array_from_async_mark(JSRuntime *rt, JSValueConst val,
+                                     JS_MarkFunc *mark_func)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(val);
+    JSArrayFromAsyncData *s = p->u.array_from_async_data;
+    if (s) {
+        JS_MarkValue(rt, s->resolving_funcs[0], mark_func);
+        JS_MarkValue(rt, s->resolving_funcs[1], mark_func);
+        JS_MarkValue(rt, s->array_like, mark_func);
+        JS_MarkValue(rt, s->map_fn, mark_func);
+        JS_MarkValue(rt, s->this_arg, mark_func);
+        JS_MarkValue(rt, s->result, mark_func);
+        JS_MarkValue(rt, s->iter, mark_func);
+        JS_MarkValue(rt, s->next, mark_func);
+        JS_MarkValue(rt, s->error, mark_func);
+    }
+}
+
+static JSValue js_array_from_async_resume(JSContext *ctx, JSValueConst this_val,
+                                          int argc, JSValueConst *argv,
+                                          int magic, JSValueConst *func_data);
+
+/* await |v| (consumed) for the next step; -1 on exception */
+static int js_array_from_async_await(JSContext *ctx, JSValueConst obj,
+                                     JSArrayFromAsyncData *s, int step, JSValue v)
+{
+    JSValue promise, funcs[2], undef[2] = { JS_UNDEFINED, JS_UNDEFINED };
+    int res;
+
+    promise = js_promise_resolve(ctx, ctx->promise_ctor, 1, vc(&v), 0);
+    JS_FreeValue(ctx, v);
+    if (JS_IsException(promise))
+        return -1;
+    funcs[0] = JS_NewCFunctionData(ctx, js_array_from_async_resume, 1, 0, 1, &obj);
+    funcs[1] = JS_NewCFunctionData(ctx, js_array_from_async_resume, 1, 1, 1, &obj);
+    if (JS_IsException(funcs[0]) || JS_IsException(funcs[1])) {
+        res = -1;
+    } else {
+        s->step = step;
+        res = perform_promise_then(ctx, promise, vc(funcs), vc(undef));
+    }
+    JS_FreeValue(ctx, funcs[0]);
+    JS_FreeValue(ctx, funcs[1]);
+    JS_FreeValue(ctx, promise);
+    return res;
+}
+
+/* settles the returned promise: resolved with |v| (consumed) or, with
+   is_reject, rejected with it */
+static void js_array_from_async_settle(JSContext *ctx, JSArrayFromAsyncData *s,
+                                       JSValue v, bool is_reject)
+{
+    JSValue ret;
+
+    ret = JS_Call(ctx, s->resolving_funcs[is_reject], JS_UNDEFINED, 1, vc(&v));
+    JS_FreeValue(ctx, v);
+    JS_FreeValue(ctx, ret);
+}
+
+/* mapFn.call(thisArg, value, index), or value itself without mapFn */
+static JSValue js_array_from_async_map(JSContext *ctx, JSArrayFromAsyncData *s,
+                                       JSValue value)
+{
+    JSValue args[2], ret;
+
+    args[0] = value;
+    args[1] = js_int64(s->index);
+    ret = JS_Call(ctx, s->map_fn, s->this_arg, 2, vc(args));
+    JS_FreeValue(ctx, value);
+    return ret;
+}
+
+/* result[index++] = value, as Object.defineProperty does it */
+static int js_array_from_async_add(JSContext *ctx, JSArrayFromAsyncData *s,
+                                   JSValue value)
+{
+    if (JS_DefinePropertyValueInt64(ctx, s->result, s->index, value,
+                                    JS_PROP_C_W_E | JS_PROP_THROW) < 0)
+        return -1;
+    s->index++;
+    return 0;
+}
+
+/* runs up to the next await or the end; the exception is the rejection */
+static int js_array_from_async_run(JSContext *ctx, JSValueConst obj,
+                                   JSArrayFromAsyncData *s)
+{
+    JSValue v;
+
+    if (JS_IsUndefined(s->iter)) {
+        if (s->index < s->length) {
+            v = JS_GetPropertyInt64(ctx, s->array_like, s->index);
+            if (JS_IsException(v))
+                return -1;
+            return js_array_from_async_await(ctx, obj, s, JS_FROM_ASYNC_ITEM, v);
+        }
+    } else {
+        v = JS_Call(ctx, s->next, s->iter, 0, NULL);
+        if (JS_IsException(v))
+            return -1;
+        return js_array_from_async_await(ctx, obj, s, JS_FROM_ASYNC_NEXT, v);
+    }
+    return 1; /* done */
+}
+
+/* the end: result.length = index, and the promise resolves with result */
+static int js_array_from_async_finish(JSContext *ctx, JSArrayFromAsyncData *s)
+{
+    if (JS_SetProperty(ctx, s->result, JS_ATOM_length, js_int64(s->index)) < 0)
+        return -1;
+    js_array_from_async_settle(ctx, s, js_dup(s->result), false);
+    return 0;
+}
+
+/* AsyncIteratorClose after the body threw: return() is awaited, and then
+   the promise rejects with the exception, whatever return() did */
+static void js_array_from_async_close(JSContext *ctx, JSValueConst obj,
+                                      JSArrayFromAsyncData *s)
+{
+    JSValue error, method, ret;
+
+    error = JS_GetException(ctx);
+    method = JS_GetProperty(ctx, s->iter, JS_ATOM_return);
+    if (JS_IsException(method)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        goto reject;
+    }
+    if (JS_IsUndefined(method) || JS_IsNull(method))
+        goto reject;
+    ret = JS_Call(ctx, method, s->iter, 0, NULL);
+    JS_FreeValue(ctx, method);
+    if (JS_IsException(ret)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        goto reject;
+    }
+    JS_FreeValue(ctx, s->error);
+    s->error = error;
+    if (js_array_from_async_await(ctx, obj, s, JS_FROM_ASYNC_CLOSE, ret) == 0)
+        return;
+    error = s->error;
+    s->error = JS_UNDEFINED;
+    JS_FreeValue(ctx, JS_GetException(ctx));
+reject:
+    js_array_from_async_settle(ctx, s, error, true);
+}
+
+static JSValue js_array_from_async_resume(JSContext *ctx, JSValueConst this_val,
+                                          int argc, JSValueConst *argv,
+                                          int magic, JSValueConst *func_data)
+{
+    JSValueConst obj = func_data[0];
+    JSArrayFromAsyncData *s = JS_GetOpaque(obj, JS_CLASS_ARRAY_FROM_ASYNC);
+    JSValue arg = argc > 0 ? js_dup(argv[0]) : JS_UNDEFINED, v;
+    bool is_reject = magic;
+    int res;
+
+    if (!s) {
+        JS_FreeValue(ctx, arg);
+        return JS_UNDEFINED;
+    }
+    switch (s->step) {
+    case JS_FROM_ASYNC_ITEM:
+        if (is_reject)
+            goto reject;
+        if (!JS_IsUndefined(s->map_fn)) {
+            v = js_array_from_async_map(ctx, s, arg);
+            if (JS_IsException(v))
+                goto fail;
+            if (js_array_from_async_await(ctx, obj, s, JS_FROM_ASYNC_MAPPED, v))
+                goto fail;
+            return JS_UNDEFINED;
+        }
+        goto add;
+    case JS_FROM_ASYNC_MAPPED:
+        if (is_reject)
+            goto reject;
+    add:
+        if (js_array_from_async_add(ctx, s, arg))
+            goto fail;
+        break;
+    case JS_FROM_ASYNC_NEXT:
+        if (is_reject)
+            goto reject;
+        if (!JS_IsObject(arg)) {
+            JS_FreeValue(ctx, arg);
+            JS_ThrowTypeErrorNotAnObject(ctx);
+            goto fail;
+        }
+        v = JS_GetProperty(ctx, arg, JS_ATOM_done);
+        if (JS_IsException(v)) {
+            JS_FreeValue(ctx, arg);
+            goto fail;
+        }
+        if (JS_ToBoolFree(ctx, v)) {
+            JS_FreeValue(ctx, arg);
+            if (js_array_from_async_finish(ctx, s))
+                goto fail;
+            return JS_UNDEFINED;
+        }
+        v = JS_GetProperty(ctx, arg, JS_ATOM_value);
+        JS_FreeValue(ctx, arg);
+        if (JS_IsException(v))
+            goto fail;
+        /* from here on an exception is the body's: the iterator is closed */
+        if (!JS_IsUndefined(s->map_fn)) {
+            v = js_array_from_async_map(ctx, s, v);
+            if (JS_IsException(v))
+                goto close;
+            if (js_array_from_async_await(ctx, obj, s, JS_FROM_ASYNC_ITER_MAPPED, v))
+                goto close;
+            return JS_UNDEFINED;
+        }
+        if (js_array_from_async_add(ctx, s, v))
+            goto close;
+        break;
+    case JS_FROM_ASYNC_ITER_MAPPED:
+        if (is_reject) {
+            JS_Throw(ctx, arg);
+            goto close;
+        }
+        if (js_array_from_async_add(ctx, s, arg))
+            goto close;
+        break;
+    case JS_FROM_ASYNC_CLOSE:
+        /* whatever return() gave, the body's exception wins */
+        JS_FreeValue(ctx, arg);
+        v = s->error;
+        s->error = JS_UNDEFINED;
+        js_array_from_async_settle(ctx, s, v, true);
+        return JS_UNDEFINED;
+    }
+    res = js_array_from_async_run(ctx, obj, s);
+    if (res < 0)
+        goto fail;
+    if (res > 0 && js_array_from_async_finish(ctx, s))
+        goto fail;
+    return JS_UNDEFINED;
+close:
+    js_array_from_async_close(ctx, obj, s);
+    return JS_UNDEFINED;
+reject:
+    js_array_from_async_settle(ctx, s, arg, true);
+    return JS_UNDEFINED;
+fail:
+    if (JS_IsUncatchableError(ctx->rt->current_exception))
+        return JS_EXCEPTION;
+    js_array_from_async_settle(ctx, s, JS_GetException(ctx), true);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_array_fromAsync(JSContext *ctx, JSValueConst this_val,
+                                  int argc, JSValueConst *argv)
+{
+    JSValueConst array_like = argv[0];
+    JSValueConst map_fn = argc > 1 ? argv[1] : JS_UNDEFINED;
+    JSValueConst this_arg = argc > 2 ? argv[2] : JS_UNDEFINED;
+    JSValue promise, obj, method, iter, v;
+    JSArrayFromAsyncData *s;
+    bool is_async;
+    double d;
+    int res;
+
+    obj = JS_NewObjectProtoClass(ctx, JS_NULL, JS_CLASS_ARRAY_FROM_ASYNC);
+    if (JS_IsException(obj))
+        return JS_EXCEPTION;
+    s = js_mallocz(ctx, sizeof(*s));
+    if (!s) {
+        JS_FreeValue(ctx, obj);
+        return JS_EXCEPTION;
+    }
+    s->resolving_funcs[0] = JS_UNDEFINED;
+    s->resolving_funcs[1] = JS_UNDEFINED;
+    s->array_like = js_dup(array_like);
+    s->map_fn = JS_UNDEFINED;
+    s->this_arg = js_dup(this_arg);
+    s->result = JS_UNDEFINED;
+    s->iter = JS_UNDEFINED;
+    s->next = JS_UNDEFINED;
+    s->error = JS_UNDEFINED;
+    JS_SetOpaqueInternal(obj, s);
+    promise = JS_NewPromiseCapability(ctx, s->resolving_funcs);
+    if (JS_IsException(promise)) {
+        JS_FreeValue(ctx, obj);
+        return JS_EXCEPTION;
+    }
+
+    /* the steps up to the first await, which reject the promise when they throw */
+    if (!JS_IsUndefined(map_fn)) {
+        if (!JS_IsFunction(ctx, map_fn)) {
+            JS_ThrowTypeError(ctx, "not a function");
+            goto fail;
+        }
+        s->map_fn = js_dup(map_fn);
+    }
+    is_async = true;
+    method = JS_GetProperty(ctx, array_like, JS_ATOM_Symbol_asyncIterator);
+    if (JS_IsException(method))
+        goto fail;
+    if (JS_IsUndefined(method) || JS_IsNull(method)) {
+        is_async = false;
+        method = JS_GetProperty(ctx, array_like, JS_ATOM_Symbol_iterator);
+        if (JS_IsException(method))
+            goto fail;
+    }
+    if (JS_IsUndefined(method) || JS_IsNull(method)) {
+        /* an array-like */
+        v = JS_GetProperty(ctx, array_like, JS_ATOM_length);
+        if (JS_IsException(v))
+            goto fail;
+        v = JS_ToNumberFree(ctx, v);
+        if (JS_IsException(v))
+            goto fail;
+        JS_ToFloat64Free(ctx, &d, v);
+        if (d > 0)
+            d = d < MAX_SAFE_INTEGER ? trunc(d) : MAX_SAFE_INTEGER;
+        else
+            d = 0; /* and NaN */
+        s->length = (int64_t)d;
+        v = js_number(d);
+        if (JS_IsConstructor(ctx, this_val))
+            s->result = JS_CallConstructor(ctx, this_val, 1, vc(&v));
+        else
+            s->result = js_array_constructor(ctx, JS_UNDEFINED, 1, vc(&v));
+        JS_FreeValue(ctx, v);
+        if (JS_IsException(s->result))
+            goto fail;
+    } else {
+        iter = JS_Call(ctx, method, array_like, 0, NULL);
+        JS_FreeValue(ctx, method);
+        if (JS_IsException(iter))
+            goto fail;
+        if (!JS_IsObject(iter)) {
+            JS_FreeValue(ctx, iter);
+            JS_ThrowTypeError(ctx, "not an object");
+            goto fail;
+        }
+        if (JS_IsConstructor(ctx, this_val))
+            s->result = JS_CallConstructor(ctx, this_val, 0, NULL);
+        else
+            s->result = js_array_constructor(ctx, JS_UNDEFINED, 0, NULL);
+        if (JS_IsException(s->result)) {
+            JS_FreeValue(ctx, iter);
+            goto fail;
+        }
+        /* for await: a sync iterator is wrapped, then next is read once */
+        if (!is_async) {
+            v = JS_CreateAsyncFromSyncIterator(ctx, iter);
+            JS_FreeValue(ctx, iter);
+            if (JS_IsException(v))
+                goto fail;
+            iter = v;
+        }
+        s->next = JS_GetProperty(ctx, iter, JS_ATOM_next);
+        s->iter = iter;
+        if (JS_IsException(s->next)) {
+            s->next = JS_UNDEFINED;
+            goto fail;
+        }
+    }
+    res = js_array_from_async_run(ctx, obj, s);
+    if (res < 0)
+        goto fail;
+    if (res > 0 && js_array_from_async_finish(ctx, s))
+        goto fail;
+    JS_FreeValue(ctx, obj);
+    return promise;
+fail:
+    if (JS_IsUncatchableError(ctx->rt->current_exception)) {
+        JS_FreeValue(ctx, promise);
+        JS_FreeValue(ctx, obj);
+        return JS_EXCEPTION;
+    }
+    js_array_from_async_settle(ctx, s, JS_GetException(ctx), true);
+    JS_FreeValue(ctx, obj);
+    return promise;
+}
+
 static const JSCFunctionListEntry js_array_funcs[] = {
     JS_CFUNC_DEF(&builtin[JS_ATOM_isArray], 1, js_array_isArray ),
     JS_CFUNC_DEF(&builtin[JS_ATOM_from], 1, js_array_from ),
+    JS_CFUNC_DEF(&builtin[JS_ATOM_fromAsync], 1, js_array_fromAsync ),
     JS_CFUNC_DEF(&builtin[JS_ATOM_of], 0, js_array_of ),
     JS_CGETSET_DEF(&builtin[JS_ATOM_Symbol_species], js_get_this, NULL ),
 };
@@ -51197,6 +51479,656 @@ fail:
     return JS_EXCEPTION;
 }
 
+/* Iterator.zip() and Iterator.zipKeyed(): the joint iteration proposal. The
+ * result is an Iterator Helper of class JS_CLASS_ITERATOR_ZIP, whose next()
+ * and return() js_iterator_helper_next sends here. The order of the property
+ * reads and calls follows the JavaScript version these functions replace. */
+typedef enum {
+    JS_ZIP_SHORTEST,
+    JS_ZIP_LONGEST,
+    JS_ZIP_STRICT,
+} JSZipMode;
+
+typedef enum {
+    JS_ZIP_NEW,
+    JS_ZIP_SUSPENDED,
+    JS_ZIP_EXECUTING,
+    JS_ZIP_COMPLETE,
+} JSZipState;
+
+typedef struct JSIteratorZipData {
+    uint8_t mode;     /* JSZipMode */
+    uint8_t state;    /* JSZipState */
+    uint8_t keyed;    /* zipKeyed: the results are objects keyed by keys[] */
+    uint32_t count;   /* entries in iters[], nexts[], pads[] and keys[] */
+    uint32_t size;    /* allocated entries */
+    uint32_t alive;   /* iterators not done yet */
+    JSValue *iters;   /* JS_UNDEFINED once an iterator is done or closed */
+    JSValue *nexts;
+    JSValue *pads;
+    JSAtom *keys;     /* zipKeyed only */
+} JSIteratorZipData;
+
+static void js_iterator_zip_free(JSRuntime *rt, JSIteratorZipData *it)
+{
+    for (uint32_t i = 0; i < it->count; i++) {
+        JS_FreeValueRT(rt, it->iters[i]);
+        JS_FreeValueRT(rt, it->nexts[i]);
+        JS_FreeValueRT(rt, it->pads[i]);
+        if (it->keyed)
+            JS_FreeAtomRT(rt, it->keys[i]);
+    }
+    js_free_rt(rt, it->iters);
+    js_free_rt(rt, it->nexts);
+    js_free_rt(rt, it->pads);
+    js_free_rt(rt, it->keys);
+    js_free_rt(rt, it);
+}
+
+static void js_iterator_zip_finalizer(JSRuntime *rt, JSValueConst val)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(val);
+    JSIteratorZipData *it = p->u.iterator_zip_data;
+    if (it)
+        js_iterator_zip_free(rt, it);
+}
+
+static void js_iterator_zip_mark(JSRuntime *rt, JSValueConst val,
+                                 JS_MarkFunc *mark_func)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(val);
+    JSIteratorZipData *it = p->u.iterator_zip_data;
+    if (it) {
+        for (uint32_t i = 0; i < it->count; i++) {
+            JS_MarkValue(rt, it->iters[i], mark_func);
+            JS_MarkValue(rt, it->nexts[i], mark_func);
+            JS_MarkValue(rt, it->pads[i], mark_func);
+        }
+    }
+}
+
+/* one more entry, all undefined; -1 when out of memory */
+static int js_iterator_zip_grow(JSContext *ctx, JSIteratorZipData *it)
+{
+    if (it->count >= it->size) {
+        uint32_t size = it->size ? it->size * 2 : 4;
+        JSValue *a;
+        JSAtom *k;
+        a = js_realloc(ctx, it->iters, size * sizeof(*a));
+        if (!a)
+            return -1;
+        it->iters = a;
+        a = js_realloc(ctx, it->nexts, size * sizeof(*a));
+        if (!a)
+            return -1;
+        it->nexts = a;
+        a = js_realloc(ctx, it->pads, size * sizeof(*a));
+        if (!a)
+            return -1;
+        it->pads = a;
+        if (it->keyed) {
+            k = js_realloc(ctx, it->keys, size * sizeof(*k));
+            if (!k)
+                return -1;
+            it->keys = k;
+        }
+        it->size = size;
+    }
+    it->iters[it->count] = JS_UNDEFINED;
+    it->nexts[it->count] = JS_UNDEFINED;
+    it->pads[it->count] = JS_UNDEFINED;
+    if (it->keyed)
+        it->keys[it->count] = JS_ATOM_NULL;
+    it->count++;
+    return 0;
+}
+
+/* closes |iter| (consumed) when it is truthy; returns the exception that its
+   return() threw, or JS_UNDEFINED */
+static JSValue js_iterator_zip_close(JSContext *ctx, JSValue iter)
+{
+    JSValue method, ret, ex = JS_UNDEFINED;
+
+    if (!JS_ToBool(ctx, iter))
+        goto done;
+    method = JS_GetProperty(ctx, iter, JS_ATOM_return);
+    if (JS_IsException(method)) {
+        ex = JS_GetException(ctx);
+        goto done;
+    }
+    if (JS_ToBool(ctx, method)) {
+        ret = JS_Call(ctx, method, iter, 0, NULL);
+        if (JS_IsException(ret))
+            ex = JS_GetException(ctx);
+        else
+            JS_FreeValue(ctx, ret);
+    }
+    JS_FreeValue(ctx, method);
+done:
+    JS_FreeValue(ctx, iter);
+    return ex;
+}
+
+/* closes the first |count| iterators, the last first; returns the first
+   truthy exception thrown, or JS_UNDEFINED */
+static JSValue js_iterator_zip_close_all(JSContext *ctx, JSIteratorZipData *it,
+                                         uint32_t count)
+{
+    JSValue ex = JS_UNDEFINED, e, iter;
+
+    for (uint32_t i = count; i-- > 0;) {
+        iter = it->iters[i];
+        it->iters[i] = JS_UNDEFINED;
+        e = js_iterator_zip_close(ctx, iter);
+        if (!JS_ToBool(ctx, ex)) {
+            JS_FreeValue(ctx, ex);
+            ex = e;
+        } else {
+            JS_FreeValue(ctx, e);
+        }
+    }
+    return ex;
+}
+
+/* throws the exception of js_iterator_zip_close_all when it is truthy */
+static int js_iterator_zip_rethrow(JSContext *ctx, JSValue ex)
+{
+    if (JS_ToBool(ctx, ex)) {
+        JS_Throw(ctx, ex);
+        return -1;
+    }
+    JS_FreeValue(ctx, ex);
+    return 0;
+}
+
+static int js_iterator_zip_check(JSContext *ctx, JSValueConst v, const char *s)
+{
+    if (JS_IsObject(v))
+        return 0;
+    JS_ThrowTypeError(ctx, "%s", s);
+    return -1;
+}
+
+/* v[Symbol.iterator] when it is truthy, called on v; otherwise v itself */
+static JSValue js_iterator_zip_open(JSContext *ctx, JSValue v)
+{
+    JSValue method, iter;
+
+    method = JS_GetProperty(ctx, v, JS_ATOM_Symbol_iterator);
+    if (JS_IsException(method)) {
+        JS_FreeValue(ctx, v);
+        return JS_EXCEPTION;
+    }
+    if (!JS_ToBool(ctx, method)) {
+        JS_FreeValue(ctx, method);
+        return v;
+    }
+    iter = JS_Call(ctx, method, v, 0, NULL);
+    JS_FreeValue(ctx, method);
+    JS_FreeValue(ctx, v);
+    return iter;
+}
+
+/* calls |obj|[Symbol.iterator] as obj[Symbol.iterator]() does */
+static JSValue js_iterator_zip_get_iterator(JSContext *ctx, JSValueConst obj)
+{
+    JSValue method, iter;
+
+    method = JS_GetProperty(ctx, obj, JS_ATOM_Symbol_iterator);
+    if (JS_IsException(method))
+        return JS_EXCEPTION;
+    iter = JS_Call(ctx, method, obj, 0, NULL);
+    JS_FreeValue(ctx, method);
+    return iter;
+}
+
+/* the options: mode and padding; -1 on exception */
+static int js_iterator_zip_options(JSContext *ctx, JSValueConst options,
+                                   JSZipMode *pmode, JSValue *ppadding)
+{
+    JSValue mode, padding;
+    const char *s;
+    size_t len;
+    int res = -1;
+
+    *ppadding = JS_UNDEFINED;
+    *pmode = JS_ZIP_SHORTEST;
+    if (JS_IsUndefined(options))
+        return 0;
+    if (js_iterator_zip_check(ctx, options, "bad options"))
+        return -1;
+    mode = JS_GetPropertyStr(ctx, options, "mode");
+    if (JS_IsException(mode))
+        return -1;
+    if (!JS_IsUndefined(mode)) {
+        if (!JS_IsString(mode))
+            goto bad_mode;
+        s = JS_ToCStringLen(ctx, &len, mode);
+        if (!s)
+            goto done;
+        if (len == 6 && !memcmp(s, "strict", 6))
+            *pmode = JS_ZIP_STRICT;
+        else if (len == 7 && !memcmp(s, "longest", 7))
+            *pmode = JS_ZIP_LONGEST;
+        else if (!(len == 8 && !memcmp(s, "shortest", 8)))
+            s = (JS_FreeCString(ctx, s), NULL);
+        if (!s)
+            goto bad_mode;
+        JS_FreeCString(ctx, s);
+    }
+    if (*pmode == JS_ZIP_LONGEST) {
+        padding = JS_GetPropertyStr(ctx, options, "padding");
+        if (JS_IsException(padding))
+            goto done;
+        if (!JS_IsUndefined(padding) &&
+            js_iterator_zip_check(ctx, padding, "bad padding")) {
+            JS_FreeValue(ctx, padding);
+            goto done;
+        }
+        *ppadding = padding;
+    }
+    res = 0;
+    goto done;
+bad_mode:
+    JS_ThrowTypeError(ctx, "bad mode");
+done:
+    JS_FreeValue(ctx, mode);
+    return res;
+}
+
+/* Iterator.zip: the iterators from |iterables| and, in longest mode, the
+   padding from |padding|; -1 on exception, with the iterators closed */
+static int js_iterator_zip_init(JSContext *ctx, JSIteratorZipData *it,
+                                JSValueConst iterables, JSValueConst padding)
+{
+    JSValue iterablesiter, paddingiter = JS_UNDEFINED, next = JS_UNDEFINED;
+    JSValue item = JS_UNDEFINED, iter, v, e;
+    uint32_t i;
+    int done;
+
+    iterablesiter = js_iterator_zip_get_iterator(ctx, iterables);
+    if (JS_IsException(iterablesiter))
+        return -1;
+    next = JS_GetProperty(ctx, iterablesiter, JS_ATOM_next);
+    if (JS_IsException(next))
+        goto fail;
+    for (;;) {
+        item = JS_Call(ctx, next, iterablesiter, 0, NULL);
+        if (JS_IsException(item)) {
+            /* don't close |iterablesiter| when next() throws */
+            JS_FreeValue(ctx, iterablesiter);
+            iterablesiter = JS_UNDEFINED;
+            goto fail;
+        }
+        /* the order of the reads of .done and .value is observable */
+        v = JS_GetProperty(ctx, item, JS_ATOM_done);
+        if (JS_IsException(v))
+            goto fail;
+        if (JS_ToBoolFree(ctx, v))
+            break;
+        iter = JS_GetProperty(ctx, item, JS_ATOM_value);
+        JS_FreeValue(ctx, item);
+        item = JS_UNDEFINED;
+        if (JS_IsException(iter))
+            goto fail;
+        if (js_iterator_zip_check(ctx, iter, "bad iterator")) {
+            JS_FreeValue(ctx, iter);
+            goto fail;
+        }
+        iter = js_iterator_zip_open(ctx, iter);
+        if (JS_IsException(iter))
+            goto fail;
+        v = JS_GetProperty(ctx, iter, JS_ATOM_next);
+        if (JS_IsException(v)) {
+            /* not counted yet, so not closed */
+            JS_FreeValue(ctx, iter);
+            goto fail;
+        }
+        if (js_iterator_zip_grow(ctx, it)) {
+            JS_FreeValue(ctx, iter);
+            JS_FreeValue(ctx, v);
+            goto fail;
+        }
+        it->iters[it->count - 1] = iter;
+        it->nexts[it->count - 1] = v;
+    }
+    JS_FreeValue(ctx, item);
+    item = JS_UNDEFINED;
+    JS_FreeValue(ctx, next);
+    next = JS_UNDEFINED;
+    JS_FreeValue(ctx, iterablesiter);
+    iterablesiter = JS_UNDEFINED;
+    if (JS_ToBool(ctx, padding)) {
+        paddingiter = js_iterator_zip_get_iterator(ctx, padding);
+        if (JS_IsException(paddingiter)) {
+            paddingiter = JS_UNDEFINED;
+            goto fail;
+        }
+        next = JS_GetProperty(ctx, paddingiter, JS_ATOM_next);
+        if (JS_IsException(next))
+            goto fail;
+        done = false;
+        for (i = 0; i < it->count; i++) {
+            item = JS_Call(ctx, next, paddingiter, 0, NULL);
+            if (JS_IsException(item))
+                goto padding_fail;
+            v = JS_GetProperty(ctx, item, JS_ATOM_done);
+            if (JS_IsException(v))
+                goto padding_fail;
+            done = JS_ToBoolFree(ctx, v);
+            v = JS_GetProperty(ctx, item, JS_ATOM_value);
+            JS_FreeValue(ctx, item);
+            item = JS_UNDEFINED;
+            if (JS_IsException(v))
+                goto padding_fail;
+            if (done) {
+                JS_FreeValue(ctx, v);
+                break;
+            }
+            it->pads[i] = v;
+        }
+        JS_FreeValue(ctx, next);
+        next = JS_UNDEFINED;
+        iter = paddingiter;
+        paddingiter = JS_UNDEFINED;
+        if (!done) {
+            /* an exception of return() still bubbles up */
+            e = js_iterator_zip_close(ctx, iter);
+            if (JS_ToBool(ctx, e)) {
+                JS_Throw(ctx, e);
+                goto fail;
+            }
+            JS_FreeValue(ctx, e);
+        } else {
+            JS_FreeValue(ctx, iter);
+        }
+    }
+    return 0;
+padding_fail:
+    /* don't close |paddingiter| when next(), .done or .value throws */
+    JS_FreeValue(ctx, paddingiter);
+    paddingiter = JS_UNDEFINED;
+fail:
+    e = JS_GetException(ctx);
+    JS_FreeValue(ctx, item);
+    JS_FreeValue(ctx, next);
+    JS_FreeValue(ctx, js_iterator_zip_close_all(ctx, it, it->count));
+    JS_FreeValue(ctx, js_iterator_zip_close(ctx, iterablesiter));
+    JS_FreeValue(ctx, js_iterator_zip_close(ctx, paddingiter));
+    JS_Throw(ctx, e);
+    return -1;
+}
+
+/* Iterator.zipKeyed: the iterators from the own enumerable properties of
+   |iterables| whose value is not undefined, in the order of their keys */
+static int js_iterator_zip_keyed_init(JSContext *ctx, JSIteratorZipData *it,
+                                      JSValueConst iterables, JSValueConst padding)
+{
+    JSPropertyEnum *tab = NULL;
+    uint32_t len = 0, i, n;
+    JSValue iter, v, e;
+    int flags, res;
+
+    if (JS_GetOwnPropertyNamesInternal(ctx, &tab, &len, JS_VALUE_GET_OBJ(iterables),
+                                       JS_GPN_STRING_MASK | JS_GPN_SYMBOL_MASK))
+        return -1;
+    /* every key has a place, as in the JavaScript version, so that an
+       iterator whose next getter throws is closed with the others */
+    for (i = 0; i < len; i++) {
+        if (js_iterator_zip_grow(ctx, it))
+            goto fail;
+    }
+    n = 0;
+    for (i = 0; i < len; i++) {
+        /* a getter may make a later property non-enumerable: each one is
+           checked when it is reached */
+        res = JS_GetOwnPropertyFlagsInternal(ctx, &flags, JS_VALUE_GET_OBJ(iterables),
+                                             tab[i].atom);
+        if (res < 0)
+            goto fail;
+        if (res == 0 || !(flags & JS_PROP_ENUMERABLE))
+            continue;
+        iter = JS_GetProperty(ctx, iterables, tab[i].atom);
+        if (JS_IsException(iter))
+            goto fail;
+        if (JS_IsUndefined(iter))
+            continue;
+        if (js_iterator_zip_check(ctx, iter, "bad iterator")) {
+            JS_FreeValue(ctx, iter);
+            goto fail;
+        }
+        iter = js_iterator_zip_open(ctx, iter);
+        if (JS_IsException(iter))
+            goto fail;
+        it->iters[n] = iter;
+        it->keys[n] = JS_DupAtom(ctx, tab[i].atom);
+        n++;
+        v = JS_GetProperty(ctx, iter, JS_ATOM_next);
+        if (JS_IsException(v))
+            goto fail;
+        it->nexts[n - 1] = v;
+    }
+    /* the entries past |n| were spliced out */
+    for (i = n; i < it->count; i++)
+        JS_FreeAtom(ctx, it->keys[i]);
+    it->count = n;
+    js_free_prop_enum(ctx, tab, len);
+    tab = NULL;
+    if (it->mode == JS_ZIP_LONGEST && JS_ToBool(ctx, padding)) {
+        for (i = 0; i < it->count; i++) {
+            v = JS_GetProperty(ctx, padding, it->keys[i]);
+            if (JS_IsException(v))
+                goto fail;
+            it->pads[i] = v;
+        }
+    }
+    return 0;
+fail:
+    e = JS_GetException(ctx);
+    if (tab)
+        js_free_prop_enum(ctx, tab, len);
+    JS_FreeValue(ctx, js_iterator_zip_close_all(ctx, it, it->count));
+    JS_Throw(ctx, e);
+    return -1;
+}
+
+static JSValue js_iterator_zip(JSContext *ctx, JSValueConst this_val,
+                               int argc, JSValueConst *argv, int keyed)
+{
+    JSValueConst iterables = argv[0];
+    JSValue padding, obj;
+    JSIteratorZipData *it;
+    JSZipMode mode;
+    int res;
+
+    if (js_iterator_zip_check(ctx, iterables, "bad iterables"))
+        return JS_EXCEPTION;
+    if (js_iterator_zip_options(ctx, argc > 1 ? argv[1] : JS_UNDEFINED,
+                                &mode, &padding))
+        return JS_EXCEPTION;
+    it = js_mallocz(ctx, sizeof(*it));
+    if (!it) {
+        JS_FreeValue(ctx, padding);
+        return JS_EXCEPTION;
+    }
+    it->mode = mode;
+    it->state = JS_ZIP_NEW;
+    it->keyed = keyed;
+    if (keyed)
+        res = js_iterator_zip_keyed_init(ctx, it, iterables, padding);
+    else
+        res = js_iterator_zip_init(ctx, it, iterables, padding);
+    JS_FreeValue(ctx, padding);
+    if (res)
+        goto fail;
+    it->alive = it->count;
+    obj = JS_NewObjectClass(ctx, JS_CLASS_ITERATOR_ZIP);
+    if (JS_IsException(obj))
+        goto fail;
+    JS_SetOpaqueInternal(obj, it);
+    return obj;
+fail:
+    js_iterator_zip_free(ctx->rt, it);
+    return JS_EXCEPTION;
+}
+
+static JSValue js_iterator_zip_next(JSContext *ctx, JSValueConst this_val,
+                                    int argc, JSValueConst *argv,
+                                    int *pdone, int magic)
+{
+    JSIteratorZipData *it;
+    JSValue result, v, *values;
+    uint32_t i, dones, nvalues;
+    int ret;
+
+    it = JS_GetOpaque2(ctx, this_val, JS_CLASS_ITERATOR_ZIP);
+    if (!it)
+        return JS_EXCEPTION;
+    if (magic == GEN_MAGIC_RETURN) {
+        switch (it->state) {
+        case JS_ZIP_NEW:
+            it->state = JS_ZIP_COMPLETE;
+            break;
+        case JS_ZIP_SUSPENDED:
+            it->state = JS_ZIP_EXECUTING;
+            break;
+        case JS_ZIP_EXECUTING:
+            return JS_ThrowTypeError(ctx, "running zipper");
+        default:
+            *pdone = true;
+            return JS_UNDEFINED;
+        }
+        if (js_iterator_zip_rethrow(ctx, js_iterator_zip_close_all(ctx, it, it->count)))
+            return JS_EXCEPTION;
+        it->state = JS_ZIP_COMPLETE;
+        *pdone = true;
+        return JS_UNDEFINED;
+    }
+    switch (it->state) {
+    case JS_ZIP_NEW:
+    case JS_ZIP_SUSPENDED:
+        it->state = JS_ZIP_EXECUTING;
+        break;
+    case JS_ZIP_EXECUTING:
+        return JS_ThrowTypeError(ctx, "running zipper");
+    default:
+        *pdone = true;
+        return JS_UNDEFINED;
+    }
+    values = js_malloc(ctx, max_int(it->count, 1) * sizeof(*values));
+    if (!values)
+        return JS_EXCEPTION;
+    dones = 0;
+    nvalues = 0;
+    for (i = 0; i < it->count; i++)
+        values[i] = JS_UNDEFINED;
+    for (i = 0; i < it->count; i++) {
+        if (JS_IsUndefined(it->iters[i])) {
+            if (it->mode != JS_ZIP_LONGEST) {
+                JS_ThrowInternalError(ctx, "bug");
+                goto fail;
+            }
+            values[i] = js_dup(it->pads[i]);
+            continue;
+        }
+        result = JS_Call(ctx, it->nexts[i], it->iters[i], 0, NULL);
+        if (JS_IsException(result)) {
+            v = JS_GetException(ctx);
+            it->alive = 0;
+            JS_FreeValue(ctx, it->iters[i]);
+            it->iters[i] = JS_UNDEFINED;
+            JS_FreeValue(ctx, js_iterator_zip_close_all(ctx, it, it->count));
+            JS_Throw(ctx, v);
+            goto fail;
+        }
+        /* the order of the reads of .done and .value is observable */
+        v = JS_GetProperty(ctx, result, JS_ATOM_done);
+        if (JS_IsException(v)) {
+            JS_FreeValue(ctx, result);
+            goto fail;
+        }
+        if (!JS_ToBoolFree(ctx, v)) {
+            if (it->mode == JS_ZIP_STRICT && dones > 0) {
+                JS_FreeValue(ctx, result);
+                JS_FreeValue(ctx, js_iterator_zip_close_all(ctx, it, it->count));
+                JS_ThrowTypeError(ctx, "mismatched inputs");
+                goto fail;
+            }
+            v = JS_GetProperty(ctx, result, JS_ATOM_value);
+            JS_FreeValue(ctx, result);
+            if (JS_IsException(v))
+                goto fail;
+            values[i] = v;
+            nvalues++;
+            continue;
+        }
+        JS_FreeValue(ctx, result);
+        it->alive--;
+        dones++;
+        JS_FreeValue(ctx, it->iters[i]);
+        it->iters[i] = JS_UNDEFINED;
+        switch (it->mode) {
+        case JS_ZIP_SHORTEST:
+            if (js_iterator_zip_rethrow(ctx, js_iterator_zip_close_all(ctx, it, it->count)))
+                goto fail;
+            goto complete;
+        case JS_ZIP_LONGEST:
+            if (it->alive < 1)
+                goto complete;
+            values[i] = js_dup(it->pads[i]);
+            break;
+        case JS_ZIP_STRICT:
+            if (nvalues > 0) {
+                JS_FreeValue(ctx, js_iterator_zip_close_all(ctx, it, it->count));
+                JS_ThrowTypeError(ctx, "mismatched inputs");
+                goto fail;
+            }
+            break;
+        }
+    }
+    if (nvalues == 0)
+        goto complete;
+    if (it->keyed) {
+        result = JS_NewObjectProto(ctx, JS_NULL);
+        if (JS_IsException(result))
+            goto fail;
+        for (i = 0; i < it->count; i++) {
+            ret = JS_DefinePropertyValue(ctx, result, it->keys[i], values[i],
+                                         JS_PROP_C_W_E | JS_PROP_THROW);
+            values[i] = JS_UNDEFINED;
+            if (ret < 0) {
+                JS_FreeValue(ctx, result);
+                goto fail;
+            }
+        }
+    } else {
+        result = JS_NewArrayFrom(ctx, it->count, values);
+        js_free(ctx, values);
+        values = NULL;
+        if (JS_IsException(result))
+            return JS_EXCEPTION;
+        it->state = JS_ZIP_SUSPENDED;
+        *pdone = false;
+        return result;
+    }
+    js_free(ctx, values);
+    it->state = JS_ZIP_SUSPENDED;
+    *pdone = false;
+    return result;
+complete:
+    for (i = 0; i < it->count; i++)
+        JS_FreeValue(ctx, values[i]);
+    js_free(ctx, values);
+    it->state = JS_ZIP_COMPLETE;
+    *pdone = true;
+    return JS_UNDEFINED;
+fail:
+    for (i = 0; i < it->count; i++)
+        JS_FreeValue(ctx, values[i]);
+    js_free(ctx, values);
+    return JS_EXCEPTION;
+}
+
 static JSValue js_iterator_from(JSContext *ctx, JSValueConst this_val,
                                 int argc, JSValueConst *argv)
 {
@@ -51946,6 +52878,12 @@ static JSValue js_iterator_helper_next(JSContext *ctx, JSValueConst this_val,
                                              magic);
         return js_iterator_concat_next(ctx, this_val, argc, argv, pdone, magic);
     }
+    // and so are Iterator.zip() and Iterator.zipKeyed() objects
+    if (JS_VALUE_GET_TAG(this_val) == JS_TAG_OBJECT &&
+        JS_VALUE_GET_OBJ(this_val)->class_id == JS_CLASS_ITERATOR_ZIP) {
+        *pdone = false;
+        return js_iterator_zip_next(ctx, this_val, argc, argv, pdone, magic);
+    }
 
     it = JS_GetOpaque2(ctx, this_val, JS_CLASS_ITERATOR_HELPER);
     if (!it)
@@ -52238,6 +53176,8 @@ fail:
 static const JSCFunctionListEntry js_iterator_funcs[] = {
     JS_CFUNC_DEF(&builtin[JS_ATOM_concat], 0, js_iterator_concat ),
     JS_CFUNC_DEF(&builtin[JS_ATOM_from], 1, js_iterator_from ),
+    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_zip], 1, js_iterator_zip, 0 ),
+    JS_CFUNC_MAGIC_DEF(&builtin[JS_ATOM_zipKeyed], 1, js_iterator_zip, 1 ),
 };
 
 static const JSCFunctionListEntry js_iterator_proto_funcs[] = {
@@ -65504,12 +66444,6 @@ int JS_AddIntrinsicBaseObjects(JSContext *ctx)
         JS_FreeValue(ctx, setter);
     }
     ctx->iterator_ctor = obj2;
-    JS_DefineAutoInitProperty(ctx, obj2, JS_ATOM_zip, JS_AUTOINIT_ID_BYTECODE,
-                              (void *)(uintptr_t)JS_BUILTIN_ITERATOR_ZIP,
-                              JS_PROP_WRITABLE|JS_PROP_CONFIGURABLE);
-    JS_DefineAutoInitProperty(ctx, obj2, JS_ATOM_zipKeyed, JS_AUTOINIT_ID_BYTECODE,
-                              (void *)(uintptr_t)JS_BUILTIN_ITERATOR_ZIP_KEYED,
-                              JS_PROP_WRITABLE|JS_PROP_CONFIGURABLE);
 
     ctx->class_proto[JS_CLASS_ITERATOR_HELPER] =
         JS_NewObjectProtoList(ctx, ctx->class_proto[JS_CLASS_ITERATOR],
@@ -65520,6 +66454,9 @@ int JS_AddIntrinsicBaseObjects(JSContext *ctx)
 
     /* Iterator.concat() returns an Iterator Helper */
     ctx->class_proto[JS_CLASS_ITERATOR_CONCAT] =
+        js_dup(ctx->class_proto[JS_CLASS_ITERATOR_HELPER]);
+    /* and so do Iterator.zip() and Iterator.zipKeyed() */
+    ctx->class_proto[JS_CLASS_ITERATOR_ZIP] =
         js_dup(ctx->class_proto[JS_CLASS_ITERATOR_HELPER]);
 
     ctx->class_proto[JS_CLASS_ITERATOR_WRAP] =
@@ -65539,10 +66476,6 @@ int JS_AddIntrinsicBaseObjects(JSContext *ctx)
     if (JS_IsException(obj1))
         return -1;
     ctx->array_ctor = obj1;
-    JS_DefineAutoInitProperty(ctx, obj1, JS_ATOM_fromAsync,
-                              JS_AUTOINIT_ID_BYTECODE,
-                              (void *)(uintptr_t)JS_BUILTIN_ARRAY_FROMASYNC,
-                              JS_PROP_WRITABLE|JS_PROP_CONFIGURABLE);
 
     /* needed to initialize arguments[Symbol.iterator] */
     ctx->array_proto_values =

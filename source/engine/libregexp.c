@@ -127,6 +127,15 @@ static const REOpCode reopcode_info[REOP_COUNT] = {
 
 #define RE_HEADER_LEN 8
 
+/* the length of the loop at the start of a bytecode without the sticky flag */
+#define RE_START_LOOP_LEN (5 + 1 + 5)
+
+/* lre_compile keeps the filter at the end of the bytecode, after REOP_match,
+   where nothing runs, and sets LRE_FLAG_START_FILTER: kind, high, single, 0,
+   exact (u32) and the set as 256 bits. Bytecode without the flag, as an older
+   QuickJX wrote it, runs with the loop. */
+#define RE_START_FILTER_LEN (8 + 32)
+
 static inline int lre_is_digit(int c) {
     return c >= '0' && c <= '9';
 }
@@ -510,6 +519,8 @@ static __maybe_unused void lre_dump_bytecode(const uint8_t *buf,
     printf("bytecode_len=%d\n", bc_len);
 
     buf += RE_HEADER_LEN;
+    if (re_flags & LRE_FLAG_START_FILTER)
+        bc_len -= RE_START_FILTER_LEN; /* data, not opcodes */
     pos = 0;
     while (pos < bc_len) {
         printf("%5u: ", pos);
@@ -2580,6 +2591,9 @@ static void *lre_bytecode_realloc(void *opaque, void *ptr, size_t size)
    Return NULL if error and allocate an error message in *perror_msg,
    otherwise the compiled bytecode and its length in plen.
 */
+static bool re_emit_start_filter(DynBuf *bc, const uint8_t *pc, const uint8_t *pc_end,
+                                 bool is_unicode);
+
 uint8_t *lre_compile(int *plen, char *error_msg, int error_msg_size,
                      const char *buf, size_t buf_len, int re_flags,
                      void *opaque)
@@ -2650,6 +2664,21 @@ uint8_t *lre_compile(int *plen, char *error_msg, int error_msg_size,
     if (register_count < 0) {
         re_parse_error(s, "too many imbricated quantifiers");
         goto error;
+    }
+
+    /* the filter of the start of a match, after REOP_match */
+    if (!is_sticky) {
+        const uint8_t *body = s->byte_code.buf + RE_HEADER_LEN + RE_START_LOOP_LEN;
+        size_t size = s->byte_code.size;
+        if (re_emit_start_filter(&s->byte_code, body, s->byte_code.buf + size,
+                                 s->is_unicode)) {
+            if (dbuf_error(&s->byte_code)) {
+                re_parse_out_of_memory(s);
+                goto error;
+            }
+            put_u16(s->byte_code.buf + RE_HEADER_FLAGS,
+                    lre_get_flags(s->byte_code.buf) | LRE_FLAG_START_FILTER);
+        }
     }
 
     s->byte_code.buf[RE_HEADER_CAPTURE_COUNT] = s->capture_count;
@@ -3404,6 +3433,187 @@ static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture,
 /* Return 1 if match, 0 if not match or < 0 if error (see LRE_RET_x). cindex is the
    starting position of the match and must be such as 0 <= cindex <=
    clen. */
+/* The start of a match. Without the sticky flag, the bytecode begins with a
+ * loop that tries the body at each position in turn (split_goto_first, any,
+ * goto). When the body begins with a character or a class, lre_exec looks for
+ * the next position where that character can match, with a table of the
+ * Latin-1 characters, and tries the body there only: a position it skips
+ * would fail at the body's first opcode. */
+typedef enum {
+    RE_START_ANY,        /* no filter: the bytecode's own loop */
+    RE_START_SET,        /* positions whose character is in the set */
+    RE_START_INPUT,      /* ^ without the m flag: the start of the input only */
+} REStartKind;
+
+typedef struct {
+    uint8_t set[256];    /* Latin-1 characters that can start a match */
+    uint8_t high;        /* code units >= 256: 0 none, 1 all, 2 only |exact| */
+    uint8_t single;      /* the set has one member, |exact| (< 256) */
+    uint32_t exact;
+} REStartFilter;
+
+
+
+static bool re_range_has(const uint8_t *ranges, int n, uint32_t c)
+{
+    for (int i = 0; i < n; i++) {
+        if (c >= get_u16(ranges + i * 4) && c <= get_u16(ranges + i * 4 + 2))
+            return true;
+    }
+    return false;
+}
+
+static REStartKind re_start_filter(const uint8_t *pc, const uint8_t *pc_end,
+                                   bool is_unicode, REStartFilter *f)
+{
+    uint32_t c, val;
+    int n, count;
+
+    /* the body after the loop: save_start 0 and the captures it opens */
+    while (pc < pc_end && *pc == REOP_save_start)
+        pc += 2;
+    if (pc >= pc_end)
+        return RE_START_ANY;
+    f->high = 1;
+    f->single = 0;
+    f->exact = 0;
+    switch (*pc) {
+    case REOP_char:
+        val = get_u16(pc + 1);
+        if (val >= 0xD800 && val <= 0xDFFF)
+            return RE_START_ANY;
+        for (c = 0; c < 256; c++)
+            f->set[c] = (c == val);
+        f->exact = val;
+        f->high = val >= 256 ? 2 : 0;
+        f->single = val < 256;
+        return RE_START_SET;
+    case REOP_char_i:
+        /* lre_canonicalize is cheap below 128 only: from 128 on every
+           character is a candidate, which costs nothing on ASCII text */
+        val = get_u16(pc + 1);
+        for (c = 0; c < 256; c++)
+            f->set[c] = c >= 128 || lre_canonicalize(c, is_unicode) == val;
+        return RE_START_SET; /* another character may fold to |val| */
+    case REOP_range:
+        n = get_u16(pc + 1);
+        memset(f->set, 0, sizeof(f->set));
+        for (int i = 0; i < n; i++) {
+            uint32_t low = get_u16(pc + 3 + i * 4), high = get_u16(pc + 3 + i * 4 + 2);
+            for (c = low; c <= high && c < 256; c++)
+                f->set[c] = 1;
+        }
+        f->high = get_u16(pc + 3 + (n - 1) * 4 + 2) >= 256;
+        count = 0;
+        for (c = 0; c < 256; c++)
+            count += f->set[c];
+        if (count == 0 && f->high == 0)
+            return RE_START_ANY; /* cannot match: the loop says so as well */
+        return RE_START_SET;
+    case REOP_range_i:
+        n = get_u16(pc + 1);
+        for (c = 0; c < 256; c++)
+            f->set[c] = c >= 128 || re_range_has(pc + 3, n, lre_canonicalize(c, is_unicode));
+        return RE_START_SET;
+    case REOP_line_start:
+        return RE_START_INPUT;
+    default:
+        return RE_START_ANY;
+    }
+}
+
+/* the next position from |p| whose code unit can start a match, or NULL;
+   |f| is the filter as the bytecode keeps it */
+static const uint8_t *re_start_next(const uint8_t *f, const uint8_t *p,
+                                    const uint8_t *end, int cbuf_type)
+{
+    const uint8_t *set = f + 8;
+    uint32_t exact = get_u32(f + 4), c;
+    int high = f[1];
+
+    if (cbuf_type == 0) {
+        if (f[2])
+            return memchr(p, exact, end - p);
+        for (; p < end; p++) {
+            c = *p;
+            if ((set[c >> 3] >> (c & 7)) & 1)
+                return p;
+        }
+        return NULL;
+    }
+    for (; p < end; p += 2) {
+        c = *(const uint16_t *)p;
+        if (c < 256 ? (set[c >> 3] >> (c & 7)) & 1 : high == 1 || (high == 2 && c == exact))
+            return p;
+    }
+    return NULL;
+}
+
+/* appends the filter for the body at |pc| to |bc|; false when the body does
+   not begin with a character, a class or ^ */
+static bool re_emit_start_filter(DynBuf *bc, const uint8_t *pc, const uint8_t *pc_end,
+                                 bool is_unicode)
+{
+    REStartFilter f;
+    REStartKind kind;
+    uint8_t buf[RE_START_FILTER_LEN];
+
+    kind = re_start_filter(pc, pc_end, is_unicode, &f);
+    if (kind == RE_START_ANY)
+        return false;
+    memset(buf, 0, sizeof(buf));
+    buf[0] = kind;
+    if (kind == RE_START_SET) {
+        buf[1] = f.high;
+        buf[2] = f.single;
+        put_u32(buf + 4, f.exact);
+        for (int c = 0; c < 256; c++) {
+            if (f.set[c])
+                buf[8 + (c >> 3)] |= 1 << (c & 7);
+        }
+    }
+    dbuf_put(bc, buf, sizeof(buf));
+    return true;
+}
+
+/* tries the body at each position that the filter allows, as the loop at the
+   start of the bytecode would, and returns as lre_exec_backtrack does */
+static intptr_t re_exec_filtered(REExecContext *s, uint8_t **capture,
+                                 const uint8_t *body, const uint8_t *cptr,
+                                 const uint8_t *f)
+{
+    REStartKind kind = f[0];
+    const uint8_t *end = s->cbuf_end;
+    intptr_t ret;
+    int i;
+
+    if (kind == RE_START_INPUT) {
+        if (cptr != s->cbuf)
+            return 0;
+        return lre_exec_backtrack(s, capture, body, cptr);
+    }
+    for (;;) {
+        cptr = re_start_next(f, cptr, end, s->cbuf_type);
+        if (!cptr)
+            return 0;
+        /* in unicode mode a match never starts inside a surrogate pair */
+        if (s->cbuf_type == 2 && cptr > s->cbuf &&
+            is_lo_surrogate(*(const uint16_t *)cptr) &&
+            is_hi_surrogate(((const uint16_t *)cptr)[-1])) {
+            cptr += 2;
+            continue;
+        }
+        for(i = 0; i < s->capture_count * 2; i++)
+            capture[i] = NULL;
+        ret = lre_exec_backtrack(s, capture, body, cptr);
+        if (ret != 0)
+            return ret;
+        if (lre_poll_timeout(s))
+            return LRE_RET_TIMEOUT;
+        cptr += 1 << (s->cbuf_type != 0);
+    }
+}
+
 int lre_exec(uint8_t **capture,
              const uint8_t *bc_buf, const uint8_t *cbuf, int cindex, int clen,
              int cbuf_type, void *opaque)
@@ -3437,7 +3647,15 @@ int lre_exec(uint8_t **capture,
         }
     }
 
-    ret = lre_exec_backtrack(s, capture, bc_buf + RE_HEADER_LEN, cptr);
+    if ((re_flags & LRE_FLAG_START_FILTER) &&
+        get_u32(bc_buf + RE_HEADER_BYTECODE_LEN) >= RE_START_LOOP_LEN + RE_START_FILTER_LEN) {
+        const uint8_t *bc = bc_buf + RE_HEADER_LEN;
+        uint32_t bc_len = get_u32(bc_buf + RE_HEADER_BYTECODE_LEN);
+        ret = re_exec_filtered(s, capture, bc + RE_START_LOOP_LEN, cptr,
+                               bc + bc_len - RE_START_FILTER_LEN);
+    } else {
+        ret = lre_exec_backtrack(s, capture, bc_buf + RE_HEADER_LEN, cptr);
+    }
 
     if (s->stack_buf != s->static_stack_buf)
         lre_realloc(s->opaque, s->stack_buf, 0);
