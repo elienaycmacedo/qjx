@@ -287,6 +287,14 @@ Tuxpo has three references:
 - The engine holds no JavaScript: `Array.fromAsync`, `Iterator.zip` and `Iterator.zipKeyed`, which
   QuickJS-ng writes in JavaScript and embeds as bytecode, are written in C, so the objects of
   `zig build static` are native code alone.
+- A `JSValue` is 8 bytes on 64-bit targets, as on 32-bit ones (NaN boxing): the top 16 bits hold
+  the tag and the low 48 bits an int32, a bool or a pointer, and a double is stored with its bits
+  moved so that it lands on no tag. The tag numbers differ from QuickJS-ng's, so a program that
+  links the objects of `zig build static` must be compiled again with this `quickjs.h`, and a
+  binding that copies the layout must follow it, or go through the functions of `qts_shim.c`.
+  The engine keeps its objects below 2^48, and an allocation that lands above fails as out of
+  memory. `-DJS_NAN_BOXING=0` builds the 16-byte value of QuickJS-ng, for comparison only, and
+  `-DJS_CHECK_PTR48=1` has `JS_MKPTR` stop the program on a pointer above 2^48.
 
 ## Tests
 
@@ -406,7 +414,7 @@ output/bin/qjts suites/bench/run.js --compare a.json     # ... and compare with 
 | `console` | `console.log`, and `console.Console`, which formats with `util.inspect` |
 | `startup` | starting the engine and quitting |
 | `transpile` | reading a 4000-line TypeScript file and a JSX file of 400 components |
-| `embed` | the C API, as a program in another language calls the engine (`output/bin/bench-embed`) |
+| `embed` | the C API, as a program in another language calls the engine, and the cost of each call through the shim of `source/export` (`output/bin/bench-embed`) |
 
 Each group runs in processes of its own. In the groups of `suites/bench/cases/`, each benchmark
 warms up and then runs in growing batches for half a second of CPU time (`--time` changes it; on

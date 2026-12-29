@@ -1,6 +1,6 @@
-/* The engine as a program in another language sees it: through the C API of quickjs.h, with the
- * sources of `zig build static` (quickjs.c, libregexp.c, libunicode.c, dtoa.c) and nothing of the
- * command line. Built by `zig build bench` as output/bin/bench-embed; run.js runs it. Each benchmark
+/* The engine as a program in another language sees it: through the C API of quickjs.h and the
+ * shim of source/export, with the sources of `zig build static` (quickjs.c, libregexp.c,
+ * libunicode.c, dtoa.c, qts_shim.c) and nothing of the command line. Built by `zig build bench` as output/bin/bench-embed; run.js runs it. Each benchmark
  * warms up, then runs in growing batches for MS milliseconds of CPU time (the first argument, 500 by
  * default; on Windows, of time), and prints the time of one call as "@bench " and JSON, as child.js does. */
 #include <stdio.h>
@@ -118,6 +118,50 @@ static void b_json(void)
     JS_FreeValue(ctx, v);
 }
 
+/* The shim of source/export (qts_*.c): what a binding in another language calls, one function
+   call per step, where C code gets the inline macros of quickjs.h. */
+JSValue qts_DupValue(JSContext *ctx, JSValueConst v);
+void qts_FreeValue(JSContext *ctx, JSValue v);
+int32_t qts_ValueGetTag(JSValueConst v);
+JSValue qts_NewFloat64(JSContext *ctx, double d);
+double qts_ValueGetFloat64(JSValueConst v);
+JSValue qts_NewInt32(JSContext *ctx, int32_t val);
+int32_t qts_ValueGetInt(JSValueConst v);
+
+static volatile double sink_d;
+static volatile int32_t sink_i;
+
+static void b_shim_dup_free(void)
+{
+    for (int i = 0; i < 1000; i++)
+        qts_FreeValue(ctx, qts_DupValue(ctx, obj));
+}
+
+static void b_shim_tags(void)
+{
+    JSValue v[4] = { obj, JS_NewInt32(ctx, 7), JS_NewFloat64(ctx, 0.5), JS_TRUE };
+    int32_t t = 0;
+    for (int i = 0; i < 1000; i++)
+        t += qts_ValueGetTag(v[i & 3]);
+    sink_i = t;
+}
+
+static void b_shim_doubles(void)
+{
+    double d = 0;
+    for (int i = 0; i < 1000; i++)
+        d = qts_ValueGetFloat64(qts_NewFloat64(ctx, d + 0.25));
+    sink_d = d;
+}
+
+static void b_shim_ints(void)
+{
+    int32_t n = 0;
+    for (int i = 0; i < 1000; i++)
+        n = qts_ValueGetInt(qts_NewInt32(ctx, n + 1));
+    sink_i = n;
+}
+
 static void measure(const char *name, void (*fn)(void), double per)
 {
     double t, spent = 0;
@@ -160,6 +204,10 @@ int main(int argc, char **argv)
     measure("set and get a property from C", b_properties, 1);
     measure("string to C and back", b_strings, 1);
     measure("parse and stringify JSON", b_json, 1);
+    measure("shim: dup and free an object", b_shim_dup_free, 1000);
+    measure("shim: read a tag", b_shim_tags, 1000);
+    measure("shim: a double in and out", b_shim_doubles, 1000);
+    measure("shim: an int in and out", b_shim_ints, 1000);
 
     JS_FreeValue(ctx, obj);
     JS_FreeValue(ctx, fn_loop);
