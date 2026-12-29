@@ -182,6 +182,7 @@ enum {
     JS_CLASS_ITERATOR_HELPER,   /* u.iterator_helper_data */
     JS_CLASS_ITERATOR_WRAP,     /* u.iterator_wrap_data */
     JS_CLASS_ITERATOR_ZIP,      /* u.iterator_zip_data */
+    JS_CLASS_ARRAY_FROM_ASYNC,  /* u.array_from_async_data */
     JS_CLASS_MAP_ITERATOR,      /* u.map_iterator_data */
     JS_CLASS_SET_ITERATOR,      /* u.map_iterator_data */
     JS_CLASS_ARRAY_ITERATOR,    /* u.array_iterator_data */
@@ -628,12 +629,7 @@ typedef enum {
     JS_AUTOINIT_ID_PROTOTYPE,
     JS_AUTOINIT_ID_MODULE_NS,
     JS_AUTOINIT_ID_PROP,
-    JS_AUTOINIT_ID_BYTECODE,
 } JSAutoInitIDEnum;
-
-enum {
-    JS_BUILTIN_ARRAY_FROMASYNC = 1,
-};
 
 /* must be large enough to have a negligible runtime cost and small
    enough to call the interrupt callback often. */
@@ -1302,6 +1298,7 @@ struct JSObject {
         struct JSIteratorHelperData *iterator_helper_data; /* JS_CLASS_ITERATOR_HELPER */
         struct JSIteratorWrapData *iterator_wrap_data; /* JS_CLASS_ITERATOR_WRAP */
         struct JSIteratorZipData *iterator_zip_data; /* JS_CLASS_ITERATOR_ZIP */
+        struct JSArrayFromAsyncData *array_from_async_data; /* JS_CLASS_ARRAY_FROM_ASYNC */
         struct JSProxyData *proxy_data; /* JS_CLASS_PROXY */
         struct JSPromiseData *promise_data; /* JS_CLASS_PROMISE */
         struct JSPromiseFunctionData *promise_function_data; /* JS_CLASS_PROMISE_RESOLVE_FUNCTION, JS_CLASS_PROMISE_REJECT_FUNCTION */
@@ -1535,6 +1532,9 @@ static void js_iterator_wrap_finalizer(JSRuntime *rt, JSValueConst val);
 static void js_iterator_zip_finalizer(JSRuntime *rt, JSValueConst val);
 static void js_iterator_zip_mark(JSRuntime *rt, JSValueConst val,
                                  JS_MarkFunc *mark_func);
+static void js_array_from_async_finalizer(JSRuntime *rt, JSValueConst val);
+static void js_array_from_async_mark(JSRuntime *rt, JSValueConst val,
+                                     JS_MarkFunc *mark_func);
 static void js_iterator_wrap_mark(JSRuntime *rt, JSValueConst val,
                                   JS_MarkFunc *mark_func);
 static void js_regexp_string_iterator_finalizer(JSRuntime *rt,
@@ -2455,6 +2455,7 @@ static JSClassShortDef const js_std_class_def[] = {
     { JS_ATOM_IteratorHelper, js_iterator_helper_finalizer, js_iterator_helper_mark }, /* JS_CLASS_ITERATOR_HELPER */
     { JS_ATOM_IteratorWrap, js_iterator_wrap_finalizer, js_iterator_wrap_mark }, /* JS_CLASS_ITERATOR_WRAP */
     { JS_ATOM_IteratorHelper, js_iterator_zip_finalizer, js_iterator_zip_mark }, /* JS_CLASS_ITERATOR_ZIP */
+    { JS_ATOM_Array, js_array_from_async_finalizer, js_array_from_async_mark }, /* JS_CLASS_ARRAY_FROM_ASYNC */
     { JS_ATOM_Map_Iterator, js_map_iterator_finalizer, js_map_iterator_mark }, /* JS_CLASS_MAP_ITERATOR */
     { JS_ATOM_Set_Iterator, js_map_iterator_finalizer, js_map_iterator_mark }, /* JS_CLASS_SET_ITERATOR */
     { JS_ATOM_Array_Iterator, js_array_iterator_finalizer, js_array_iterator_mark }, /* JS_CLASS_ARRAY_ITERATOR */
@@ -9908,106 +9909,6 @@ int JS_IsInstanceOf(JSContext *ctx, JSValueConst val, JSValueConst obj)
     return JS_OrdinaryIsInstanceOf(ctx, val, obj);
 }
 
-#include "builtin-array-fromasync.h"
-
-// like Function.prototype.call but monkey patch-proof
-static JSValue js_call_function(JSContext *ctx, JSValueConst this_val,
-                                int argc, JSValueConst *argv)
-{
-    return JS_Call(ctx, argv[1], argv[0], argc-2, argv+2);
-}
-
-// returns enumerable and non-enumerable strings *and* symbols
-static JSValue js_getOwnPropertyKeys(JSContext *ctx, JSValueConst this_val,
-                                     int argc, JSValueConst *argv)
-{
-    int flags = JS_GPN_STRING_MASK|JS_GPN_SYMBOL_MASK;
-    return JS_GetOwnPropertyNames2(ctx, argv[0], flags, JS_ITERATOR_KIND_KEY);
-}
-
-static JSValue js_hasOwnEnumProperty(JSContext *ctx, JSValueConst this_val,
-                                     int argc, JSValueConst *argv)
-{
-    JSObject *p;
-    JSAtom key;
-    int flags, res;
-
-    if (JS_TAG_OBJECT != JS_VALUE_GET_TAG(argv[0]))
-        return JS_ThrowTypeErrorNotAnObject(ctx);
-    p = JS_VALUE_GET_OBJ(argv[0]);
-    key = JS_ValueToAtomInternal(ctx, argv[1], JS_TO_STRING_NO_SIDE_EFFECTS);
-    if (key == JS_ATOM_NULL)
-        return JS_EXCEPTION;
-    res = JS_GetOwnPropertyFlagsInternal(ctx, &flags, p, key);
-    JS_FreeAtom(ctx, key);
-    if (res < 0)
-        return JS_EXCEPTION;
-    if (res > 0 && (flags & JS_PROP_ENUMERABLE))
-        return JS_TRUE;
-    return JS_FALSE;
-}
-
-// note: takes ownership of |argv|
-static JSValue js_bytecode_eval(JSContext *ctx, const uint8_t *bytecode,
-                                size_t len, int argc, JSValue *argv)
-{
-    JSValue obj, fun, result;
-    int i;
-
-    obj = JS_ReadObject(ctx, bytecode, len, JS_READ_OBJ_BYTECODE);
-    if (JS_IsException(obj))
-        return JS_EXCEPTION;
-    fun = JS_EvalFunction(ctx, obj);
-    if (JS_IsException(fun))
-        return JS_EXCEPTION;
-    assert(JS_IsFunction(ctx, fun));
-    result = JS_Call(ctx, fun, JS_UNDEFINED, argc, vc(argv));
-    for (i = 0; i < argc; i++)
-        JS_FreeValue(ctx, argv[i]);
-    JS_FreeValue(ctx, fun);
-    if (JS_SetPrototypeInternal(ctx, result, ctx->function_proto,
-                                /*throw_flag*/true) < 0) {
-        JS_FreeValue(ctx, result);
-        return JS_EXCEPTION;
-    }
-    return result;
-}
-
-static JSValue js_is_constructor(JSContext *ctx, JSValueConst this_val,
-                                 int argc, JSValueConst *argv)
-{
-    return js_bool(JS_IsConstructor(ctx, argv[0]));
-}
-
-static JSValue js_bytecode_autoinit(JSContext *ctx, JSObject *p, JSAtom atom,
-                                    void *opaque)
-{
-    switch ((uintptr_t)opaque) {
-    default:
-        abort();
-    case JS_BUILTIN_ARRAY_FROMASYNC:
-        {
-            JSValue argv[] = {
-                JS_NewCFunction(ctx, js_array_constructor, "Array", 0),
-                JS_NewCFunctionMagic(ctx, js_error_constructor, "TypeError",
-                                     1, JS_CFUNC_constructor_or_func_magic,
-                                     JS_TYPE_ERROR),
-                JS_AtomToValue(ctx, JS_ATOM_Symbol_asyncIterator),
-                JS_NewCFunctionMagic(ctx, js_object_defineProperty,
-                                     "Object.defineProperty", 3,
-                                     JS_CFUNC_generic_magic, 0),
-                JS_AtomToValue(ctx, JS_ATOM_Symbol_iterator),
-                JS_NewCFunction(ctx, js_call_function, "call", 2),
-                JS_NewCFunction(ctx, js_is_constructor, "isConstructor", 1),
-            };
-            return js_bytecode_eval(ctx, qjsc_builtin_array_fromasync,
-                                    sizeof(qjsc_builtin_array_fromasync),
-                                    countof(argv), argv);
-        }
-    }
-    return JS_UNDEFINED;
-}
-
 /* return the value associated to the autoinit property or an exception */
 typedef JSValue JSAutoInitFunc(JSContext *ctx, JSObject *p, JSAtom atom, void *opaque);
 
@@ -10015,7 +9916,6 @@ static JSAutoInitFunc *const js_autoinit_func_table[] = {
     js_instantiate_prototype, /* JS_AUTOINIT_ID_PROTOTYPE */
     js_module_ns_autoinit, /* JS_AUTOINIT_ID_MODULE_NS */
     JS_InstantiateFunctionListItem2, /* JS_AUTOINIT_ID_PROP */
-    js_bytecode_autoinit, /* JS_AUTOINIT_ID_BYTECODE */
 };
 
 /* warning: 'prs' is reallocated after it */
@@ -49015,9 +48915,431 @@ static JSValue JS_ArraySpeciesCreate(JSContext *ctx, JSValueConst obj,
     }
 }
 
+/* Array.fromAsync(): the steps of the async function it replaces, as a state
+ * machine. Each await is PromiseResolve and PerformPromiseThen with a pair of
+ * functions that hold the state object, as an async function's await is, so
+ * that the order of the promise jobs stays the same. */
+typedef enum {
+    JS_FROM_ASYNC_ITEM,      /* awaiting arrayLike[i] */
+    JS_FROM_ASYNC_MAPPED,    /* awaiting mapFn(value, i) of an array-like */
+    JS_FROM_ASYNC_NEXT,      /* awaiting next() of the iterator */
+    JS_FROM_ASYNC_ITER_MAPPED, /* awaiting mapFn(value, i) of an iterator */
+    JS_FROM_ASYNC_CLOSE,     /* awaiting return() after an abrupt completion */
+} JSFromAsyncStep;
+
+typedef struct JSArrayFromAsyncData {
+    JSValue resolving_funcs[2]; /* of the returned promise */
+    JSValue array_like;
+    JSValue map_fn;          /* JS_UNDEFINED without one */
+    JSValue this_arg;
+    JSValue result;
+    JSValue iter;            /* the async iterator, or JS_UNDEFINED */
+    JSValue next;
+    JSValue error;           /* the exception that return() was called for */
+    int64_t index;
+    int64_t length;          /* of an array-like */
+    uint8_t step;            /* JSFromAsyncStep */
+} JSArrayFromAsyncData;
+
+static void js_array_from_async_finalizer(JSRuntime *rt, JSValueConst val)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(val);
+    JSArrayFromAsyncData *s = p->u.array_from_async_data;
+    if (s) {
+        JS_FreeValueRT(rt, s->resolving_funcs[0]);
+        JS_FreeValueRT(rt, s->resolving_funcs[1]);
+        JS_FreeValueRT(rt, s->array_like);
+        JS_FreeValueRT(rt, s->map_fn);
+        JS_FreeValueRT(rt, s->this_arg);
+        JS_FreeValueRT(rt, s->result);
+        JS_FreeValueRT(rt, s->iter);
+        JS_FreeValueRT(rt, s->next);
+        JS_FreeValueRT(rt, s->error);
+        js_free_rt(rt, s);
+    }
+}
+
+static void js_array_from_async_mark(JSRuntime *rt, JSValueConst val,
+                                     JS_MarkFunc *mark_func)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(val);
+    JSArrayFromAsyncData *s = p->u.array_from_async_data;
+    if (s) {
+        JS_MarkValue(rt, s->resolving_funcs[0], mark_func);
+        JS_MarkValue(rt, s->resolving_funcs[1], mark_func);
+        JS_MarkValue(rt, s->array_like, mark_func);
+        JS_MarkValue(rt, s->map_fn, mark_func);
+        JS_MarkValue(rt, s->this_arg, mark_func);
+        JS_MarkValue(rt, s->result, mark_func);
+        JS_MarkValue(rt, s->iter, mark_func);
+        JS_MarkValue(rt, s->next, mark_func);
+        JS_MarkValue(rt, s->error, mark_func);
+    }
+}
+
+static JSValue js_array_from_async_resume(JSContext *ctx, JSValueConst this_val,
+                                          int argc, JSValueConst *argv,
+                                          int magic, JSValueConst *func_data);
+
+/* await |v| (consumed) for the next step; -1 on exception */
+static int js_array_from_async_await(JSContext *ctx, JSValueConst obj,
+                                     JSArrayFromAsyncData *s, int step, JSValue v)
+{
+    JSValue promise, funcs[2], undef[2] = { JS_UNDEFINED, JS_UNDEFINED };
+    int res;
+
+    promise = js_promise_resolve(ctx, ctx->promise_ctor, 1, vc(&v), 0);
+    JS_FreeValue(ctx, v);
+    if (JS_IsException(promise))
+        return -1;
+    funcs[0] = JS_NewCFunctionData(ctx, js_array_from_async_resume, 1, 0, 1, &obj);
+    funcs[1] = JS_NewCFunctionData(ctx, js_array_from_async_resume, 1, 1, 1, &obj);
+    if (JS_IsException(funcs[0]) || JS_IsException(funcs[1])) {
+        res = -1;
+    } else {
+        s->step = step;
+        res = perform_promise_then(ctx, promise, vc(funcs), vc(undef));
+    }
+    JS_FreeValue(ctx, funcs[0]);
+    JS_FreeValue(ctx, funcs[1]);
+    JS_FreeValue(ctx, promise);
+    return res;
+}
+
+/* settles the returned promise: resolved with |v| (consumed) or, with
+   is_reject, rejected with it */
+static void js_array_from_async_settle(JSContext *ctx, JSArrayFromAsyncData *s,
+                                       JSValue v, bool is_reject)
+{
+    JSValue ret;
+
+    ret = JS_Call(ctx, s->resolving_funcs[is_reject], JS_UNDEFINED, 1, vc(&v));
+    JS_FreeValue(ctx, v);
+    JS_FreeValue(ctx, ret);
+}
+
+/* mapFn.call(thisArg, value, index), or value itself without mapFn */
+static JSValue js_array_from_async_map(JSContext *ctx, JSArrayFromAsyncData *s,
+                                       JSValue value)
+{
+    JSValue args[2], ret;
+
+    args[0] = value;
+    args[1] = js_int64(s->index);
+    ret = JS_Call(ctx, s->map_fn, s->this_arg, 2, vc(args));
+    JS_FreeValue(ctx, value);
+    return ret;
+}
+
+/* result[index++] = value, as Object.defineProperty does it */
+static int js_array_from_async_add(JSContext *ctx, JSArrayFromAsyncData *s,
+                                   JSValue value)
+{
+    if (JS_DefinePropertyValueInt64(ctx, s->result, s->index, value,
+                                    JS_PROP_C_W_E | JS_PROP_THROW) < 0)
+        return -1;
+    s->index++;
+    return 0;
+}
+
+/* runs up to the next await or the end; the exception is the rejection */
+static int js_array_from_async_run(JSContext *ctx, JSValueConst obj,
+                                   JSArrayFromAsyncData *s)
+{
+    JSValue v;
+
+    if (JS_IsUndefined(s->iter)) {
+        if (s->index < s->length) {
+            v = JS_GetPropertyInt64(ctx, s->array_like, s->index);
+            if (JS_IsException(v))
+                return -1;
+            return js_array_from_async_await(ctx, obj, s, JS_FROM_ASYNC_ITEM, v);
+        }
+    } else {
+        v = JS_Call(ctx, s->next, s->iter, 0, NULL);
+        if (JS_IsException(v))
+            return -1;
+        return js_array_from_async_await(ctx, obj, s, JS_FROM_ASYNC_NEXT, v);
+    }
+    return 1; /* done */
+}
+
+/* the end: result.length = index, and the promise resolves with result */
+static int js_array_from_async_finish(JSContext *ctx, JSArrayFromAsyncData *s)
+{
+    if (JS_SetProperty(ctx, s->result, JS_ATOM_length, js_int64(s->index)) < 0)
+        return -1;
+    js_array_from_async_settle(ctx, s, js_dup(s->result), false);
+    return 0;
+}
+
+/* AsyncIteratorClose after the body threw: return() is awaited, and then
+   the promise rejects with the exception, whatever return() did */
+static void js_array_from_async_close(JSContext *ctx, JSValueConst obj,
+                                      JSArrayFromAsyncData *s)
+{
+    JSValue error, method, ret;
+
+    error = JS_GetException(ctx);
+    method = JS_GetProperty(ctx, s->iter, JS_ATOM_return);
+    if (JS_IsException(method)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        goto reject;
+    }
+    if (JS_IsUndefined(method) || JS_IsNull(method))
+        goto reject;
+    ret = JS_Call(ctx, method, s->iter, 0, NULL);
+    JS_FreeValue(ctx, method);
+    if (JS_IsException(ret)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        goto reject;
+    }
+    JS_FreeValue(ctx, s->error);
+    s->error = error;
+    if (js_array_from_async_await(ctx, obj, s, JS_FROM_ASYNC_CLOSE, ret) == 0)
+        return;
+    error = s->error;
+    s->error = JS_UNDEFINED;
+    JS_FreeValue(ctx, JS_GetException(ctx));
+reject:
+    js_array_from_async_settle(ctx, s, error, true);
+}
+
+static JSValue js_array_from_async_resume(JSContext *ctx, JSValueConst this_val,
+                                          int argc, JSValueConst *argv,
+                                          int magic, JSValueConst *func_data)
+{
+    JSValueConst obj = func_data[0];
+    JSArrayFromAsyncData *s = JS_GetOpaque(obj, JS_CLASS_ARRAY_FROM_ASYNC);
+    JSValue arg = argc > 0 ? js_dup(argv[0]) : JS_UNDEFINED, v;
+    bool is_reject = magic;
+    int res;
+
+    if (!s) {
+        JS_FreeValue(ctx, arg);
+        return JS_UNDEFINED;
+    }
+    switch (s->step) {
+    case JS_FROM_ASYNC_ITEM:
+        if (is_reject)
+            goto reject;
+        if (!JS_IsUndefined(s->map_fn)) {
+            v = js_array_from_async_map(ctx, s, arg);
+            if (JS_IsException(v))
+                goto fail;
+            if (js_array_from_async_await(ctx, obj, s, JS_FROM_ASYNC_MAPPED, v))
+                goto fail;
+            return JS_UNDEFINED;
+        }
+        goto add;
+    case JS_FROM_ASYNC_MAPPED:
+        if (is_reject)
+            goto reject;
+    add:
+        if (js_array_from_async_add(ctx, s, arg))
+            goto fail;
+        break;
+    case JS_FROM_ASYNC_NEXT:
+        if (is_reject)
+            goto reject;
+        if (!JS_IsObject(arg)) {
+            JS_FreeValue(ctx, arg);
+            JS_ThrowTypeErrorNotAnObject(ctx);
+            goto fail;
+        }
+        v = JS_GetProperty(ctx, arg, JS_ATOM_done);
+        if (JS_IsException(v)) {
+            JS_FreeValue(ctx, arg);
+            goto fail;
+        }
+        if (JS_ToBoolFree(ctx, v)) {
+            JS_FreeValue(ctx, arg);
+            if (js_array_from_async_finish(ctx, s))
+                goto fail;
+            return JS_UNDEFINED;
+        }
+        v = JS_GetProperty(ctx, arg, JS_ATOM_value);
+        JS_FreeValue(ctx, arg);
+        if (JS_IsException(v))
+            goto fail;
+        /* from here on an exception is the body's: the iterator is closed */
+        if (!JS_IsUndefined(s->map_fn)) {
+            v = js_array_from_async_map(ctx, s, v);
+            if (JS_IsException(v))
+                goto close;
+            if (js_array_from_async_await(ctx, obj, s, JS_FROM_ASYNC_ITER_MAPPED, v))
+                goto close;
+            return JS_UNDEFINED;
+        }
+        if (js_array_from_async_add(ctx, s, v))
+            goto close;
+        break;
+    case JS_FROM_ASYNC_ITER_MAPPED:
+        if (is_reject) {
+            JS_Throw(ctx, arg);
+            goto close;
+        }
+        if (js_array_from_async_add(ctx, s, arg))
+            goto close;
+        break;
+    case JS_FROM_ASYNC_CLOSE:
+        /* whatever return() gave, the body's exception wins */
+        JS_FreeValue(ctx, arg);
+        v = s->error;
+        s->error = JS_UNDEFINED;
+        js_array_from_async_settle(ctx, s, v, true);
+        return JS_UNDEFINED;
+    }
+    res = js_array_from_async_run(ctx, obj, s);
+    if (res < 0)
+        goto fail;
+    if (res > 0 && js_array_from_async_finish(ctx, s))
+        goto fail;
+    return JS_UNDEFINED;
+close:
+    js_array_from_async_close(ctx, obj, s);
+    return JS_UNDEFINED;
+reject:
+    js_array_from_async_settle(ctx, s, arg, true);
+    return JS_UNDEFINED;
+fail:
+    if (JS_IsUncatchableError(ctx->rt->current_exception))
+        return JS_EXCEPTION;
+    js_array_from_async_settle(ctx, s, JS_GetException(ctx), true);
+    return JS_UNDEFINED;
+}
+
+static JSValue js_array_fromAsync(JSContext *ctx, JSValueConst this_val,
+                                  int argc, JSValueConst *argv)
+{
+    JSValueConst array_like = argv[0];
+    JSValueConst map_fn = argc > 1 ? argv[1] : JS_UNDEFINED;
+    JSValueConst this_arg = argc > 2 ? argv[2] : JS_UNDEFINED;
+    JSValue promise, obj, method, iter, v;
+    JSArrayFromAsyncData *s;
+    bool is_async;
+    double d;
+    int res;
+
+    obj = JS_NewObjectProtoClass(ctx, JS_NULL, JS_CLASS_ARRAY_FROM_ASYNC);
+    if (JS_IsException(obj))
+        return JS_EXCEPTION;
+    s = js_mallocz(ctx, sizeof(*s));
+    if (!s) {
+        JS_FreeValue(ctx, obj);
+        return JS_EXCEPTION;
+    }
+    s->resolving_funcs[0] = JS_UNDEFINED;
+    s->resolving_funcs[1] = JS_UNDEFINED;
+    s->array_like = js_dup(array_like);
+    s->map_fn = JS_UNDEFINED;
+    s->this_arg = js_dup(this_arg);
+    s->result = JS_UNDEFINED;
+    s->iter = JS_UNDEFINED;
+    s->next = JS_UNDEFINED;
+    s->error = JS_UNDEFINED;
+    JS_SetOpaqueInternal(obj, s);
+    promise = JS_NewPromiseCapability(ctx, s->resolving_funcs);
+    if (JS_IsException(promise)) {
+        JS_FreeValue(ctx, obj);
+        return JS_EXCEPTION;
+    }
+
+    /* the steps up to the first await, which reject the promise when they throw */
+    if (!JS_IsUndefined(map_fn)) {
+        if (!JS_IsFunction(ctx, map_fn)) {
+            JS_ThrowTypeError(ctx, "not a function");
+            goto fail;
+        }
+        s->map_fn = js_dup(map_fn);
+    }
+    is_async = true;
+    method = JS_GetProperty(ctx, array_like, JS_ATOM_Symbol_asyncIterator);
+    if (JS_IsException(method))
+        goto fail;
+    if (JS_IsUndefined(method) || JS_IsNull(method)) {
+        is_async = false;
+        method = JS_GetProperty(ctx, array_like, JS_ATOM_Symbol_iterator);
+        if (JS_IsException(method))
+            goto fail;
+    }
+    if (JS_IsUndefined(method) || JS_IsNull(method)) {
+        /* an array-like */
+        v = JS_GetProperty(ctx, array_like, JS_ATOM_length);
+        if (JS_IsException(v))
+            goto fail;
+        v = JS_ToNumberFree(ctx, v);
+        if (JS_IsException(v))
+            goto fail;
+        JS_ToFloat64Free(ctx, &d, v);
+        if (d > 0)
+            d = d < MAX_SAFE_INTEGER ? trunc(d) : MAX_SAFE_INTEGER;
+        else
+            d = 0; /* and NaN */
+        s->length = (int64_t)d;
+        v = js_number(d);
+        if (JS_IsConstructor(ctx, this_val))
+            s->result = JS_CallConstructor(ctx, this_val, 1, vc(&v));
+        else
+            s->result = js_array_constructor(ctx, JS_UNDEFINED, 1, vc(&v));
+        JS_FreeValue(ctx, v);
+        if (JS_IsException(s->result))
+            goto fail;
+    } else {
+        iter = JS_Call(ctx, method, array_like, 0, NULL);
+        JS_FreeValue(ctx, method);
+        if (JS_IsException(iter))
+            goto fail;
+        if (!JS_IsObject(iter)) {
+            JS_FreeValue(ctx, iter);
+            JS_ThrowTypeError(ctx, "not an object");
+            goto fail;
+        }
+        if (JS_IsConstructor(ctx, this_val))
+            s->result = JS_CallConstructor(ctx, this_val, 0, NULL);
+        else
+            s->result = js_array_constructor(ctx, JS_UNDEFINED, 0, NULL);
+        if (JS_IsException(s->result)) {
+            JS_FreeValue(ctx, iter);
+            goto fail;
+        }
+        /* for await: a sync iterator is wrapped, then next is read once */
+        if (!is_async) {
+            v = JS_CreateAsyncFromSyncIterator(ctx, iter);
+            JS_FreeValue(ctx, iter);
+            if (JS_IsException(v))
+                goto fail;
+            iter = v;
+        }
+        s->next = JS_GetProperty(ctx, iter, JS_ATOM_next);
+        s->iter = iter;
+        if (JS_IsException(s->next)) {
+            s->next = JS_UNDEFINED;
+            goto fail;
+        }
+    }
+    res = js_array_from_async_run(ctx, obj, s);
+    if (res < 0)
+        goto fail;
+    if (res > 0 && js_array_from_async_finish(ctx, s))
+        goto fail;
+    JS_FreeValue(ctx, obj);
+    return promise;
+fail:
+    if (JS_IsUncatchableError(ctx->rt->current_exception)) {
+        JS_FreeValue(ctx, promise);
+        JS_FreeValue(ctx, obj);
+        return JS_EXCEPTION;
+    }
+    js_array_from_async_settle(ctx, s, JS_GetException(ctx), true);
+    JS_FreeValue(ctx, obj);
+    return promise;
+}
+
 static const JSCFunctionListEntry js_array_funcs[] = {
     JS_CFUNC_DEF(&builtin[JS_ATOM_isArray], 1, js_array_isArray ),
     JS_CFUNC_DEF(&builtin[JS_ATOM_from], 1, js_array_from ),
+    JS_CFUNC_DEF(&builtin[JS_ATOM_fromAsync], 1, js_array_fromAsync ),
     JS_CFUNC_DEF(&builtin[JS_ATOM_of], 0, js_array_of ),
     JS_CGETSET_DEF(&builtin[JS_ATOM_Symbol_species], js_get_this, NULL ),
 };
@@ -66154,10 +66476,6 @@ int JS_AddIntrinsicBaseObjects(JSContext *ctx)
     if (JS_IsException(obj1))
         return -1;
     ctx->array_ctor = obj1;
-    JS_DefineAutoInitProperty(ctx, obj1, JS_ATOM_fromAsync,
-                              JS_AUTOINIT_ID_BYTECODE,
-                              (void *)(uintptr_t)JS_BUILTIN_ARRAY_FROMASYNC,
-                              JS_PROP_WRITABLE|JS_PROP_CONFIGURABLE);
 
     /* needed to initialize arguments[Symbol.iterator] */
     ctx->array_proto_values =

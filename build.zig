@@ -4,7 +4,7 @@
 //!   zig build -Dicu=vendor/icu/source         also qjx, with Intl (ICU 79.1, see vendor/README.md)
 //!   zig build suites                          api-test and run-test262, for suites/
 //!   zig build suites -Dicu=vendor/icu/source  run-test262 with Intl and Temporal, for all of test262
-//!   zig build qjsc                            qjsc, which makes source/engine/builtin-*.h
+//!   zig build qjsc                            qjsc, quickjs-ng's compiler of JavaScript to bytecode or C
 //!   zig build static                          the engine as objects, to link into other programs
 //!   zig build bench                           bench-embed, the C API benchmark of suites/bench/
 //!
@@ -67,7 +67,7 @@ pub fn build(b: *std.Build) void {
         put(b, out, full);
     }
 
-    // The engine tests and the tool that makes the builtin-*.h files, for this machine.
+    // The engine tests and qjsc, for this machine.
     const suites = b.step("suites", "Build api-test and run-test262 into binary/");
     const suites_out = b.addUpdateSourceFiles();
     suites.dependOn(&suites_out.step);
