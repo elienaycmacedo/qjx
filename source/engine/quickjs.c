@@ -996,6 +996,11 @@ typedef struct JSFunctionBytecode {
     struct JSSourceText *text; /* for the error messages, may be NULL */
     struct JSModuleDef *module; /* counted; only if it uses import.meta */
     JSValue script_owner; /* an object, or not used: see JS_SetScriptOwner() */
+    /* Inline caches of get_field, get_field2 and put_field: one byte per byte of byte_code_buf,
+       read at the offset just past the instruction. It holds 1 + the index in the shape of the
+       property that the instruction last found on the object itself, 255 if the object itself
+       did not have it, or 0. Allocated on the first miss; see find_own_property_ic(). */
+    uint8_t *ic;
 } JSFunctionBytecode;
 
 typedef struct JSSourceText JSSourceText;
@@ -7538,7 +7543,7 @@ static inline JSShapeProperty *find_own_property1(JSObject *p, JSAtom atom)
     return NULL;
 }
 
-static inline JSShapeProperty *find_own_property(JSProperty **ppr,
+static inline __attribute__((always_inline)) JSShapeProperty *find_own_property(JSProperty **ppr,
                                                  JSObject *p,
                                                  JSAtom atom)
 {
@@ -7560,6 +7565,59 @@ static inline JSShapeProperty *find_own_property(JSProperty **ppr,
     }
     *ppr = NULL;
     return NULL;
+}
+
+/* find_own_property with an inline cache. The cache only guesses an index: a guess is used when
+   the shape has a property there with the same atom, which holds whatever the shape is, so the
+   cache needs no invalidation when shapes change or are freed. Objects of the same layout
+   share the index, so a site that sees several shapes still hits. The miss path stays out of
+   line, so that the interpreter keeps only the few instructions of a hit. */
+static no_inline JSShapeProperty *find_own_property_ic_miss(JSContext *ctx,
+                                                            JSFunctionBytecode *b,
+                                                            size_t off,
+                                                            JSProperty **ppr,
+                                                            JSObject *p, JSAtom atom)
+{
+    JSShapeProperty *pr;
+    uint8_t *ic = b->ic;
+    unsigned g;
+
+    if (!ic) {
+        /* no cache if out of memory: the lookup below still works */
+        ic = b->ic = js_mallocz_rt(ctx->rt, b->byte_code_len + 1);
+    }
+    pr = find_own_property(ppr, p, atom);
+    if (ic) {
+        /* 255: the object itself did not have it (a method on the prototype, as a rule) */
+        g = pr ? pr - get_shape_prop(p->shape) : 254;
+        ic[off] = g < 254 ? g + 1 : 255;
+    }
+    return pr;
+}
+
+static inline JSShapeProperty *find_own_property_ic(JSContext *ctx,
+                                                    JSFunctionBytecode *b,
+                                                    const uint8_t *pc,
+                                                    JSProperty **ppr,
+                                                    JSObject *p, JSAtom atom)
+{
+    JSShape *sh = p->shape;
+    size_t off = pc - b->byte_code_buf;
+    unsigned g;
+
+    if (likely(b->ic)) {
+        g = b->ic[off];
+        if (likely(g - 1 < (unsigned)sh->prop_count)) {
+            JSShapeProperty *pr = &get_shape_prop(sh)[g - 1];
+            if (likely(pr->atom == atom)) {
+                *ppr = &p->prop[g - 1];
+                return pr;
+            }
+        }
+        if (g == 255)
+            return find_own_property(ppr, p, atom);
+    }
+    return find_own_property_ic_miss(ctx, b, off, ppr, p, atom);
 }
 
 // releases the reference an open var_ref holds on its coroutine
@@ -21117,8 +21175,8 @@ static JSValue js_call_frame(JSContext *caller_ctx, JSValueConst func_obj,
                 obj = sp[-1];
                 if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT)) {
                     p = JS_VALUE_GET_OBJ(obj);
+                    prs = find_own_property_ic(ctx, b, pc, &pr, p, atom);
                     for(;;) {
-                        prs = find_own_property(&pr, p, atom);
                         if (prs) {
                             /* found */
                             if (unlikely(prs->flags & JS_PROP_TMASK))
@@ -21138,6 +21196,7 @@ static JSValue js_call_frame(JSContext *caller_ctx, JSValueConst func_obj,
                             val = JS_UNDEFINED;
                             break;
                         }
+                        prs = find_own_property(&pr, p, atom);
                     }
                 } else {
                 get_field_slow_path:
@@ -21165,8 +21224,8 @@ static JSValue js_call_frame(JSContext *caller_ctx, JSValueConst func_obj,
                 obj = sp[-1];
                 if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT)) {
                     p = JS_VALUE_GET_OBJ(obj);
+                    prs = find_own_property_ic(ctx, b, pc, &pr, p, atom);
                     for(;;) {
-                        prs = find_own_property(&pr, p, atom);
                         if (prs) {
                             /* found */
                             if (unlikely(prs->flags & JS_PROP_TMASK))
@@ -21186,6 +21245,7 @@ static JSValue js_call_frame(JSContext *caller_ctx, JSValueConst func_obj,
                             val = JS_UNDEFINED;
                             break;
                         }
+                        prs = find_own_property(&pr, p, atom);
                     }
                 } else {
                 get_field2_slow_path:
@@ -21213,7 +21273,7 @@ static JSValue js_call_frame(JSContext *caller_ctx, JSValueConst func_obj,
                 obj = sp[-2];
                 if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT)) {
                     p = JS_VALUE_GET_OBJ(obj);
-                    prs = find_own_property(&pr, p, atom);
+                    prs = find_own_property_ic(ctx, b, pc, &pr, p, atom);
                     if (!prs)
                         goto put_field_slow_path;
                     if (likely((prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE |
@@ -42196,6 +42256,7 @@ static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
     js_free_rt(rt, b->pc2line_buf);
     js_free_rt(rt, b->source);
     js_free_source_text(rt, b->text);
+    js_free_rt(rt, b->ic);
 
     remove_gc_object(&b->header);
     if (rt->gc_phase == JS_GC_PHASE_REMOVE_CYCLES && JS_REF_COUNT(b) != 0) {

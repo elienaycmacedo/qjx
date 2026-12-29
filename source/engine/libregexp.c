@@ -3463,63 +3463,120 @@ static bool re_range_has(const uint8_t *ranges, int n, uint32_t c)
     return false;
 }
 
+/* Adds to |f| the code units that can start a match of the code at |pc|, and
+   returns false when any code unit can (or the code is not understood). It
+   steps over what matches no character (captures, \b and \B) and takes both
+   ways of an alternation or an optional part, so /\b(?:dolor|tempor)\b/
+   starts only at d or t. |depth| bounds the gotos and splits it follows. */
+static bool re_start_union(const uint8_t *pc, const uint8_t *pc_end,
+                           bool is_unicode, REStartFilter *f, int depth)
+{
+    uint32_t c, val;
+    int n;
+
+    for (;;) {
+        if (pc >= pc_end || depth > 32)
+            return false;
+        switch (*pc) {
+        case REOP_save_start:
+        case REOP_save_end:
+            pc += 2;
+            break;
+        case REOP_save_reset:
+            pc += 3;
+            break;
+        case REOP_word_boundary:
+        case REOP_word_boundary_i:
+        case REOP_not_word_boundary:
+        case REOP_not_word_boundary_i:
+            pc += 1;
+            break;
+        case REOP_goto:
+            pc += 5 + (int32_t)get_u32(pc + 1);
+            depth++;
+            break;
+        case REOP_split_goto_first:
+        case REOP_split_next_first:
+            if (!re_start_union(pc + 5 + (int32_t)get_u32(pc + 1), pc_end,
+                                is_unicode, f, depth + 1))
+                return false;
+            pc += 5;
+            depth++;
+            break;
+        case REOP_char:
+            val = get_u16(pc + 1);
+            if (val >= 0xD800 && val <= 0xDFFF)
+                return false;
+            if (val < 256) {
+                f->set[val] = 1;
+            } else if (f->high == 0) {
+                f->high = 2;
+                f->exact = val;
+            } else if (f->high == 2 && f->exact != val) {
+                f->high = 1;
+            }
+            return true;
+        case REOP_char_i:
+            /* lre_canonicalize is cheap below 128 only: from 128 on every
+               character is a candidate, which costs nothing on ASCII text */
+            val = get_u16(pc + 1);
+            for (c = 0; c < 256; c++)
+                f->set[c] |= c >= 128 || lre_canonicalize(c, is_unicode) == val;
+            f->high = 1; /* another character may fold to |val| */
+            return true;
+        case REOP_range:
+            n = get_u16(pc + 1);
+            for (int i = 0; i < n; i++) {
+                uint32_t low = get_u16(pc + 3 + i * 4), high = get_u16(pc + 3 + i * 4 + 2);
+                for (c = low; c <= high && c < 256; c++)
+                    f->set[c] = 1;
+            }
+            if (n > 0 && get_u16(pc + 3 + (n - 1) * 4 + 2) >= 256)
+                f->high = 1;
+            return true;
+        case REOP_range_i:
+            n = get_u16(pc + 1);
+            for (c = 0; c < 256; c++)
+                f->set[c] |= c >= 128 || re_range_has(pc + 3, n, lre_canonicalize(c, is_unicode));
+            f->high = 1;
+            return true;
+        default:
+            return false;
+        }
+    }
+}
+
 static REStartKind re_start_filter(const uint8_t *pc, const uint8_t *pc_end,
                                    bool is_unicode, REStartFilter *f)
 {
-    uint32_t c, val;
-    int n, count;
+    uint32_t c;
+    int count;
 
     /* the body after the loop: save_start 0 and the captures it opens */
     while (pc < pc_end && *pc == REOP_save_start)
         pc += 2;
     if (pc >= pc_end)
         return RE_START_ANY;
-    f->high = 1;
+    if (*pc == REOP_line_start)
+        return RE_START_INPUT;
+    memset(f->set, 0, sizeof(f->set));
+    f->high = 0;
     f->single = 0;
     f->exact = 0;
-    switch (*pc) {
-    case REOP_char:
-        val = get_u16(pc + 1);
-        if (val >= 0xD800 && val <= 0xDFFF)
-            return RE_START_ANY;
-        for (c = 0; c < 256; c++)
-            f->set[c] = (c == val);
-        f->exact = val;
-        f->high = val >= 256 ? 2 : 0;
-        f->single = val < 256;
-        return RE_START_SET;
-    case REOP_char_i:
-        /* lre_canonicalize is cheap below 128 only: from 128 on every
-           character is a candidate, which costs nothing on ASCII text */
-        val = get_u16(pc + 1);
-        for (c = 0; c < 256; c++)
-            f->set[c] = c >= 128 || lre_canonicalize(c, is_unicode) == val;
-        return RE_START_SET; /* another character may fold to |val| */
-    case REOP_range:
-        n = get_u16(pc + 1);
-        memset(f->set, 0, sizeof(f->set));
-        for (int i = 0; i < n; i++) {
-            uint32_t low = get_u16(pc + 3 + i * 4), high = get_u16(pc + 3 + i * 4 + 2);
-            for (c = low; c <= high && c < 256; c++)
-                f->set[c] = 1;
-        }
-        f->high = get_u16(pc + 3 + (n - 1) * 4 + 2) >= 256;
-        count = 0;
-        for (c = 0; c < 256; c++)
-            count += f->set[c];
-        if (count == 0 && f->high == 0)
-            return RE_START_ANY; /* cannot match: the loop says so as well */
-        return RE_START_SET;
-    case REOP_range_i:
-        n = get_u16(pc + 1);
-        for (c = 0; c < 256; c++)
-            f->set[c] = c >= 128 || re_range_has(pc + 3, n, lre_canonicalize(c, is_unicode));
-        return RE_START_SET;
-    case REOP_line_start:
-        return RE_START_INPUT;
-    default:
+    if (!re_start_union(pc, pc_end, is_unicode, f, 0))
         return RE_START_ANY;
+    count = 0;
+    for (c = 0; c < 256; c++)
+        count += f->set[c];
+    if (count == 0 && f->high == 0)
+        return RE_START_ANY; /* cannot match: the loop says so as well */
+    if (count == 1 && f->high == 0) {
+        for (c = 0; !f->set[c]; c++)
+            ;
+        f->single = 1;
+        f->exact = c;
     }
+    return RE_START_SET;
 }
 
 /* the next position from |p| whose code unit can start a match, or NULL;
