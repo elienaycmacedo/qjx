@@ -6,8 +6,8 @@
 //
 // Steps: cli, typescript, engine, static, test262 (the default: all five), and bench, which runs
 // only when asked. Every step runs even when an earlier one fails. The log,
-// output/log/test-<os>.log, starts with the commit and a summary, and the output of each step
-// follows; the exit code is 1 when a step failed.
+// output/log/test-<os>.log (bench-<os>.log for a run of bench alone), starts with the commit and
+// a summary, and the output of each step follows; the exit code is 1 when a step failed.
 //
 // bench builds another commit (TUXPO_BENCH_BASE, origin/main by default) in output/tmp/bench-base,
 // runs suites/bench/run.js on both builds in the same rounds, and keeps the results in
@@ -185,7 +185,8 @@ const log = [
   ...details,
   "",
 ].join("\n");
-const path = join(logs, `test-${OS}.log`), f = std.open(path, "w");
+// a run of bench alone keeps its own log, so that it does not replace the log of the suites
+const path = join(logs, `${steps.length && steps.every(s => s === "bench") ? "bench" : "test"}-${OS}.log`), f = std.open(path, "w");
 f.puts(log);
 f.close();
 std.out.puts(`\n${summary.join("\n")}\n\nLog: ${path}\n`);

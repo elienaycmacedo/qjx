@@ -419,7 +419,8 @@ programs while it runs; a whole run takes some minutes.
 `./build.sh test -- bench` (or `build.bat test -- bench`) does it all against `origin/main` (or
 the commit in `TUXPO_BENCH_BASE`): it builds this tree, and that commit in
 `output/tmp/bench-base`, runs both in the same rounds and keeps the results in
-`output/log/bench-linux.json` or `output/log/bench-windows.json`. The step is not part of the
+`output/log/bench-linux.json` or `output/log/bench-windows.json`, with its log beside them in
+`bench-linux.log` or `bench-windows.log`, so that the log of the suites stays. The step is not part of the
 default run, nor of the CI, whose machines are too noisy to measure on.
 
 ## Credits
