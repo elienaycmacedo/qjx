@@ -1011,6 +1011,9 @@ typedef struct JSFunctionBytecode {
     /* the shape of the objects that new creates for this function last time: empty, with the
        prototype of the function then as its prototype; counted */
     JSShape *ctor_shape;
+    /* the most properties that an object had when this function returned it to new (up to
+       32): the room for properties that new gives the next ones */
+    uint8_t ctor_prop_room;
 } JSFunctionBytecode;
 
 /* Property cache of a get_field, get_field2, put_field or define_field site, for the cases
@@ -1308,6 +1311,7 @@ struct JSObject {
     uint8_t tmp_mark : 1; /* used in JS_WriteObjectRec() */
     uint8_t is_HTMLDDA : 1; /* specific annex B IsHtmlDDA behavior */
     uint16_t class_id; /* see JS_CLASS_x */
+    uint8_t inline_prop_size; /* properties room in the block of the object */
     /* byte offsets: 16/24 */
     JSShape *shape; /* prototype and property names + flag */
     JSProperty *prop; /* array of properties */
@@ -6570,19 +6574,19 @@ static inline JSProperty *js_object_inline_prop(JSObject *p)
 }
 
 /* p->prop resized from old_size to new_size properties, or NULL if out of memory (p->prop is
-   then unchanged). The array allocated with the object is never resized: a larger one is
-   allocated apart, and a smaller one keeps it. */
+   then unchanged). The array allocated with the object is never resized: a larger one than
+   its room is allocated apart, and a smaller one keeps it. */
 static JSProperty *js_realloc_prop(JSContext *ctx, JSObject *p, uint32_t old_size,
                                    uint32_t new_size)
 {
     JSProperty *np;
 
     if (p->prop == js_object_inline_prop(p)) {
-        if (new_size <= old_size)
+        if (new_size <= p->inline_prop_size)
             return p->prop;
         np = js_malloc(ctx, sizeof(np[0]) * new_size);
         if (np)
-            memcpy(np, p->prop, sizeof(np[0]) * old_size);
+            memcpy(np, p->prop, sizeof(np[0]) * min_uint32(old_size, new_size));
         return np;
     }
     return js_realloc(ctx, p->prop, sizeof(np[0]) * new_size);
@@ -6878,17 +6882,23 @@ static __maybe_unused void JS_DumpShapes(JSRuntime *rt)
 
 /* 'props[]' is used to initialized the object properties. The number
    of elements depends on the shape. */
-static JSValue JS_NewObjectFromShape(JSContext *ctx, JSShape *sh, JSClassID class_id,
-                                     JSProperty *props)
+/* the same with room for room properties at least in the block of the object, so that the
+   object can grow that much without allocating them apart */
+static JSValue JS_NewObjectFromShape2(JSContext *ctx, JSShape *sh, JSClassID class_id,
+                                      JSProperty *props, uint32_t room)
 {
     JSObject *p;
     int i;
 
-    js_trigger_gc(ctx->rt, sizeof(JSObject) + sizeof(JSProperty) * sh->prop_size);
+    room = max_uint32(room, sh->prop_size);
+    if (room > 255)
+        room = sh->prop_size;
+    js_trigger_gc(ctx->rt, sizeof(JSObject) + sizeof(JSProperty) * room);
     /* one block for the object and its properties */
-    p = js_malloc(ctx, sizeof(JSObject) + sizeof(JSProperty) * sh->prop_size);
+    p = js_malloc(ctx, sizeof(JSObject) + sizeof(JSProperty) * room);
     if (unlikely(!p))
         goto fail;
+    p->inline_prop_size = room <= 255 ? room : 0;
     p->class_id = class_id;
     p->extensible = true;
     p->free_mark = 0;
@@ -6998,6 +7008,12 @@ static JSValue JS_NewObjectFromShape(JSContext *ctx, JSShape *sh, JSClassID clas
             p->prop[i] = props[i];
     }
     return JS_MKPTR(JS_TAG_OBJECT, p);
+}
+
+static JSValue JS_NewObjectFromShape(JSContext *ctx, JSShape *sh, JSClassID class_id,
+                                     JSProperty *props)
+{
+    return JS_NewObjectFromShape2(ctx, sh, class_id, props, 0);
 }
 
 /* WARNING: proto must be an object or JS_NULL */
@@ -23254,7 +23270,8 @@ static JSValue JS_CallConstructorInternal(JSContext *ctx,
                 js_free_shape_null(ctx->rt, b->ctor_shape);
                 b->ctor_shape = sh;
             }
-            obj = JS_NewObjectFromShape(ctx, js_dup_shape(sh), JS_CLASS_OBJECT, NULL);
+            obj = JS_NewObjectFromShape2(ctx, js_dup_shape(sh), JS_CLASS_OBJECT, NULL,
+                                         b->ctor_prop_room);
         } else {
             obj = js_create_from_ctor(ctx, new_target, JS_CLASS_OBJECT);
         }
@@ -23266,6 +23283,9 @@ static JSValue JS_CallConstructorInternal(JSContext *ctx,
             JS_FreeValue(ctx, obj);
             return ret;
         } else {
+            uint32_t n = JS_VALUE_GET_OBJ(obj)->shape->prop_count;
+            if (unlikely(n > b->ctor_prop_room))
+                b->ctor_prop_room = min_uint32(n, 32);
             JS_FreeValue(ctx, ret);
             return obj;
         }
