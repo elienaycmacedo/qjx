@@ -100,7 +100,7 @@ pub fn build(b: *std.Build) void {
     const bench_out = b.addUpdateSourceFiles();
     bench.dependOn(&bench_out.step);
     const bm = module(b, target);
-    bm.addCSourceFiles(.{ .files = &core ++ [_][]const u8{"suites/bench/embed.c"}, .flags = flags });
+    bm.addCSourceFiles(.{ .files = &core ++ [_][]const u8{ "suites/bench/embed.c", "source/export/qts_shim.c" }, .flags = flags });
     includes(b, bm);
     bm.addCMacro("CONFIG_VERSION", version);
     const embed = b.addExecutable(.{ .name = "bench-embed", .root_module = bm });
@@ -115,7 +115,10 @@ pub fn build(b: *std.Build) void {
     // as quickjs-ng's own tests expect; run-test262 has Intl and Temporal, as qjtx has, so that
     // test262 runs whole.
     const tools_out = b.addUpdateSourceFiles();
-    put(b, tools_out, helper(b, "api-test", "suites/engine/api-test.c", host, host_flags, version));
+    // api-test runs with the 48-bit pointer check of quickjs.h on, in the engine and in the test.
+    const api_test = helper(b, "api-test", "suites/engine/api-test.c", host, host_flags, version);
+    api_test.root_module.addCMacro("JS_CHECK_PTR48", "1");
+    put(b, tools_out, api_test);
     put(b, tools_out, helper(b, "run-test262-core", "suites/test262/run-test262.c", host, host_flags, version));
     const t262 = helper(b, "run-test262", "suites/test262/run-test262.c", host, host_flags, version);
     t262.root_module.addCSourceFiles(.{ .files = &[_][]const u8{"source/chrono/quicktemporal.c"}, .flags = host_flags });

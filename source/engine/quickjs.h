@@ -169,20 +169,22 @@ typedef uint32_t JSAtom;
    - string contents is either pure ASCII or is UTF-8 encoded.
  */
 
-/* Overridable purely for testing purposes; don't touch. */
+/* Tuxpo: a JSValue is 8 bytes on every target (NaN boxing). On 64-bit targets the payload of a
+   pointer is its low 48 bits, so every pointer that goes inside a JSValue must fit in 48 bits.
+   -DJS_NAN_BOXING=0 builds the 16-byte JSValue of QuickJS-ng instead, for comparison only. */
 #ifndef JS_NAN_BOXING
-#if INTPTR_MAX < INT64_MAX
-#define JS_NAN_BOXING 1 /* Use NAN boxing for 32bit builds. */
-#endif
+#define JS_NAN_BOXING 1
 #endif
 
 enum {
-    /* all tags with a reference count are negative */
-    JS_TAG_FIRST       = -9, /* first negative tag */
-    JS_TAG_BIG_INT     = -9,
-    JS_TAG_SYMBOL      = -8,
-    JS_TAG_STRING      = -7,
-    JS_TAG_STRING_ROPE = -6,
+    /* all tags with a reference count are negative. With NaN boxing on 64-bit targets the tags
+       from JS_TAG_FIRST to JS_TAG_FLOAT64 - 1 must fit in the 15 rows of negative NaNs, so they
+       run from -7 to 7 with no gap. */
+    JS_TAG_FIRST       = -7, /* first negative tag */
+    JS_TAG_BIG_INT     = -7,
+    JS_TAG_SYMBOL      = -6,
+    JS_TAG_STRING      = -5,
+    JS_TAG_STRING_ROPE = -4,
     JS_TAG_MODULE      = -3, /* used internally */
     JS_TAG_FUNCTION_BYTECODE = -2, /* used internally */
     JS_TAG_OBJECT      = -1,
@@ -247,6 +249,93 @@ static inline bool JS_VALUE_IS_NAN(JSValue v)
     (void)&v;
     return false;
 }
+
+#elif defined(JS_NAN_BOXING) && JS_NAN_BOXING && INTPTR_MAX >= INT64_MAX
+
+/* NaN boxing on 64-bit targets. The top 16 bits hold the tag, as a signed 16-bit number, and the
+   low 48 bits the payload: an int32, a bool or a pointer. A double is stored as its bits minus
+   JS_FLOAT64_TAG_ADDEND << 48, which moves the rows of negative NaNs, 0xfff1 to 0xffff, onto the
+   tags -7 to 7; every NaN becomes JS_NAN (the positive quiet NaN 0x7ff8000000000000 once moved
+   back), which lands on no tag. */
+typedef uint64_t JSValue;
+
+#define JS_VALUE_GET_TAG(v) ((int)(int16_t)((v) >> 48))
+#define JS_VALUE_GET_INT(v) (int)(v)
+#define JS_VALUE_GET_BOOL(v) (int)(v)
+#define JS_VALUE_GET_SHORT_BIG_INT(v) (int)(v)
+#define JS_VALUE_GET_PTR(v) ((void *)(intptr_t)((int64_t)((v) << 16) >> 16))
+
+#define JS_MKVAL(tag, val) (((uint64_t)(uint16_t)(tag) << 48) | (uint32_t)(val))
+
+/* A pointer must fit in the low 48 bits. The engine refuses memory above that (an allocation that
+   lands there fails as out of memory), so JS_MKPTR never sees such a pointer. Build with
+   -DJS_CHECK_PTR48=1 to have JS_MKPTR stop the program if one ever does: a debug check, for
+   hosts that hand the engine pointers of their own. */
+#ifndef JS_CHECK_PTR48
+#define JS_CHECK_PTR48 0
+#endif
+#if JS_CHECK_PTR48
+static inline JSValue __JS_MkPtr(int tag, const void *ptr)
+{
+    if ((uintptr_t)ptr >> 48)
+        __builtin_trap();
+    return ((uint64_t)(uint16_t)tag << 48) | (uintptr_t)ptr;
+}
+#define JS_MKPTR(tag, ptr) __JS_MkPtr(tag, ptr)
+#else
+#define JS_MKPTR(tag, ptr) (((uint64_t)(uint16_t)(tag) << 48) | (uintptr_t)(ptr))
+#endif
+
+#define JS_FLOAT64_TAG_ADDEND (0xfff1 - JS_TAG_FIRST) /* 0xfff8 */
+
+static inline double JS_VALUE_GET_FLOAT64(JSValue v)
+{
+    union {
+        JSValue v;
+        double d;
+    } u;
+    u.v = v + ((uint64_t)JS_FLOAT64_TAG_ADDEND << 48);
+    return u.d;
+}
+
+#define JS_NAN (0x7ff8000000000000ULL - ((uint64_t)JS_FLOAT64_TAG_ADDEND << 48))
+
+static inline JSValue __JS_NewFloat64(double d)
+{
+    union {
+        double d;
+        uint64_t u64;
+    } u;
+    u.d = d;
+    /* normalize NaN; d != d tests it on the FPU side, beside the integer subtraction */
+    if (d != d)
+        return JS_NAN;
+    return u.u64 - ((uint64_t)JS_FLOAT64_TAG_ADDEND << 48);
+}
+
+#define JS_TAG_IS_FLOAT64(tag) ((unsigned)((tag) - JS_TAG_FIRST) >= (JS_TAG_FLOAT64 - JS_TAG_FIRST))
+
+/* same as JS_VALUE_GET_TAG, but return JS_TAG_FLOAT64 with NaN boxing */
+static inline int JS_VALUE_GET_NORM_TAG(JSValue v)
+{
+    int tag = JS_VALUE_GET_TAG(v);
+    return JS_TAG_IS_FLOAT64(tag) ? JS_TAG_FLOAT64 : tag;
+}
+
+static inline bool JS_VALUE_IS_NAN(JSValue v)
+{
+    return v == JS_NAN;
+}
+
+/* The same checks as the generic ones below, read off the whole 64-bit value: one compare in
+   place of a shift, a sign extension and a compare. The tags with a reference count, -7 to -1,
+   are the top 16 bits 0xfff9 to 0xffff; the tags that are not doubles, -7 to 7, are the top 16
+   bits that land below 15 once moved up by 7. */
+#define JS_VALUE_HAS_REF_COUNT(v) ((uint64_t)(v) >= ((uint64_t)(uint16_t)JS_TAG_FIRST << 48))
+#define JS_VALUE_IS_FLOAT64_RAW(v) \
+    ((uint64_t)((v) + ((uint64_t)-JS_TAG_FIRST << 48)) >= ((uint64_t)(JS_TAG_FLOAT64 - JS_TAG_FIRST) << 48))
+#define JS_VALUE_IS_BOTH_INT(v1, v2) ((((uint64_t)(v1) | (uint64_t)(v2)) >> 48) == 0)
+#define JS_VALUE_IS_BOTH_FLOAT(v1, v2) (JS_VALUE_IS_FLOAT64_RAW(v1) && JS_VALUE_IS_FLOAT64_RAW(v2))
 
 #elif defined(JS_NAN_BOXING) && JS_NAN_BOXING
 
@@ -394,10 +483,11 @@ static inline bool JS_VALUE_IS_NAN(JSValue v)
 
 #endif /* !JS_NAN_BOXING */
 
+#ifndef JS_VALUE_IS_BOTH_INT
 #define JS_VALUE_IS_BOTH_INT(v1, v2) ((JS_VALUE_GET_TAG(v1) | JS_VALUE_GET_TAG(v2)) == 0)
 #define JS_VALUE_IS_BOTH_FLOAT(v1, v2) (JS_TAG_IS_FLOAT64(JS_VALUE_GET_TAG(v1)) && JS_TAG_IS_FLOAT64(JS_VALUE_GET_TAG(v2)))
-
 #define JS_VALUE_HAS_REF_COUNT(v) ((unsigned)JS_VALUE_GET_TAG(v) >= (unsigned)JS_TAG_FIRST)
+#endif
 
 /* special values */
 #define JS_NULL      JS_MKVAL(JS_TAG_NULL, 0)

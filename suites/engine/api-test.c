@@ -3546,8 +3546,74 @@ static void napi(void)
 }
 #endif // QJS_ENABLE_NAPI
 
+// The 8-byte JSValue: every double comes back with the same bits, but NaN, which comes back as
+// the one positive quiet NaN; pointers keep their tag; with NaN boxing on 64-bit targets the
+// engine's own objects sit below 2^48 (api-test is built with JS_CHECK_PTR48=1, so JS_MKPTR
+// would stop the program on any pointer above that).
+static void value_layout(void)
+{
+    static const double samples[] = {
+        0.0, -0.0, 1.0, -1.0, 0.5, 1e300, -1e300, 4.9e-324, -4.9e-324, 2.2250738585072014e-308,
+        1.7976931348623157e308, -1.7976931348623157e308, INFINITY, -INFINITY, 9007199254740993.0,
+    };
+    union { double d; uint64_t u; } in, out, nan;
+    JSRuntime *rt;
+    JSContext *ctx;
+    JSValue v;
+    size_t i;
+
+#if defined(JS_NAN_BOXING) && JS_NAN_BOXING
+    assert(sizeof(JSValue) == 8);
+#endif
+    for (i = 0; i < countof(samples); i++) {
+        in.d = samples[i];
+        v = JS_NewFloat64(NULL, in.d);
+        assert(JS_VALUE_GET_NORM_TAG(v) == JS_TAG_FLOAT64);
+        out.d = JS_VALUE_GET_FLOAT64(v);
+        assert(in.u == out.u);
+    }
+    nan.u = 0x7ff8000000000000ULL;
+    for (i = 0; i < 4; i++) {
+        static const uint64_t nans[] = {
+            0x7ff8000000000000ULL, 0xfff8000000000000ULL, 0x7ff0000000000001ULL, 0xffffffffffffffffULL,
+        };
+        in.u = nans[i];
+        v = JS_NewFloat64(NULL, in.d);
+        assert(JS_VALUE_GET_NORM_TAG(v) == JS_TAG_FLOAT64);
+        assert(JS_VALUE_IS_NAN(v));
+        out.d = JS_VALUE_GET_FLOAT64(v);
+        assert(out.u == nan.u);
+    }
+    v = JS_NewInt32(NULL, -123456789);
+    assert(JS_VALUE_GET_TAG(v) == JS_TAG_INT && JS_VALUE_GET_INT(v) == -123456789);
+    assert(JS_VALUE_GET_TAG(JS_TRUE) == JS_TAG_BOOL && JS_VALUE_GET_BOOL(JS_TRUE) == 1);
+    assert(JS_VALUE_GET_TAG(JS_NULL) == JS_TAG_NULL);
+    assert(JS_VALUE_GET_TAG(JS_UNDEFINED) == JS_TAG_UNDEFINED);
+
+    rt = new_runtime();
+    ctx = JS_NewContext(rt);
+    v = eval(ctx, "({ s: 'x'.repeat(100000), o: {}, b: 2n ** 200n, f() {} })");
+    assert(JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT);
+#if defined(JS_NAN_BOXING) && JS_NAN_BOXING && INTPTR_MAX >= INT64_MAX
+    assert(((uintptr_t)JS_VALUE_GET_PTR(v) >> 48) == 0);
+    {
+        static const char *const names[] = { "s", "o", "b", "f" };
+        for (i = 0; i < countof(names); i++) {
+            JSValue p = JS_GetPropertyStr(ctx, v, names[i]);
+            assert(JS_VALUE_HAS_REF_COUNT(p));
+            assert(((uintptr_t)JS_VALUE_GET_PTR(p) >> 48) == 0);
+            JS_FreeValue(ctx, p);
+        }
+    }
+#endif
+    JS_FreeValue(ctx, v);
+    JS_FreeContext(ctx);
+    JS_FreeRuntime(rt);
+}
+
 int main(void)
 {
+    value_layout();
     cfunctions();
     sync_call();
     async_call();

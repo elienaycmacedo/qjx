@@ -1904,6 +1904,17 @@ static size_t js_malloc_usable_size_unknown(const void *ptr)
     return 0;
 }
 
+/* With NaN boxing on 64-bit targets a JSValue keeps 48 bits of a pointer, so the arenas refuse
+   memory above that: the allocation fails as out of memory instead of losing the top bits. The
+   check runs once per 16 KB arena or large block, not once per object. Desktop systems hand out
+   addresses below 2^47; the check is for the rare system that does not (pointer tags, 57-bit
+   address spaces). */
+#if defined(JS_NAN_BOXING) && JS_NAN_BOXING && INTPTR_MAX >= INT64_MAX
+#define js_ptr_fits(p) (((uintptr_t)(p) >> 48) == 0)
+#else
+#define js_ptr_fits(p) true
+#endif
+
 /* max overhead for size >= 64: 12.5% */
 static const uint16_t arena_block_sizes[JS_ARENA_BLOCK_SIZE_COUNT] = {
     16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 128,
@@ -1959,6 +1970,10 @@ static no_inline JSArena *arena_new(JSRuntime *rt, int block_size_idx)
                           sizeof(JSArena) + (size_t)n_blocks * block_size);
     if (!ar)
         return NULL;
+    if (unlikely(!js_ptr_fits((uint8_t *)ar + JS_ARENA_SIZE))) {
+        rt->mf.js_free(rt->malloc_state.opaque, ar);
+        return NULL;
+    }
     ar->block_size_idx = block_size_idx;
     ar->n_blocks = n_blocks;
     ar->n_used_blocks = 0;
@@ -1983,6 +1998,10 @@ static no_inline void *arena_malloc_large(JSRuntime *rt, size_t size)
                          sizeof(JSMallocBlockHeader) + size);
     if (!b)
         return NULL;
+    if (unlikely(!js_ptr_fits(b->user_data + size))) {
+        rt->mf.js_free(rt->malloc_state.opaque, b);
+        return NULL;
+    }
     b->u.block_idx = JS_ARENA_FREE_NIL;
     b->block_size_idx = 0xff; /* fail safe */
     return b->user_data;
@@ -1995,6 +2014,10 @@ static no_inline void *arena_calloc_large(JSRuntime *rt, size_t size)
                          sizeof(JSMallocBlockHeader) + size);
     if (!b)
         return NULL;
+    if (unlikely(!js_ptr_fits(b->user_data + size))) {
+        rt->mf.js_free(rt->malloc_state.opaque, b);
+        return NULL;
+    }
     b->u.block_idx = JS_ARENA_FREE_NIL;
     b->block_size_idx = 0xff; /* fail safe */
     return b->user_data;
@@ -2110,6 +2133,22 @@ static void *js_arena_realloc(JSRuntime *rt, void *ptr, size_t size)
                                    sizeof(JSMallocBlockHeader) + size);
             if (!nb)
                 return NULL;
+            if (unlikely(!js_ptr_fits(nb->user_data + size))) {
+                /* the block moved above 2^48: move it again, below. The old block is gone, so
+                   there is nothing to hand back if that fails too. */
+                void *np = arena_malloc_large(rt, size);
+                if (!np)
+                    abort();
+                {
+                    JSMallocBlockHeader *h = container_of(np, JSMallocBlockHeader, user_data);
+                    h->gc_obj_type = nb->gc_obj_type;
+                    h->mark = nb->mark;
+                    h->ref_count = nb->ref_count;
+                }
+                memcpy(np, nb->user_data, size);
+                rt->mf.js_free(rt->malloc_state.opaque, nb);
+                return np;
+            }
             nb->u.block_idx = JS_ARENA_FREE_NIL;
             nb->block_size_idx = 0xff;
             return nb->user_data;
@@ -2549,6 +2588,10 @@ JSRuntime *JS_NewRuntime3(const JSRuntimeOptions *options)
     rt = mf->js_calloc(opaque, 1, sizeof(JSRuntime));
     if (!rt)
         return NULL;
+    if (!js_ptr_fits((uint8_t *)rt + sizeof(JSRuntime))) {
+        mf->js_free(opaque, rt);
+        return NULL;
+    }
     rt->mf = *mf;
     if (!rt->mf.js_malloc_usable_size) {
         /* use dummy function if none provided */
