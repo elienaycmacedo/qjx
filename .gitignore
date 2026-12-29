@@ -2,17 +2,10 @@
 .zig-cache/
 zig-out/
 
-# Build output and test scratch
-binary/
-.deps/
-quickjx-test-*.log
-quickjx-bench-*.json
+# What the build makes and downloads (see build.zig): executables, objects, logs and output/tmp/
+output/
+
+# Files the test suites write while they run
 suites/cli/.tmp/
 suites/typescript/.tmp/
 suites/bench/.tmp/
-
-# The TypeScript suite, fetched as the README says
-suites/typescript/TypeScript
-
-# ICU sources, unpacked for the QuickJX build: see vendor/README.md
-vendor/icu

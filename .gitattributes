@@ -2,3 +2,6 @@
 
 sample/gen/** -diff
 source/engine/builtin-*.h -diff
+
+# Batch files keep CRLF line endings
+*.bat text eol=crlf

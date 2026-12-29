@@ -1,4 +1,4 @@
-// One benchmark process, started by run.js: binary/qjs suites/bench/child.js CASE MS
+// One benchmark process, started by run.js: output/bin/qjts suites/bench/child.js CASE MS
 // CASE names a file of cases/ (without .js) that calls bench(name, fn) for each of its benchmarks. Each fn runs
 // first for a warm-up, then in batches that grow until MS milliseconds of CPU time have passed (of
 // time on Windows); the result is the time of one call. A fn may return a promise, which is awaited. The results go to stderr,

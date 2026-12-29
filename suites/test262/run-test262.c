@@ -46,7 +46,7 @@
 #include "quickjs.h"
 #include "quickjs-c-atomics.h"
 #include "quickjs-libc.h"
-#ifdef QJX_TEST262_INTL
+#ifdef TUXPO_TEST262_INTL
 #include "quickintl.h"
 #include "quicktemporal.h"
 #endif
@@ -1797,7 +1797,7 @@ JSContext *JS_NewCustomContext(JSRuntime *rt)
     JSValue obj;
 
     ctx = JS_NewContext(rt);
-#ifdef QJX_TEST262_INTL
+#ifdef TUXPO_TEST262_INTL
     /* Intl and Temporal, with the time zones and calendars of ICU */
     if (ctx && (JS_AddIntrinsicIntl(ctx) || JS_AddIntrinsicTemporal(ctx, JS_GetIntlTemporalHost()))) {
         JS_FreeContext(ctx);

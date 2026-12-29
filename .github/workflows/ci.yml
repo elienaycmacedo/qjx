@@ -1,6 +1,7 @@
-# QuickJX CI: builds qjs and qjx the way they ship (Zig, with ICU for qjx) and runs
-# the command line tests with qjx itself, plus the engine's C API, quickjs-ng
-# and test262 tests.
+# Tuxpo CI: builds qjts, qjtx and tuxpo the way they ship and runs the test suites through
+# zig build (see suites/run.js): the command line, the engine's own tests, the objects of
+# zig build static and test262. The TypeScript suite runs on the machines of the people who
+# change the code: its tests are a 330 MB download.
 name: ci
 
 on:
@@ -16,13 +17,9 @@ concurrency:
 permissions:
   contents: read
 
-env:
-  ICU_URL: https://github.com/unicode-org/icu/releases/download/release-79.1/icu4c-79.1-sources.tgz
-  ICU_SHA256: 06fa63ecb521048f8082f12ad988f6b678d90cbd88aafce24cbc94902b191d99
-
 jobs:
-  cli:
-    name: qjs and qjx (${{ matrix.os }})
+  test:
+    name: tests (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -33,61 +30,19 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.17.1
-      - name: Restore ICU 79.1
-        id: icu
+      - name: Restore the downloads
+        # ICU and test262, which the build downloads to output/tmp/ at the versions in build.zig
         uses: actions/cache@v6
         with:
-          path: vendor/icu
-          key: icu4c-79.1
-      - name: Download ICU 79.1
-        if: steps.icu.outputs.cache-hit != 'true'
-        shell: bash
-        run: |
-          curl -fsSL -o icu.tgz "$ICU_URL"
-          echo "$ICU_SHA256  icu.tgz" | sha256sum -c -
-          tar xzf icu.tgz -C vendor
-          rm icu.tgz
-      - name: Build
-        run: zig build -Dicu=vendor/icu/source
-      - name: Test
-        run: ./binary/qjx suites/cli/run.js
-      - name: Build the suites
-        # with ICU, run-test262 has Intl and Temporal and runs test262 whole
-        run: zig build suites -Dicu=vendor/icu/source
-      - name: C API tests
-        run: ./binary/api-test
-      - name: Objects to link into other programs
-        run: zig build static
-      - name: Get test262
-        # without CRLF on Windows: some tests read their own bytes
-        run: git -c core.autocrlf=false submodule update --init --checkout --depth 1 suites/test262/test262
-      - name: test262
-        # the errors in test262_errors.txt are known; a new error or a known
-        # one that now passes shows in the summary as "new" or "fixed"
-        working-directory: suites/test262
-        shell: bash
-        run: |
-          set -o pipefail
-          ../../binary/run-test262 -c test262.conf -a 2>&1 | tr '\r' '\n' | tee test262.log
-          grep -q 'Result: ' test262.log
-          ! grep -E 'Result: .*(new|fixed)' test262.log
-
-  engine:
-    name: engine tests
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: mlugg/setup-zig@v2
-        with:
-          version: 0.17.1
-      - name: Build
-        run: zig build suites
-      - name: C API tests
-        run: binary/api-test
-      - name: Test
-        # run-test262 exits with 0 even when a test fails, so any line other
-        # than the excluded files and the summary counts as a failure.
-        run: |
-          set -o pipefail
-          binary/run-test262 -c suites/quickjs/tests.conf 2>&1 | tee test.log
-          ! grep -vE '^(ignoring |Result: )' test.log
+          path: |
+            output/tmp/icu4c-79.1-sources.tgz
+            output/tmp/icu-79.1
+            output/tmp/test262
+          key: downloads-${{ runner.os }}-${{ hashFiles('build.zig') }}
+      - name: Test (Linux)
+        if: runner.os != 'Windows'
+        run: ./build.sh test -- cli engine static test262
+      - name: Test (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: build.bat test -- cli engine static test262

@@ -1,6 +1,6 @@
-# QuickJX
+# Tuxpo
 
-QuickJX is a JavaScript engine and command line built on [QuickJS-ng] 0.19.0. It has the
+Tuxpo is a JavaScript engine and runtime built on [QuickJS-ng] 0.19.0. It has the
 features of ECMAScript 2026 and, from ES2027, Temporal, `using` and the new iterator methods,
 plus Intl, and it runs TypeScript and JSX directly. There is no transpiler, no generated
 source and no source map: the parser erases types as it reads them, turns the few constructs
@@ -16,7 +16,7 @@ console.log(Card({ title: "hi" }));
 console.log(new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(1234.5));
 console.log(Temporal.PlainDate.from("2026-12-28").add({ days: 3 }).toString());
 
-$ ./binary/qjx hello.tsx
+$ ./output/bin/qjtx hello.tsx
 {
   type: "card",
   key: null,
@@ -29,7 +29,7 @@ R$ 1.234,50
 2026-12-31
 ```
 
-What QuickJX adds to QuickJS-ng, inside the engine itself:
+What Tuxpo adds to QuickJS-ng, inside the engine itself:
 
 - **TypeScript and JSX in the parser**, from [quickts](#credits), extended with TC39
   decorators, `accessor` fields, namespaces that declare values, CommonJS and the automatic
@@ -41,78 +41,70 @@ What QuickJX adds to QuickJS-ng, inside the engine itself:
 - **Behavior as in [Bun]**, where the language leaves it to the runtime, and **TypeScript as
   in tsc**: see [Compatibility](#compatibility).
 
-It builds two executables:
+It builds three executables:
 
 | Executable | What it has |
 |---|---|
-| `qjs` | the engine, TypeScript, JSX and Temporal (UTC, fixed offsets and the ISO calendar) |
-| `qjx` | all of `qjs`, plus Intl and the ICU time zones and calendars for Temporal |
+| `qjts` | the engine, TypeScript, JSX and Temporal (UTC, fixed offsets and the ISO calendar) |
+| `qjtx` | all of `qjts`, plus Intl and the ICU time zones and calendars for Temporal |
+| `tuxpo` | all of `qjtx`, under its own name; the platform tools come to it later |
+
+`qjs` is left to QuickJS and QuickJS-ng, so that they can sit on the same `PATH`.
 
 ## Layout
 
 | Folder | What it holds |
 |---|---|
-| `binary/` | the executables that `zig build` makes |
+| `output/` | what the build makes and downloads, not kept in git: `bin/` the executables, `lib/` the objects of `zig build static`, `log/` the logs of the test runs, `tmp/` the downloads |
 | `sample/` | small programs that use the engine |
 | `source/engine/` | the QuickJS-ng engine, `quickjs-libc` and `qjsc` |
-| `source/ts/` | quickts: TypeScript and JSX in the parser |
-| `source/intl/` | Intl over ICU |
-| `source/temporal/` | Temporal |
-| `source/cli/` | the `qjs` and `qjx` command line |
-| `source/embed/` | shims and checks for the objects of `zig build static` on Windows, and `build-objs.bat`, which builds them with clang-cl |
+| `source/syntax/ts/` | quickts: TypeScript and JSX in the parser |
+| `source/locale/` | Intl over ICU |
+| `source/chrono/` | Temporal |
+| `source/export/` | shims and checks for the objects of `zig build static` on Windows, and `build-objs.bat`, which builds them with clang-cl |
+| `source/runner/` | the command line of `qjts`, `qjtx` and `tuxpo`, and `fetch.zig`, which downloads what the build needs |
 | `suites/bench/` | the benchmarks, with the V8 benchmark suite (version 7) in `suites/bench/v8/` |
 | `suites/cli/` | the command line tests |
-| `suites/quickjs/` | QuickJS-ng's engine tests and C API tests |
-| `suites/test262/` | the test262 runner, its configuration and the test262 submodule |
+| `suites/engine/` | QuickJS-ng's engine tests and C API tests |
+| `suites/test262/` | the test262 runner and its configuration |
 | `suites/typescript/` | the runner of the TypeScript suite and its list of known failures |
-| `vendor/` | sources from other projects that the build uses, such as ICU |
+| `vendor/` | sources from other projects that are kept in git |
 
 ## Building
 
-QuickJX builds with [Zig] 0.17.1 alone. The CI builds and tests it on Linux and Windows:
+Tuxpo builds with [Zig] 0.17.1 alone. `build.sh` (Linux) and `build.bat` (Windows) run
+`zig build` with the `zig` on the `PATH` when it is 0.17.1, and otherwise download that version
+once to `output/tmp/`; their arguments go to `zig build`, and calling `zig build` yourself works
+the same. The CI builds and tests on Linux and Windows.
 
 ```sh
-zig build                                   # qjs, without Intl
-zig build -Dicu=vendor/icu/source           # qjs and qjx, with Intl (ICU 79.1)
-zig build qjsc                              # qjsc, quickjs-ng's compiler of JavaScript to bytecode or C
-zig build static                            # the engine as objects in binary/static/, to link
-zig build bench                             # bench-embed, the C API benchmark of suites/bench/
+./build.sh                    # qjts, qjtx and tuxpo, into output/bin/
+./build.sh qjts               # qjts alone, which needs no ICU
+./build.sh static             # the engine as objects, to link into other programs, into output/lib/
+./build.sh qjsc               # qjsc, quickjs-ng's compiler of JavaScript to bytecode or C
+./build.sh bench              # qjts and bench-embed, the C API benchmark of suites/bench/
+./build.sh test               # every test suite (see Tests)
 ```
 
-The executables go to `binary/`. For `qjx`, unpack the ICU 79.1 sources in `vendor/` first:
-
-```sh
-curl -LO https://github.com/unicode-org/icu/releases/download/release-79.1/icu4c-79.1-sources.tgz
-tar xzf icu4c-79.1-sources.tgz -C vendor
-rm icu4c-79.1-sources.tgz
-zig build -Dicu=vendor/icu/source
-```
-
-In PowerShell, from the root of the repository, `curl` is another command, so call `curl.exe`:
-
-```powershell
-curl.exe -LO https://github.com/unicode-org/icu/releases/download/release-79.1/icu4c-79.1-sources.tgz
-tar -xzf icu4c-79.1-sources.tgz -C vendor
-Remove-Item icu4c-79.1-sources.tgz
-zig build -Dicu=vendor/icu/source
-```
-
-On Windows the default target uses the MSVC ABI.
+On Windows, write `build.bat` for `./build.sh`. Nothing has to be fetched by hand: the first
+build downloads the ICU 79.1 sources to `output/tmp/` and checks them by their SHA-256.
+`-Dicu=PATH` uses the `icu/source` folder of an ICU 79.1 that you have instead. On Windows the
+default target uses the MSVC ABI.
 
 ## Using it
 
-The examples call `qjx` by name: put `binary/` on your `PATH`, or write `./binary/qjx`
-(`.\binary\qjx.exe` in PowerShell). `app.ts` stands for a file of yours.
+The examples call `qjtx` by name: put `output/bin/` on your `PATH`, or write
+`./output/bin/qjtx` (`.\output\bin\qjtx.exe` in PowerShell). `app.ts` stands for a file of yours.
 
 ```sh
-qjx app.ts                     # TypeScript, JSX, modules and JSON, chosen by the file's extension
-qjx -e "print(6 * 7)"          # evaluate an expression
-qjx --ts -e "let a: number = 1; print(a)"
-qjx -i                         # interactive mode
-qjx -c app.ts -o app           # a standalone executable (app.exe on Windows), with the files that app.ts imports
+qjtx app.ts                     # TypeScript, JSX, modules and JSON, chosen by the file's extension
+qjtx -e "print(6 * 7)"          # evaluate an expression
+qjtx --ts -e "let a: number = 1; print(a)"
+qjtx -i                         # interactive mode
+qjtx -c app.ts -o app           # a standalone executable (app.exe on Windows), with the files that app.ts imports
 ```
 
-`qjx -h` lists every option. The extension of a file, in upper or lower case, decides how it
+`qjtx -h` lists every option. The extension of a file, in upper or lower case, decides how it
 is read, for the file that is run and for the files that it imports:
 
 | Extension | TypeScript | JSX |
@@ -196,7 +188,7 @@ small built-in runtime that makes plain `{ type, key, props }` objects, as in th
 - legacy decorators (`experimentalDecorators`), with `emitDecoratorMetadata`
 - `import x = require("m")` and `export = x`
 
-**`tsconfig.json`.** For each TypeScript file, `qjx` reads the nearest `tsconfig.json` from the
+**`tsconfig.json`.** For each TypeScript file, `qjtx` reads the nearest `tsconfig.json` from the
 file's folder up, with `extends` and the comments and trailing commas that tsc allows. These
 options change what runs; every other option is ignored:
 
@@ -208,12 +200,12 @@ options change what runs; every other option is ignored:
 | `strict`, `strictNullChecks` | how `emitDecoratorMetadata` writes a type with `null` or `undefined` |
 | `paths`, `baseUrl` | where a bare import is found, as Bun reads them |
 
-QuickJX reads types without checking them, so `emitDecoratorMetadata` writes what the source
+Tuxpo reads types without checking them, so `emitDecoratorMetadata` writes what the source
 shows: a class, an interface (as `Object`), a primitive, an array, a function type, or an enum
 declared in the same file. A type that only the checker knows, such as an alias from another
 file, becomes `Object`.
 
-QuickJX is a parser, not a type checker: it accepts some code that tsc refuses, so keep running
+Tuxpo is a parser, not a type checker: it accepts some code that tsc refuses, so keep running
 tsc for type errors.
 
 ## Embedding
@@ -250,26 +242,26 @@ zig build static
 ```
 
 builds the engine (`quickjs.c`, `libregexp.c`, `libunicode.c` and `dtoa.c`, with TypeScript and
-JSX, without Intl and Temporal) as objects in `binary/static/`, with `quickjs.h`, for a program in
+JSX, without Intl and Temporal) as objects in `output/lib/`, with `quickjs.h`, for a program in
 any language that links object files. The program supplies four functions that `libregexp.c`
-calls, and can forward them to the engine's own, which `quickjs.c` names `qjx_lre_*`:
+calls, and can forward them to the engine's own, which `quickjs.c` names `tuxpo_lre_*`:
 
 ```c
-void *lre_realloc(void *opaque, void *ptr, size_t size)       { return qjx_lre_realloc(opaque, ptr, size); }
-bool lre_check_stack_overflow(void *opaque, size_t size)      { return qjx_lre_check_stack_overflow(opaque, size); }
-int lre_check_timeout(void *opaque)                           { return qjx_lre_check_timeout(opaque); }
-const uint64_t *lre_hash_key(void *opaque)                    { return qjx_lre_hash_key(opaque); }
+void *lre_realloc(void *opaque, void *ptr, size_t size)       { return tuxpo_lre_realloc(opaque, ptr, size); }
+bool lre_check_stack_overflow(void *opaque, size_t size)      { return tuxpo_lre_check_stack_overflow(opaque, size); }
+int lre_check_timeout(void *opaque)                           { return tuxpo_lre_check_timeout(opaque); }
+const uint64_t *lre_hash_key(void *opaque)                    { return tuxpo_lre_hash_key(opaque); }
 ```
 
 On Windows the objects are for the Microsoft ABI and need no C library at link time: they name
 no default library, their Win32 calls go through the thunks of `qts_rt.obj`, and `qts_shim.obj`
 and `qts_int128.obj` bring the rest. Each COFF section symbol gets a name of its own, for linkers
 that look symbols up by name, and the build links a DLL from the objects alone to check that no
-symbol is missing. `source/embed/build-objs.bat` builds the same objects with clang-cl.
+symbol is missing. `source/export/build-objs.bat` builds the same objects with clang-cl.
 
 ## Compatibility
 
-QuickJX has three references:
+Tuxpo has three references:
 
 - **JavaScript:** ECMAScript 2026, with the proposals for ES2027 that test262 covers. test262
   passes whole.
@@ -280,7 +272,7 @@ QuickJX has three references:
 - **Runtime:** [Bun] 1.5.0, wherever the language leaves the behavior to the runtime: the output
   of `console` and the inspector, error messages and stack traces, the order of timers and
   immediates, how a file is told apart as an ES module or CommonJS, CommonJS itself, and how a
-  module or package is found. When the two differ there, QuickJX is the one that changes. The
+  module or package is found. When the two differ there, Tuxpo is the one that changes. The
   command line tests check this against Bun's output, kept in `suites/cli/bun/`.
 
 ## Differences from QuickJS-ng
@@ -290,7 +282,7 @@ QuickJX has three references:
 - Running out of memory throws an `InternalError` that a script can catch, and a string that is
   too long throws `RangeError: Out of memory`.
 - A growable `SharedArrayBuffer` needs no allocator hooks: `maxByteLength` is allocated up front.
-- The atom table has more names, so bytecode written by QuickJS-ng or by an older QuickJX must be
+- The atom table has more names, so bytecode written by QuickJS-ng or by an older Tuxpo must be
   compiled again.
 - The engine holds no JavaScript: `Array.fromAsync`, `Iterator.zip` and `Iterator.zipKeyed`, which
   QuickJS-ng writes in JavaScript and embeds as bytecode, are written in C, so the objects of
@@ -299,44 +291,46 @@ QuickJX has three references:
 ## Tests
 
 ```sh
-binary/qjx suites/cli/run.js [qjs|qjx] [folder of the executables]
+./build.sh test                        # every suite but bench
+./build.sh test -- engine test262      # some of them
+./build.sh test-cli                    # one of them
 ```
 
-`suites/cli/run.js` runs the command line tests of `qjs` and `qjx` in `binary/`, and needs
-nothing but `qjx` itself to run. Some of them compare with Bun's own output, kept in
-`suites/cli/bun/`. `suites/cli/bun-refs.js` writes those files again with Bun, or with
-`--check` only says which ones a Bun version prints differently; the tests never run Bun.
+`zig build test` builds what the suites need, downloads their data to `output/tmp/` the first
+time (test262 and the TypeScript suite, at the commits pinned in `build.zig`), and runs them in
+order with `suites/run.js`: `cli`, `typescript`, `engine`, `static` and `test262`, and `bench`
+when it is asked for. Every step runs even when an earlier one fails. The log,
+`output/log/test-linux.log` or `output/log/test-windows.log`, starts with the commit and a
+summary of the steps, and the output of each step follows. Each suite also runs on its own, as
+below.
 
-The engine tests are QuickJS-ng's:
+**cli.** `suites/cli/run.js` runs the command line tests of `qjts`, `qjtx` and `tuxpo` in
+`output/bin/`, and needs nothing but `qjtx` itself to run:
 
 ```sh
-zig build suites
-binary/api-test
-binary/run-test262 -c suites/quickjs/tests.conf
+output/bin/qjtx suites/cli/run.js [qjtx|qjts|tuxpo] [folder of the executables]
 ```
 
-test262 runs whole, `intl402/` and `staging/` included, with no feature skipped. For that,
-`run-test262` needs Intl and Temporal, which it has when the suites are built with ICU.
-test262 is a submodule that git does not fetch by itself. The repository pins it to
-[tc39/test262] commit `3bdf15a`, of December 20, 2026, which has 103966 test cases, counting
-strict and sloppy mode apart. Fetch it once, then run it from
-`suites/test262`, where the list of known errors, `test262_errors.txt`, has its paths:
+Some of them compare with Bun's own output, kept in `suites/cli/bun/`. `suites/cli/bun-refs.js`
+writes those files again with Bun, or with `--check` only says which ones a Bun version prints
+differently; the tests never run Bun.
+
+**engine.** The engine tests are QuickJS-ng's, run with the engine alone, as they expect:
 
 ```sh
-zig build suites -Dicu=vendor/icu/source
-git submodule update --init --checkout --depth 1 suites/test262/test262
+output/bin/api-test
+output/bin/run-test262-core -c suites/engine/tests.conf
+```
+
+**test262** runs whole, `intl402/` and `staging/` included, with no feature skipped, with
+`run-test262`, which has Intl and Temporal. The build pins [tc39/test262] to commit `3bdf15a`, of
+December 20, 2026, which has 103966 test cases, counting strict and sloppy mode apart, and
+downloads it to `output/tmp/test262` with its LF line endings, which some tests check. It runs
+from `suites/test262`, where the list of known errors, `test262_errors.txt`, has its paths:
+
+```sh
 cd suites/test262
-../../binary/run-test262 -c test262.conf -a
-```
-
-Some tests check the exact bytes of their files, so the files must keep their LF line endings.
-Where git turns them into CRLF, as with `core.autocrlf=true` on Windows, check the submodule
-out again without that, from the root of the repository:
-
-```sh
-git -C suites/test262/test262 config core.autocrlf false
-git -C suites/test262/test262 rm -rq --cached .
-git -C suites/test262/test262 reset -q --hard
+../../output/bin/run-test262 -c test262.conf -a
 ```
 
 `run-test262` exits with 0 even when a test fails, so read its summary: a test that fails and
@@ -344,92 +338,75 @@ is not in `test262_errors.txt` counts as new, and one in the list that passes co
 `-u` writes the list again. All 103966 cases pass, so the list is empty:
 `Result: 0/103966 errors`.
 
-The TypeScript suite is the `tests/cases/compiler` and `tests/cases/conformance` folders of
-[microsoft/TypeScript], with the baselines that tsc writes for them. Most of those cases test the
-type checker, and QuickJX erases types without checking them, so `suites/typescript/run.js`
-measures what QuickJX does with them:
+**typescript.** The TypeScript suite is the `tests/cases/compiler` and `tests/cases/conformance`
+folders of [microsoft/TypeScript], with the baselines that tsc writes for them. Most of those
+cases test the type checker, and Tuxpo erases types without checking them, so
+`suites/typescript/run.js` measures what Tuxpo does with them:
 
-- **parse:** every file that tsc reads without a syntax error compiles in `qjx`, read as `qjx`
+- **parse:** every file that tsc reads without a syntax error compiles in `qjtx`, read as `qjtx`
   reads it from disk, with the case's options in a `tsconfig.json`. Files that tsc reads with an
   error that makes the source invalid (TS1xxx, a duplicate declaration, a type in a `.js` file
   and the like) do not count, nor files whose JavaScript from tsc does not compile either.
-- **run:** in the cases that tsc compiles without any error, the main file behaves, run by `qjx`,
-  as the JavaScript that tsc wrote for it, also run by `qjx`: the same output, exit code and kind
+- **run:** in the cases that tsc compiles without any error, the main file behaves, run by `qjtx`,
+  as the JavaScript that tsc wrote for it, also run by `qjtx`: the same output, exit code and kind
   of error. A case with a type error does not count, since tsc only shows what it would emit
-  there, and neither do cases whose JavaScript does not run in `qjx` (tsc's helpers, a module
+  there, and neither do cases whose JavaScript does not run in `qjtx` (tsc's helpers, a module
   that is not in the case) or whose output is random.
 
 Where tsc's JavaScript breaks ECMAScript, such as a JSON file with a trailing comma that tsc
-reads, QuickJX follows ECMAScript. `run.js` lists those cases, with the reason for each, and
-the summary counts them apart.
+reads, Tuxpo follows ECMAScript. `run.js` lists those cases, with the reason for each, and the
+summary counts them apart.
 
-The comment at the top of `run.js` has the details. The suite is not in the repository: the
-runner reads it from `suites/typescript/TypeScript`, a sparse checkout of TypeScript commit
-`89f3317`, of December 23, 2026, which has 13311 cases (about 330 MB). Fetch it once, from the
-root of the repository:
+The comment at the top of `run.js` has the details. The build downloads the suite to
+`output/tmp/typescript`, a sparse checkout of TypeScript commit `89f3317`, of December 23, 2026,
+which has 13311 cases (about 330 MB):
 
 ```sh
-git init suites/typescript/TypeScript
-cd suites/typescript/TypeScript
-git remote add origin https://github.com/microsoft/TypeScript
-git sparse-checkout set tsc/testdata/tests/cases/compiler tsc/testdata/tests/cases/conformance tsc/testdata/baselines/reference/compiler tsc/testdata/baselines/reference/conformance
-git fetch --depth 1 --filter=blob:none origin 89f33179f4362995cc4a9d523e49493f52127b31
-git checkout FETCH_HEAD
-cd ../../..
-binary/qjx suites/typescript/run.js
+./build.sh fetch-typescript
+output/bin/qjtx suites/typescript/run.js
 ```
 
 A whole run takes about 4 minutes with 8 processes (`-j` changes that); `-p` measures only
 parse, which takes seconds, and `-f text` takes only the cases whose path has `text`. As with
 test262, the failures in `suites/typescript/typescript_errors.txt` are known, the summary names
 new failures and known ones that now pass, and `-u` writes the list again. The list is empty:
-every file and case that does not pass is one of the 14 exceptions, where QuickJX follows
+every file and case that does not pass is one of the 14 exceptions, where Tuxpo follows
 ECMAScript.
 
 ```
 parse: 14753 of 14759 files compile (99.96%)
 run: 4774 of 4782 cases behave as tsc's JavaScript (99.83%)
-exceptions, where qjx follows ECMAScript and tsc does not: 14 of 14
+exceptions, where qjtx follows ECMAScript and tsc does not: 14 of 14
 ```
 
-**All of it at once.** `test.sh` on Linux and `test.bat` on Windows, at the root, fetch what is
-missing (Zig 0.17.1, ICU, test262 and the TypeScript suite, at the versions above), build `qjs`
-and `qjx`, and run every suite in order: the command line tests, the quickjs-ng tests,
-`api-test`, the TypeScript suite and test262. `test.bat` uses the `zig` on the `PATH`, whatever
-its version, and `test.sh` uses it when it is 0.17.1. Downloads are kept in
-`~/Downloads/quickjx-deps` (in `%USERPROFILE%\Downloads` itself on Windows, or in the folder in
-`QUICKJX_CACHE`) and copied from there, so a new clone downloads nothing again. Each run writes `quickjx-test-linux.log` or `quickjx-test-windows.log`, with the
-commit, a summary and then the details.
-
-The CI in `.github/workflows/ci.yml` runs the command line tests, `api-test` and the build of
-the suites and test262 on Linux and Windows, and the quickjs-ng tests on Linux, for every push
-to `main` and every pull request.
+The CI in `.github/workflows/ci.yml` runs `zig build test -- cli engine static test262` on Linux
+and Windows, for every push to `main` and every pull request.
 
 ## Benchmarks
 
 `suites/bench/run.js` measures the engine, so that a change that should make it faster shows by
-how much. It runs with `qjs` itself:
+how much. It runs with `qjts` itself:
 
 ```sh
-zig build && zig build bench
-binary/qjs suites/bench/run.js                      # every group, 3 rounds
-binary/qjs suites/bench/run.js regexp props         # some groups (--list names them)
-binary/qjs suites/bench/run.js --base other/qjs     # against another build, in the same rounds
-binary/qjs suites/bench/run.js --save a.json        # keep the results ...
-binary/qjs suites/bench/run.js --compare a.json     # ... and compare with them later
+./build.sh bench
+output/bin/qjts suites/bench/run.js                      # every group, 3 rounds
+output/bin/qjts suites/bench/run.js regexp props         # some groups (--list names them)
+output/bin/qjts suites/bench/run.js --base other/qjts    # against another build, in the same rounds
+output/bin/qjts suites/bench/run.js --save a.json        # keep the results ...
+output/bin/qjts suites/bench/run.js --compare a.json     # ... and compare with them later
 ```
 
 | Group | What it measures |
 |---|---|
 | `v8` | the V8 benchmark suite, version 7: Richards, DeltaBlue, Crypto, RayTrace, EarleyBoyer, RegExp, Splay, NavierStokes (scores, higher is better) |
-| `micro` | quickjs-ng's `suites/quickjs/tests/microbench.js`: calls, arrays, strings, numbers |
+| `micro` | quickjs-ng's `suites/engine/tests/microbench.js`: calls, arrays, strings, numbers |
 | `regexp` | searches, global matches, replace, split and a sticky tokenizer on a 380 KB text |
 | `props` | property reads and writes on one, four and sixteen object shapes, methods, getters |
 | `builtins` | `Array.fromAsync`, `Iterator.zip` and `Iterator.zipKeyed` |
 | `console` | `console.log`, and `console.Console`, which formats with `util.inspect` |
 | `startup` | starting the engine and quitting |
 | `transpile` | reading a 4000-line TypeScript file and a JSX file of 400 components |
-| `embed` | the C API, as a program in another language calls the engine (`binary/bench-embed`) |
+| `embed` | the C API, as a program in another language calls the engine (`output/bin/bench-embed`) |
 
 Each group runs in processes of its own. In the groups of `suites/bench/cases/`, each benchmark
 warms up and then runs in growing batches for half a second of CPU time (`--time` changes it; on
@@ -439,19 +416,20 @@ change smaller than the spread is noise. With `--base` or `--compare` it adds th
 positive when this build is faster, and their geometric mean for the whole run. Close other
 programs while it runs; a whole run takes some minutes.
 
-`./test.sh bench` and `test.bat bench` do it all against `origin/main` (or the commit in
-`QUICKJX_BENCH_BASE`): they build this tree, and that commit in `.deps/bench-base`, run both in
-the same rounds and keep the results in `quickjx-bench-linux.json` or
-`quickjx-bench-windows.json`. The step is not part of the default run, nor of the CI, whose
-machines are too noisy to measure on.
+`./build.sh test -- bench` (or `build.bat test -- bench`) does it all against `origin/main` (or
+the commit in `TUXPO_BENCH_BASE`): it builds this tree, and that commit in
+`output/tmp/bench-base`, runs both in the same rounds and keeps the results in
+`output/log/bench-linux.json` or `output/log/bench-windows.json`, with its log beside them in
+`bench-linux.log` or `bench-windows.log`, so that the log of the suites stays. The step is not part of the
+default run, nor of the CI, whose machines are too noisy to measure on.
 
 ## Credits
 
 - **[QuickJS]** by Fabrice Bellard and Charlie Gordon: the engine.
 - **[QuickJS-ng]** by Ben Noordhuis, Saúl Ibarra Corretgé and its contributors: the fork that
-  QuickJX is built on.
-- **[quickts]** by Marius Andra, written for [FrameOS]: most of QuickJX's TypeScript and JSX code,
-  which is type erasure, enums, parameter properties and JSX. QuickJX added decorators, `accessor`
+  Tuxpo is built on.
+- **[quickts]** by Marius Andra, written for [FrameOS]: most of Tuxpo's TypeScript and JSX code,
+  which is type erasure, enums, parameter properties and JSX. Tuxpo added decorators, `accessor`
   fields, namespaces that declare values, CommonJS and the automatic JSX runtime on top of it.
 - **[ICU]** by the Unicode Consortium, under the Unicode license: Intl.
 - **[ICU4X]** by the Unicode Consortium, under the Unicode license: the table of the Chinese
@@ -462,7 +440,7 @@ machines are too noisy to measure on.
 ## License
 
 MIT, as QuickJS, QuickJS-ng and quickts; see [LICENSE](LICENSE). Their copyright notices are
-kept there unchanged, and the QuickJX additions are Copyright (c) 2026 Elienay C. Macedo, under the
+kept there unchanged, and the Tuxpo additions are Copyright (c) 2026 Elienay C. Macedo, under the
 same terms.
 
 [QuickJS]: https://bellard.org/quickjs/

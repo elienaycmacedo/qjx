@@ -1,4 +1,5 @@
-// Tests of QuickJX's qjx (with Intl) and qjs (without Intl), run by qjx itself: binary/qjx suites/cli/run.js [qjx|qjs] [folder of the executables].
+// Tests of Tuxpo's executables, qjtx and tuxpo (with Intl) and qjts (without Intl), run by qjtx itself:
+// output/bin/qjtx suites/cli/run.js [qjtx|qjts|tuxpo] [folder of the executables].
 // The expected output of the files in bun-files.js is Bun 1.5.0's, kept in bun/ and written again by bun-refs.js.
 import * as std from "qjs:std";
 import * as os from "qjs:os";
@@ -7,7 +8,7 @@ const WIN = os.platform === "win32", sep = WIN ? "\\" : "/", EXE = WIN ? ".exe" 
 const join = (...parts) => parts.join(sep), exists = p => os.stat(p)[1] === 0, sleep = ms => new Promise(r => setTimeout(r, ms));
 const mkdirSync = p => { let at = null; for (const s of p.split(/[\\/]/)) { at = at === null ? s || sep : at.endsWith(sep) ? at + s : at + sep + s; if (s && !exists(at)) os.mkdir(at); } };
 const rmSync = p => { if (os.remove(p) < 0 && exists(p)) throw Error("could not remove " + p); };
-const here = import.meta.dirname, BIN = os.realpath(scriptArgs[2] ?? join(here, "..", "..", "binary"))[0], tmp = join(here, ".tmp"); mkdirSync(tmp);
+const here = import.meta.dirname, BIN = os.realpath(scriptArgs[2] ?? join(here, "..", "..", "output", "bin"))[0], tmp = join(here, ".tmp"); mkdirSync(tmp);
 const only = scriptArgs[1]; let failed = 0, n = 0, files = 0; const queue = [];
 // At most 3 processes at a time, in order of arrival.
 let active = 0; const waiting = [];
@@ -42,12 +43,12 @@ const fromBun = {}; for (const f of BUN) fromBun[f] = std.loadFile(join(here, "b
 const CLONE = `DataCloneError DataCloneError DataCloneError DataCloneError DataCloneError RangeError\n` + [["base", "Error", "e"], ["type", "TypeError", "t"], ["agg", "Error", "a"], ["sub", "Error", "s"], ["nomsg", "Error"], ["empty", "RangeError"], ["objmsg", "Error", "conv"], ["getmsg", "Error"], ["nullproto", "Error", "p"], ["nm", "SyntaxError", "nm"]].map(([k, t, m]) => { const s = `${t} ${t} ${m ?? ""} ${m === undefined ? "stack" : "message,stack"} string true undefined undefined`; return `${k} ${s} | ${s}\n`; }).join("") + "same true true\n";
 const CONSUME2 = "MapIterator { \n  [ 1, 2 ],\n} MapIterator { \n  [ 1, 2 ],\n}\n[\n  SetIterator { \n    \"a\",\n  }, SetIterator { \n    \"a\",\n  }\n]\n{\n  s: SetIterator { \n    \"a\",\n  },\n} SetIterator { \n  \"a\",\n}\nMapIterator { \n  [ 1, 2 ],\n} MapIterator { \n  [ 1, 2 ],\n}\n┌───┬────────┐\n│   │ Values │\n├───┼────────┤\n│ 0 │ a      │\n└───┴────────┘\n┌───┬────────┐\n│   │ Values │\n├───┼────────┤\n│ 0 │ a      │\n└───┴────────┘\n[\n  [ 1, 2 ]\n] [ \"a\" ] MapIterator { } SetIterator { }\n";
 const TS = "3 4 Blue 5 z naïve 2 olé 4\n9 true true\n9\n", JSX = '"x" k 3 1 true\n';
-for (const v of ["qjx", "qjs"]) {
+for (const v of ["qjtx", "qjts", "tuxpo"]) {
   if (only && only !== v) continue;
-  const q = join(BIN, v + EXE), small = v === "qjs", c = (name, args, expected, o) => addCase(`${v} ${name}`, q, args, expected, o);
+  const q = join(BIN, v + EXE), small = v === "qjts", c = (name, args, expected, o) => addCase(`${v} ${name}`, q, args, expected, o);
   c("ts", ["ts.ts"], TS); c("ts with a backslash", [join(here, "ts.ts")], TS); c("tsx", ["jsx.tsx"], JSX); c("classic jsx", ["classic.jsx"], "<a href><b>hi</b></a>\n");
   const d = join(tmp, v + " ç"); mkdirSync(d, { recursive: true });
-  c("std", ["std.js", d.replaceAll("\\", "/")], `line 1 line 2 null\n${WIN ? "16 16" : "14 14"} true\n0 null\n00042 x 1.50 undefined string\n{"a":[1,"é",null]}\nundefined undefined undefined function object QuickJX\npopen\ns m t1 t2\n`);
+  c("std", ["std.js", d.replaceAll("\\", "/")], `line 1 line 2 null\n${WIN ? "16 16" : "14 14"} true\n0 null\n00042 x 1.50 undefined string\n{"a":[1,"é",null]}\nundefined undefined undefined function object Tuxpo\npopen\ns m t1 t2\n`);
   c("limit in a worker", ["--memory-limit", "32000", "limit.js"], "InternalError out of memory\n");
   c("long path", ["long.js", join(tmp, v + "-long").replaceAll("\\", "/"), q], `true 7 7 ${WIN ? 21 : 20} 0 m.js,s.js\n0 0 0 2\n`.repeat(WIN ? 2 : 1) + "0000000\n");
   c("long string", ["-e", "try { 'x'.repeat(2 ** 30) } catch (e) { print(e.name, e.message) }"], "RangeError Out of memory\n");

@@ -1,6 +1,6 @@
 /* The engine as a program in another language sees it: through the C API of quickjs.h, with the
  * sources of `zig build static` (quickjs.c, libregexp.c, libunicode.c, dtoa.c) and nothing of the
- * command line. Built by `zig build bench` as binary/bench-embed; run.js runs it. Each benchmark
+ * command line. Built by `zig build bench` as output/bin/bench-embed; run.js runs it. Each benchmark
  * warms up, then runs in growing batches for MS milliseconds of CPU time (the first argument, 500 by
  * default; on Windows, of time), and prints the time of one call as "@bench " and JSON, as child.js does. */
 #include <stdio.h>
@@ -110,7 +110,7 @@ static void b_strings(void)
 
 static void b_json(void)
 {
-    static const char text[] = "{\"id\":42,\"name\":\"QuickJX\",\"tags\":[\"a\",\"b\",\"c\"],\"ok\":true,\"ratio\":0.5}";
+    static const char text[] = "{\"id\":42,\"name\":\"Tuxpo\",\"tags\":[\"a\",\"b\",\"c\"],\"ok\":true,\"ratio\":0.5}";
     JSValue v = JS_ParseJSON(ctx, text, sizeof text - 1, "<json>");
     check(v, "json");
     JSValue s = JS_JSONStringify(ctx, v, JS_UNDEFINED, JS_UNDEFINED);

@@ -1,5 +1,5 @@
 /* CommonJS in the command line, as in Bun: the source decides between an ES module and CommonJS
-   (see source/ts/quickts_commonjs.h, JS_EVAL_FLAG_COMMONJS), and the two can load each other.
+   (see source/syntax/ts/quickts_commonjs.h, JS_EVAL_FLAG_COMMONJS), and the two can load each other.
      - require() takes a module of either kind, and JSON. Of an ES module it gives the namespace,
        which it runs now (JS_RequireModule); one with top-level await is refused, as in Bun.
      - import of a CommonJS module runs it while the graph is being loaded, as Bun does, and gives
@@ -82,7 +82,7 @@ static JSValue cjs_resolve(JSContext *ctx, JSValueConst this_val, int argc, JSVa
         r = JS_EXCEPTION;
     } else if (is_file(n) || (strchr(n, ':') && !strchr(n, '/') && !strchr(n, '\\')) ||
                !strcmp(n, "react") || !strcmp(n, "react/jsx-runtime") || !strcmp(n, "react/jsx-dev-runtime")) {
-        /* the last ones: the JSX runtime that qjx has when no package gives one */
+        /* the last ones: the JSX runtime that qjtx has when no package gives one */
         r = JS_NewString(ctx, n);
     } else {
         r = JS_NewError(ctx);

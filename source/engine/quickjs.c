@@ -8985,7 +8985,7 @@ static bool js_is_hidden_frame(JSContext *ctx, JSStackFrame *sf)
     JSAtom file;
 
     if (!hide || !*hide)
-        hide = "qjx:";
+        hide = "tuxpo:";
     while (sf && !js_class_has_bytecode(JS_VALUE_GET_OBJ(sf->cur_func)->class_id))
         sf = sf->prev_frame;
     if (!sf)
