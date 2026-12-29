@@ -37,7 +37,8 @@ let failed = 0;
 const note = s => { details.push(s); std.out.puts(s + "\n"); std.out.flush(); };
 
 // Runs a program with its output (stdout and stderr together) in a file, and shows that output
-// as it grows, unless quiet; returns the exit code and the output, with \r turned into \n.
+// as it grows, unless quiet; returns the exit code and the output for the log: with \r turned
+// into \n, without terminal colors and without run-test262's progress lines (0/1234/0).
 function exec(argv, cwd = root, quiet = false) {
   const file = join(tmp, "step.out"), fd = os.open(file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC);
   let pid;
@@ -60,7 +61,8 @@ function exec(argv, cwd = root, quiet = false) {
     pump();
   }
   f.close();
-  const out = (std.loadFile(file) ?? "").replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+  const out = (std.loadFile(file) ?? "").replaceAll("\r\n", "\n").replaceAll("\r", "\n")
+    .replace(/\x1b\[[0-9;]*m/g, "").split("\n").filter(l => !/^\d+\/\d+\/\d+\s*$/.test(l)).join("\n");
   os.remove(file);
   return { code, out };
 }
