@@ -481,6 +481,18 @@ static inline bool JS_VALUE_IS_NAN(JSValue v)
 /* with JS_EVAL_FLAG_TYPESCRIPT: a declaration file (.d.ts), which only declares
    types. It is checked as an ambient context and runs no code */
 #define JS_EVAL_FLAG_TS_DECLARATION (1 << 14)
+/* with JS_EVAL_FLAG_TYPESCRIPT, the options of tsc that change what the code
+   does, as a tsconfig.json gives them: experimentalDecorators (the decorators
+   of TypeScript before TC39's, with those of parameters), emitDecoratorMetadata
+   (with them, the design:type, design:paramtypes and design:returntype that
+   tsc passes to Reflect.metadata) and useDefineForClassFields: false (a field
+   is assigned in the constructor, `this.x = v`, rather than defined) */
+#define JS_EVAL_FLAG_TS_LEGACY_DECORATORS (1 << 15)
+#define JS_EVAL_FLAG_TS_DECORATOR_METADATA (1 << 16)
+#define JS_EVAL_FLAG_TS_ASSIGN_CLASS_FIELDS (1 << 17)
+/* with JS_EVAL_FLAG_TS_DECORATOR_METADATA: strictNullChecks is false, so that
+   `string | null` is String */
+#define JS_EVAL_FLAG_TS_LOOSE_NULLS (1 << 18)
 
 /* .d.ts, .d.mts, .d.cts and, as in tsc, .d.<ext>.ts for the types of a file of
    another kind (styles.d.css.ts); `n` is the length of the name, `len` of .ts */
@@ -1458,6 +1470,10 @@ typedef JSModuleDef *JSModuleLoaderFunc2(JSContext *ctx,
 typedef int JSModuleCheckSupportedImportAttributes(JSContext *ctx, void *opaque,
                                                    JSValueConst attributes);
 
+/* The default module filename normalizer: `name` relative to `base_name`.
+   Returns a string allocated with js_malloc(), or NULL. */
+JS_EXTERN char *JS_DefaultModuleNormalize(JSContext *ctx, const char *base_name,
+                                          const char *name);
 /* module_normalize = NULL is allowed and invokes the default module
    filename normalizer */
 JS_EXTERN void JS_SetModuleLoaderFunc(JSRuntime *rt,

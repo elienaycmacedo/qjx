@@ -61,6 +61,9 @@ typedef enum {
     TS_SYM_EXPORT_CONST, /* owner: the namespace; an `export const` */
     TS_SYM_EXPORT_VAR,  /* `export var` in this block of a namespace */
     TS_SYM_EXPORT_LET,  /* `export let` or `export const`, idem */
+    TS_SYM_TYPE_NS,     /* a namespace that declares only types: erased */
+    TS_SYM_TYPE,        /* an interface or a type alias */
+    TS_SYM_DECLARED,    /* `declare var x`: a value for tsc, though none exists */
 } TSSymbolKind;
 
 struct TSEnumConst {
@@ -88,8 +91,11 @@ struct TSAlias {
     struct TSAlias *next;
     JSFunctionDef *fd;
     JSAtom name;
+    int scope_level;
     int start, end;     /* its code, in fd->byte_code */
     bool used;
+    bool dropped;       /* a declaration of the same name came later */
+    bool require;       /* `import x = require("m")`, which makes a module of the file for tsc */
 };
 
 static JSFunctionDef *ts_root(JSFunctionDef *fd)
@@ -180,6 +186,129 @@ static __exception int ts_symbol_add(JSContext *ctx, TSSymbol *sym, JSAtom name)
         return -1;
     sym->names[sym->count++] = JS_DupAtom(ctx, name);
     return 0;
+}
+
+/* A namespace that declares only types was erased: an alias of it, or of a
+   name inside it, is a type too (see ts_parse_import_equals). */
+static __exception int ts_note_type_ns(JSParseState *s, JSAtom name)
+{
+    JSFunctionDef *fd = s->cur_func;
+
+    return ts_get_symbol(s, fd, fd->scope_level, name, TS_SYM_TYPE_NS) ? 0 : -1;
+}
+
+/* An interface or a type alias: `export default Foo` and `export = Foo` are
+   erased for it */
+static __exception int ts_note_type_name(JSParseState *s, JSAtom name)
+{
+    JSFunctionDef *fd = s->cur_func;
+
+    return ts_get_symbol(s, fd, fd->scope_level, name, TS_SYM_TYPE) ? 0 : -1;
+}
+
+static __exception int ts_note_declared_value(JSParseState *s, JSAtom name)
+{
+    JSFunctionDef *fd = s->cur_func;
+
+    return ts_get_symbol(s, fd, fd->scope_level, name, TS_SYM_DECLARED) ? 0 : -1;
+}
+
+static bool ts_is_type_sym(JSParseState *s, JSAtom name, bool any_type);
+
+/* Whether `name`, where the parser is, is a namespace that was erased for
+   declaring only types, and no value of the same name hides it. */
+static bool ts_is_type_ns(JSParseState *s, JSAtom name)
+{
+    return ts_is_type_sym(s, name, false);
+}
+
+/* Idem, or an interface or a type alias, and no value of that name is declared */
+static bool ts_is_type_name(JSParseState *s, JSAtom name)
+{
+    TSSymbol *sym;
+
+    for (sym = ts_root(s->cur_func)->ts_symbols; sym; sym = sym->next)
+        if (sym->kind == TS_SYM_DECLARED && sym->name == name)
+            return false;
+    return ts_is_type_sym(s, name, true);
+}
+
+static bool ts_is_type_sym(JSParseState *s, JSAtom name, bool any_type)
+{
+    JSFunctionDef *cur = s->cur_func, *fd;
+    TSSymbol *sym;
+
+    for (sym = ts_root(cur)->ts_symbols; sym; sym = sym->next) {
+        if (!(sym->kind == TS_SYM_TYPE_NS || (any_type && sym->kind == TS_SYM_TYPE)) || sym->name != name)
+            continue;
+        for (fd = cur; fd && fd != sym->owner; fd = fd->parent) {
+            if (find_var(s->ctx, fd, name) >= 0)
+                break;          /* a value of that name, nearer */
+        }
+        if (fd != sym->owner)
+            continue;
+        if (fd == cur && sym->scope_level != fd->scope_level &&
+            !is_child_scope(s->ctx, fd, sym->scope_level, fd->scope_level))
+            continue;
+        return true;
+    }
+    return false;
+}
+
+/* Whether `name` is already declared in the current scope of the parser, by
+   a variable, a function, a class or a parameter. */
+static bool ts_declared_here(JSParseState *s, JSAtom name)
+{
+    JSContext *ctx = s->ctx;
+    JSFunctionDef *fd = s->cur_func;
+    int idx = find_lexical_decl(ctx, fd, name, fd->scope_first, true);
+
+    if (idx >= GLOBAL_VAR_OFFSET)
+        return true;
+    if (idx >= 0 && fd->vars[idx].scope_level == fd->scope_level)
+        return true;
+    if (fd->scope_level == fd->body_scope) {
+        if (find_var(ctx, fd, name) >= 0)
+            return true;
+        if (fd->is_global_var && find_global_var(fd, name))
+            return true;
+    }
+    return false;
+}
+
+/* A declaration of `name` in the current scope comes after `import name =
+   A.B`. tsc only allows that when the alias is a type, so the alias goes: its
+   variable loses its name and its code is erased (ts_elide_aliases). */
+static void ts_drop_alias(JSParseState *s, JSAtom name)
+{
+    JSContext *ctx = s->ctx;
+    JSFunctionDef *fd = s->cur_func;
+    TSAlias *al;
+    int i;
+
+    for (al = ts_root(fd)->ts_aliases; al; al = al->next) {
+        if (al->fd != fd || al->name != name || al->dropped ||
+            al->scope_level != fd->scope_level)
+            continue;
+        for (i = 0; i < fd->var_count; i++) {
+            JSVarDef *vd = &fd->vars[i];
+            if (vd->var_name == name && vd->scope_level == al->scope_level) {
+                JS_FreeAtom(ctx, vd->var_name);
+                vd->var_name = JS_ATOM_empty_string;
+                break;
+            }
+        }
+        /* at the top level of a module or a script, a global variable */
+        for (i = 0; i < fd->global_var_count; i++) {
+            JSGlobalVar *hf = &fd->global_vars[i];
+            if (hf->var_name == name && hf->scope_level == al->scope_level) {
+                JS_FreeAtom(ctx, hf->var_name);
+                hf->var_name = JS_ATOM_empty_string;
+                break;
+            }
+        }
+        al->dropped = true;
+    }
 }
 
 /* `name` is declared in the body of a namespace, without `export` */
@@ -564,6 +693,22 @@ static __exception int ts_parse_namespace(JSParseState *s, bool export_flag)
     return -1;
 }
 
+/* Whether `import` is followed by `x =`, the current token being `import`.
+   The position does not change. */
+static bool ts_import_equals_ahead(JSParseState *s)
+{
+    JSParsePos pos;
+    bool r = false;
+
+    js_parse_get_pos(s, &pos);
+    if (next_token(s) == 0 && s->token.val == TOK_IDENT &&
+        !s->token.u.ident.is_reserved)
+        r = peek_token(s, false) == '=';
+    if (js_parse_seek_token(s, &pos))
+        return false;
+    return r;
+}
+
 /* `import x = A.B.C;`, the current token being `x` */
 static __exception int ts_parse_import_equals(JSParseState *s, bool export_flag)
 {
@@ -589,10 +734,42 @@ static __exception int ts_parse_import_equals(JSParseState *s, bool export_flag)
     }
     if (s->token.val != TOK_IDENT || s->token.u.ident.is_reserved)
         return js_parse_error(s, "identifier expected");
+    /* `import exports = N.c` at the top of a file: a name of its own, not the
+       one of CommonJS, so the file is not read as CommonJS */
+    if (s->cjs && !fd->parent && !fd->ts_ns &&
+        (ts_is_word(s, "exports") || ts_is_word(s, "require") || ts_is_word(s, "module") ||
+         ts_is_word(s, "__filename") || ts_is_word(s, "__dirname"))) {
+        s->esm = true;
+        return js_parse_error(s, "import and export need an ES module");
+    }
     name = JS_DupAtom(ctx, s->token.u.ident.atom);
     if (next_token(s) || js_parse_expect(s, '='))
         goto fail;
     require = ts_is_word(s, "require") && peek_token(s, false) == '(';
+    /* An alias of a namespace that declares only types is a type, and so is
+       one whose name is already taken: tsc allows that only for a type. tsc
+       emits nothing for either. */
+    if (!require && s->token.val == TOK_IDENT &&
+        (ts_is_type_ns(s, s->token.u.ident.atom) ||
+         (!ns_export && !export_flag && ts_declared_here(s, name)) ||
+         (ns_export && ts_symbol_has(fd->ts_ns, name)))) {
+        for (;;) {
+            if (next_token(s))
+                goto fail;
+            if (s->token.val != '.')
+                break;
+            if (next_token(s))
+                goto fail;
+            if (!token_is_ident(s->token.val)) {
+                js_parse_error(s, "identifier expected");
+                goto fail;
+            }
+        }
+        if (!ns_export && ts_note_type_ns(s, name))
+            goto fail;
+        JS_FreeAtom(ctx, name);
+        return js_parse_expect_semi(s);
+    }
     if (ns_export) {
         if (ts_symbol_add(ctx, fd->ts_ns, name))
             goto fail;
@@ -646,6 +823,8 @@ static __exception int ts_parse_import_equals(JSParseState *s, bool export_flag)
             goto fail;
         al->fd = fd;
         al->name = JS_DupAtom(ctx, name);
+        al->scope_level = fd->scope_level;
+        al->require = require;
         al->start = start;
         al->end = fd->byte_code.size;
         al->next = root->ts_aliases;
@@ -704,6 +883,10 @@ static void ts_elide_aliases(JSContext *ctx, JSFunctionDef *fd)
     if (!list)
         return;
     for (al = list; al; al = al->next) {
+        /* at the top of a script, the alias is a global variable that other
+           scripts may read: tsc keeps it */
+        if (!fd->module && al->fd == fd && al->scope_level == fd->body_scope && !al->require)
+            al->used = true;
         for (i = 0; fd->module && i < fd->module->export_entries_count; i++) {
             JSExportEntry *me = &fd->module->export_entries[i];
             if (me->export_type == JS_EXPORT_TYPE_LOCAL && me->local_name == al->name)
@@ -714,7 +897,7 @@ static void ts_elide_aliases(JSContext *ctx, JSFunctionDef *fd)
         continue;
     for (al = list; al; al = al->next) {
         uint8_t *buf = al->fd->byte_code.buf;
-        if (al->used)
+        if (al->used && !al->dropped)
             continue;
         free_bytecode_atoms(ctx->rt, buf + al->start, al->end - al->start, false);
         memset(buf + al->start, OP_nop, al->end - al->start);

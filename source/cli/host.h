@@ -18,9 +18,12 @@ extern int (*js_std_zone_changed)(const char *name);   /* quickjs-libc.c: std.se
 int qjs_base(JSContext *ctx);
 extern int qjs_lang;
 extern bool qjs_pure;   /* a context with only the language */
+int qjs_tsconfig(const char *name);   /* the flags that its tsconfig.json gives a TypeScript file, see tsconfig.h */
 static inline int qjs_flags(const char *name)
 {
     int f = *name == '<' ? qjs_lang : qjs_pure ? quickts_eval_flags(name) : quickts_file_flags(name); size_t n = strlen(name);
+    if ((f & JS_EVAL_FLAG_TYPESCRIPT) && *name != '<')
+        f |= qjs_tsconfig(name);
     return f || qjs_pure || *name == '<' || n < 3 || strcmp(name + n - 3, ".js") ? f : JS_EVAL_FLAG_JSX;   /* .js accepts JSX, as in Bun */
 }
 JSModuleDef *qjs_loader(JSContext *ctx, const char *name, void *opaque, JSValueConst attributes);

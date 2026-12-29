@@ -197,6 +197,13 @@ static int ts_elide_imports(JSContext *ctx, JSModuleDef *m, JSValueConst func)
         JSReqModuleEntry *rme = &m->req_module_entries[i];
         map[i] = n;
         if (rme->ts_needed) {
+            /* the import attributes of the imports that stay are checked
+               now: tsc erases the others with their attributes */
+            if (!JS_IsUndefined(rme->attributes) && ctx->rt->module_check_attrs &&
+                ctx->rt->module_check_attrs(ctx, ctx->rt->module_loader_opaque, rme->attributes) < 0) {
+                js_free(ctx, map);
+                return -1;
+            }
             m->req_module_entries[n++] = *rme;
         } else {
             JS_FreeAtom(ctx, rme->module_name);

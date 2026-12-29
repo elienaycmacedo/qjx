@@ -141,15 +141,25 @@ static __exception int ts_parse_decorators(JSParseState *s)
 /* The decorators of a class. js_parse_class() takes the array. */
 static __exception int ts_parse_class_decorators(JSParseState *s)
 {
-    if (s->ts_class_decorated)
+    if (s->ts_class_decorated || s->ts_legacy_class)
         return js_parse_error(s, "decorators go before or after 'export', not both");
-    if (ts_parse_decorators(s))
+    if (s->ts_legacy_decorators) {
+        /* parsed again after the class, see quickts_legacy.h */
+        const uint8_t *start = s->token.ptr;
+        js_parse_get_pos(s, &s->ts_legacy_pos);
+        if (ts_skip_param_decorators(s) || ts_erased(s, start, ""))
+            return -1;
+    } else if (ts_parse_decorators(s)) {
         return -1;
+    }
     if (ts_try_abstract_class(s) < 0)
         return -1;
     if (s->token.val != TOK_CLASS && s->token.val != TOK_EXPORT)
         return js_parse_error(s, "a class is expected after a decorator");
-    s->ts_class_decorated = true;
+    if (s->ts_legacy_decorators)
+        s->ts_legacy_class = true;
+    else
+        s->ts_class_decorated = true;
     return 0;
 }
 

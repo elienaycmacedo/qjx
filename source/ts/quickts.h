@@ -762,6 +762,12 @@ static __exception int ts_skip_type_unit(JSParseState *s)
                 return -1;
             continue;
         }
+        /* `keyof.X`: a namespace may have the name of an operator */
+        if ((ts_is_word(s, "unique") || ts_is_word(s, "keyof") ||
+             ts_is_word(s, "readonly") || ts_is_word(s, "infer") ||
+             ts_is_word(s, "asserts") || ts_is_word(s, "abstract")) &&
+            peek_token(s, false) == '.')
+            break;
         if (ts_is_word(s, "unique")) {
             if (next_token(s))
                 return -1;
@@ -844,7 +850,10 @@ static __exception int ts_skip_type_unit(JSParseState *s)
             return -1;
         break;
     default:
-        if (!ts_is_binding_name(s))
+        /* `x: break`: tsc reads a reserved word as the name of a type that it
+           does not find, and the type is erased anyway */
+        if (!ts_is_binding_name(s) &&
+            !(s->token.val >= TOK_FIRST_KEYWORD && s->token.val <= TOK_LAST_KEYWORD))
             return ts_error(s, "TypeScript type expected");
         /* `x as number < y` is a comparison: these take no arguments */
         t = ts_is_word(s, "any") || ts_is_word(s, "unknown") ||
@@ -1433,39 +1442,150 @@ static int ts_skip_declare_function(JSParseState *s)
    Every statement of the body must be type-only: `interface`, `type X =`,
    `declare ...`, or a nested namespace that passes the same test, each
    optionally `export`ed. Anything else, at any depth, declares a value. */
+static __exception int ts_note_type_ns(JSParseState *s, JSAtom name);
+static __exception int ts_note_type_name(JSParseState *s, JSAtom name);
+static __exception int ts_note_declared_value(JSParseState *s, JSAtom name);
+static bool ts_is_type_ns(JSParseState *s, JSAtom name);
+static bool ts_is_type_name(JSParseState *s, JSAtom name);
+
+/* The names that a type-only namespace body declares, while it is read */
+typedef struct {
+    JSContext *ctx;
+    JSAtom names[32];
+    int count;
+} TSTypeNames;
+
+static void ts_type_names_add(TSTypeNames *t, JSAtom name)
+{
+    if (t->count < (int)countof(t->names))
+        t->names[t->count++] = JS_DupAtom(t->ctx, name);
+}
+
+static bool ts_type_names_has(const TSTypeNames *t, JSAtom name)
+{
+    int i;
+
+    for (i = 0; i < t->count; i++) {
+        if (t->names[i] == name)
+            return true;
+    }
+    return false;
+}
+
+/* The name declared by the type declaration that starts at the current
+   token (`interface X`, `type X`, `namespace X`, `module X`), or
+   JS_ATOM_NULL. The position does not change. */
+static JSAtom ts_peek_type_name(JSParseState *s)
+{
+    JSParsePos pos;
+    JSAtom name = JS_ATOM_NULL;
+
+    if (!ts_is_word(s, "interface") && !ts_is_word(s, "type") &&
+        !ts_is_word(s, "namespace") && !ts_is_word(s, "module"))
+        return JS_ATOM_NULL;
+    js_parse_get_pos(s, &pos);
+    if (next_token(s) == 0 && s->token.val == TOK_IDENT)
+        name = JS_DupAtom(s->ctx, s->token.u.ident.atom);
+    if (js_parse_seek_token(s, &pos)) {
+        JS_FreeAtom(s->ctx, name);
+        return JS_ATOM_NULL;
+    }
+    return name;
+}
+
+/* `import X = A.B.C;` in the body of a namespace, the current token being
+   `import`: 1 when A is a type (a type-only name of `t`, or a namespace that
+   was erased), which makes X a type too. */
+static int ts_skip_type_alias(JSParseState *s, TSTypeNames *t)
+{
+    JSAtom name;
+
+    if (next_token(s))
+        return -1;
+    if (s->token.val != TOK_IDENT || s->token.u.ident.is_reserved)
+        return ts_error(s, "not a type");
+    name = JS_DupAtom(s->ctx, s->token.u.ident.atom);
+    if (next_token(s) || s->token.val != '=' || next_token(s)) {
+        JS_FreeAtom(s->ctx, name);
+        return s->token.val == '=' ? -1 : ts_error(s, "not a type");
+    }
+    if (s->token.val != TOK_IDENT ||
+        (!ts_type_names_has(t, s->token.u.ident.atom) &&
+         !ts_is_type_ns(s, s->token.u.ident.atom))) {
+        JS_FreeAtom(s->ctx, name);
+        return ts_error(s, "not a type");
+    }
+    ts_type_names_add(t, name);
+    JS_FreeAtom(s->ctx, name);
+    for (;;) {
+        if (next_token(s))
+            return -1;
+        if (s->token.val != '.')
+            break;
+        if (next_token(s))
+            return -1;
+        if (!token_is_ident(s->token.val))
+            return ts_error(s, "not a type");
+    }
+    if (s->token.val == ';' && next_token(s))
+        return -1;
+    return 1;
+}
+
 static int ts_skip_namespace_body(JSParseState *s)
 {
+    TSTypeNames t;
+    int ret = -1, i;
+
     if (js_check_stack_overflow(s->ctx->rt, 0)) {
         (void)JS_ThrowStackOverflow(s->ctx);
         return -1;
     }
     if (next_token(s))                      /* '{' */
         return -1;
+    t.ctx = s->ctx;
+    t.count = 0;
     for (;;) {
         bool exported;
-        int ret;
+        JSAtom name;
 
         if (s->token.val == '}') {
-            if (next_token(s))
-                return -1;
-            return 1;
+            ret = next_token(s) ? -1 : 1;
+            break;
         }
-        if (s->token.val == TOK_EOF)
-            return ts_error(s, "unterminated namespace");
+        if (s->token.val == TOK_EOF) {
+            ret = ts_error(s, "unterminated namespace");
+            break;
+        }
         if (s->token.val == ';') {
             if (next_token(s))
-                return -1;
+                break;
             continue;
         }
         exported = (s->token.val == TOK_EXPORT);
         if (exported && next_token(s))
-            return -1;
+            break;
+        if (s->token.val == TOK_IMPORT) {
+            ret = ts_skip_type_alias(s, &t);
+            if (ret <= 0)
+                break;
+            continue;
+        }
+        name = ts_peek_type_name(s);
         ret = ts_try_type_decl(s, exported);
+        if (ret > 0 && name != JS_ATOM_NULL)
+            ts_type_names_add(&t, name);
+        JS_FreeAtom(s->ctx, name);
         if (ret < 0)
-            return -1;
-        if (ret == 0)
-            return ts_error(s, "not a type");
+            break;
+        if (ret == 0) {
+            ret = ts_error(s, "not a type");
+            break;
+        }
     }
+    for (i = 0; i < t.count; i++)
+        JS_FreeAtom(s->ctx, t.names[i]);
+    return ret;
 }
 
 /* The body of an ambient namespace, the current token being '{', or with
@@ -1636,6 +1756,7 @@ static __exception int ts_parse_namespace(JSParseState *s, bool export_flag);
 static int ts_try_type_decl(JSParseState *s, bool export_flag)
 {
     JSParsePos pos;
+    JSAtom alias;
     int tok;
 
     if (!s->ts)
@@ -1647,6 +1768,9 @@ static int ts_try_type_decl(JSParseState *s, bool export_flag)
         if (tok != TOK_IDENT && !(tok >= TOK_FIRST_KEYWORD && tok <= TOK_LAST_KEYWORD))
             return 0;
         if (next_token(s))
+            return -1;
+        /* a name of a type only, which `export default Foo` erases */
+        if (!s->ts_quiet && s->token.val == TOK_IDENT && ts_note_type_name(s, s->token.u.ident.atom))
             return -1;
         if (next_token(s))                  /* the name */
             return -1;
@@ -1682,13 +1806,22 @@ static int ts_try_type_decl(JSParseState *s, bool export_flag)
                 return -1;
             return 0;
         }
-        if (next_token(s))
+        alias = JS_DupAtom(s->ctx, s->token.u.ident.atom);
+        if (next_token(s)) {
+            JS_FreeAtom(s->ctx, alias);
             return -1;
+        }
         if (s->token.val != '=' && s->token.val != '<') {
+            JS_FreeAtom(s->ctx, alias);
             if (js_parse_seek_token(s, &pos))
                 return -1;
             return 0;
         }
+        if (!s->ts_quiet && ts_note_type_name(s, alias)) {
+            JS_FreeAtom(s->ctx, alias);
+            return -1;
+        }
+        JS_FreeAtom(s->ctx, alias);
         if (ts_type_params(s))
             return -1;
         if (ts_expect(s, '='))
@@ -1712,6 +1845,19 @@ static int ts_try_type_decl(JSParseState *s, bool export_flag)
             if (js_parse_seek_token(s, &pos))
                 return -1;
             return 0;
+        }
+        /* `declare var m`: a value of that name, for tsc, which `export = m`
+           keeps though a namespace of only types has the name too */
+        if (!s->ts_quiet && (s->token.val == TOK_VAR || s->token.val == TOK_LET || s->token.val == TOK_CONST ||
+                             s->token.val == TOK_FUNCTION || s->token.val == TOK_CLASS)) {
+            JSParsePos at;
+            js_parse_get_pos(s, &at);
+            if (next_token(s))
+                return -1;
+            if (s->token.val == TOK_IDENT && ts_note_declared_value(s, s->token.u.ident.atom))
+                return -1;
+            if (js_parse_seek_token(s, &at))
+                return -1;
         }
         /* `declare const|let|var a: T, b?: U = 1;`: each annotation is
            parsed as a type, so `{ x: 1 } | null`, `Map<K, { v: V }>` and a
@@ -1763,6 +1909,7 @@ static int ts_try_type_decl(JSParseState *s, bool export_flag)
        only types, otherwise see quickts_namespace.h. */
     if (ts_is_word(s, "namespace") || ts_is_word(s, "module")) {
         JSParsePos name_pos;
+        JSAtom ns_name;
         js_parse_get_pos(s, &pos);
         if (next_token(s))
             return -1;
@@ -1772,22 +1919,30 @@ static int ts_try_type_decl(JSParseState *s, bool export_flag)
             return 0;
         }
         js_parse_get_pos(s, &name_pos);
+        ns_name = JS_DupAtom(s->ctx, s->token.u.ident.atom);
         for (;;) {
-            if (next_token(s))
-                return -1;
-            if (s->token.val != '.')
+            tok = next_token(s);
+            if (tok || s->token.val != '.')
                 break;
-            if (next_token(s))
-                return -1;
+            tok = next_token(s);
+            if (tok)
+                break;
         }
-        if (s->token.val != '{') {
-            if (js_parse_seek_token(s, &pos))
+        if (tok || s->token.val != '{') {
+            JS_FreeAtom(s->ctx, ns_name);
+            if (tok || js_parse_seek_token(s, &pos))
                 return -1;
             return 0;
         }
         s->ts_quiet++;
         tok = ts_skip_namespace_body(s);
         s->ts_quiet--;
+        /* erased: an alias of it is a type (ts_parse_import_equals) */
+        if (tok > 0 && !s->ts_quiet && ts_note_type_ns(s, ns_name)) {
+            JS_FreeAtom(s->ctx, ns_name);
+            return -1;
+        }
+        JS_FreeAtom(s->ctx, ns_name);
         if (tok > 0 || s->ts_quiet)
             return tok;
         ts_clear_error(s);

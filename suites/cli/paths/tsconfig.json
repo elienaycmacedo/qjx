@@ -1,0 +1,7 @@
+{
+  "compilerOptions": {
+    "baseUrl": "./src",
+    // comments
+    "paths": { "@lib/*": ["lib/*"], "@v": ["../vendor/v.ts"], "fallback/*": ["missing/*", "lib/*"], },
+  },
+}

@@ -77,11 +77,69 @@ static __exception int ts_cjs_skip_import(JSParseState *s)
     return js_parse_expect_semi(s);
 }
 
-/* `export = value;` */
+/* `export = value;`: module.exports in CommonJS. In an ES module, which a
+   file with import statements is, it is the default export, and what
+   require() gives for the module (JS_RequireModule), as tsc's CommonJS would. */
 static __exception int ts_parse_export_equals(JSParseState *s)
 {
     JSAtom module, exports = JS_ATOM_NULL;
+    JSParsePos pos;
     int ret = -1;
+
+    /* `export = Foo`, Foo a type only: tsc emits nothing */
+    js_parse_get_pos(s, &pos);
+    if (next_token(s) || next_token(s))
+        return -1;
+    if (s->token.val == TOK_IDENT && ts_is_type_name(s, s->token.u.ident.atom)) {
+        if (next_token(s))
+            return -1;
+        if (s->token.val == ';' || s->token.val == '}' || s->token.val == TOK_EOF || s->got_lf)
+            return js_parse_expect_semi(s);
+    }
+    if (js_parse_seek_token(s, &pos))
+        return -1;
+    /* `export = Foo` before `interface Foo`: see ts_export_equals_end() */
+    {
+        bool lone = false;
+        JSAtom name = JS_ATOM_NULL;
+        if (next_token(s) || next_token(s))
+            return -1;
+        if (s->token.val == TOK_IDENT) {
+            name = JS_DupAtom(s->ctx, s->token.u.ident.atom);
+            if (next_token(s)) {
+                JS_FreeAtom(s->ctx, name);
+                return -1;
+            }
+            lone = s->token.val == ';' || s->token.val == '}' || s->token.val == TOK_EOF || s->got_lf;
+        }
+        if (js_parse_seek_token(s, &pos)) {
+            JS_FreeAtom(s->ctx, name);
+            return -1;
+        }
+        JS_FreeAtom(s->ctx, s->ts_eq_name);
+        s->ts_eq_name = lone ? name : JS_ATOM_NULL;
+        if (!lone)
+            JS_FreeAtom(s->ctx, name);
+        s->ts_eq_start = s->cur_func->byte_code.size;
+        s->ts_eq_export = s->cur_func->module && !s->cjs ? s->cur_func->module->export_entries_count : -1;
+    }
+
+    if (s->cur_func->module && !s->cjs) {
+        JSModuleDef *m = s->cur_func->module;
+        if (next_token(s) || next_token(s) || js_parse_assign_expr(s))
+            return -1;
+        set_object_name(s, JS_ATOM_default);
+        if (define_var(s, s->cur_func, JS_ATOM__default_, JS_VAR_DEF_LET) < 0)
+            return -1;
+        emit_op(s, OP_scope_put_var_init);
+        emit_atom(s, JS_ATOM__default_);
+        emit_u16(s, 0);
+        if (!add_export_entry(s, m, JS_ATOM__default_, JS_ATOM_default, JS_EXPORT_TYPE_LOCAL))
+            return -1;
+        m->ts_export_equals = true;
+        s->ts_eq_end = s->cur_func->byte_code.size;
+        return js_parse_expect_semi(s);
+    }
 
     module = JS_NewAtom(s->ctx, "module");
     if (module == JS_ATOM_NULL)
@@ -94,11 +152,39 @@ static __exception int ts_parse_export_equals(JSParseState *s)
         goto done;
     emit_op(s, OP_put_field);
     emit_atom(s, exports);
+    s->ts_eq_end = s->cur_func->byte_code.size;
     ret = js_parse_expect_semi(s);
  done:
     JS_FreeAtom(s->ctx, module);
     JS_FreeAtom(s->ctx, exports);
     return ret;
+}
+
+/* The end of the file: `export = Foo`, Foo a type declared after it, emits
+   nothing, as in tsc */
+static void ts_export_equals_end(JSParseState *s, JSFunctionDef *fd)
+{
+    JSAtom name = s->ts_eq_name;
+    JSModuleDef *m = fd->module;
+
+    if (name == JS_ATOM_NULL)
+        return;
+    s->ts_eq_name = JS_ATOM_NULL;
+    if (ts_is_type_name(s, name) && find_var(s->ctx, fd, name) < 0 && s->ts_eq_end > s->ts_eq_start &&
+        !fd->byte_code.error) {
+        uint8_t *buf = fd->byte_code.buf;
+        free_bytecode_atoms(s->ctx->rt, buf + s->ts_eq_start, s->ts_eq_end - s->ts_eq_start, false);
+        memset(buf + s->ts_eq_start, OP_nop, s->ts_eq_end - s->ts_eq_start);
+        if (m && s->ts_eq_export >= 0 && s->ts_eq_export < m->export_entries_count) {
+            JSExportEntry *me = &m->export_entries[s->ts_eq_export];
+            JS_FreeAtom(s->ctx, me->local_name);
+            JS_FreeAtom(s->ctx, me->export_name);
+            memmove(me, me + 1, sizeof(*me) * (m->export_entries_count - s->ts_eq_export - 1));
+            m->export_entries_count--;
+            m->ts_export_equals = false;
+        }
+    }
+    JS_FreeAtom(s->ctx, name);
 }
 
 /* The function that holds the body of a CommonJS module. */

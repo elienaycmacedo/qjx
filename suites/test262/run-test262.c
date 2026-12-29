@@ -232,6 +232,11 @@ char *skip_prefix(const char *str, const char *prefix)
 char *get_basename(const char *filename)
 {
     const char *p = strrchr(filename, '/');
+#ifdef _WIN32
+    const char *b = strrchr(filename, '\\');
+    if (b && (!p || b > p))
+        p = b;   /* suites\quickjs\tests.conf */
+#endif
     if (!p)
         return NULL;
     return strdup_len(filename, p - filename);

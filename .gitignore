@@ -4,6 +4,8 @@ zig-out/
 
 # Build output and test scratch
 binary/
+.deps/
+quickjx-test-*.log
 suites/cli/.tmp/
 suites/typescript/.tmp/
 
