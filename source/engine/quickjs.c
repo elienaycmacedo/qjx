@@ -21624,7 +21624,12 @@ static JSValue js_call_frame(JSContext *caller_ctx, JSValueConst func_obj,
                 } else {
                 put_field_slow_path:
                     sf->cur_pc = pc;
-                    ret = put_field_slow(ctx, b, pc, obj, atom, sp[-1]);
+                    if (JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT &&
+                        JS_VALUE_GET_OBJ(obj)->class_id == JS_CLASS_OBJECT)
+                        ret = put_field_slow(ctx, b, pc, obj, atom, sp[-1]);
+                    else
+                        ret = JS_SetPropertyInternal2(ctx, obj, atom, sp[-1], obj,
+                                                      JS_PROP_THROW_STRICT);
                     JS_FreeValue(ctx, obj);
                     sp -= 2;
                     if (unlikely(ret < 0))
@@ -48582,7 +48587,7 @@ static JSValue *build_arg_list_buf(JSContext *ctx, uint32_t *plen,
                            JS_MAX_LOCAL_VARS);
         return NULL;
     }
-    if (len <= buf_len) {
+    if (buf && len <= buf_len) {
         tab = buf;
     } else {
         /* avoid allocating 0 bytes */
