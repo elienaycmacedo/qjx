@@ -13,6 +13,10 @@
 # Every step runs even when an earlier one fails, unless it needs what that step built.
 # The log, quickjx-test-linux.log (or -macos), starts with the commit and a summary, and the
 # output of each step follows. Usage: ./test.sh [step...]   (default: all; see STEPS below)
+#
+# The step bench is not in the default run: ./test.sh bench builds this tree and another commit
+# (QUICKJX_BENCH_BASE, origin/main by default) in .deps/bench-base, runs suites/bench/run.js on both
+# in the same rounds, and keeps the results in quickjx-bench-linux.json (or -macos).
 
 set -u
 cd "$(dirname "$0")"
@@ -63,7 +67,7 @@ last_line() {
   if grep -q '^known failures:' "$1" 2>/dev/null; then
     sed -nE 's/^(parse|run): ([0-9]+) of ([0-9]+) [^(]*(\([0-9.]+%\)).*/\1 \2\/\3 \4/p; s/^known failures: [0-9]+, (new: [0-9]+).*/\1/p' "$1" | tr '\n' ' ' | cut -c1-150
   else
-    grep -E 'Result:|pass|parse:|run:|error' "$1" 2>/dev/null | tail -n 2 | tr '\n' ' ' | cut -c1-150
+    grep -E 'Result:|pass|parse:|run:|error|against base:' "$1" 2>/dev/null | tail -n 2 | tr '\n' ' ' | cut -c1-150
   fi
 }
 
@@ -151,6 +155,25 @@ deps() {
 if command -v zig >/dev/null && [ "$(zig version 2>/dev/null)" = "$ZIG_VERSION" ]; then ZIG=$(command -v zig); else ZIG="$ROOT/.deps/zig/zig"; fi
 ICU=-Dicu=vendor/icu/source
 
+# bench: this tree and the base commit, each with qjs and bench-embed (a base older than the
+# suite has no bench-embed, and is measured without it)
+BENCH_BASE=${QUICKJX_BENCH_BASE:-origin/main}
+bench_build() {
+  set -e
+  "$ZIG" build
+  "$ZIG" build bench
+  local commit; commit=$(git rev-parse --verify "$BENCH_BASE^{commit}")
+  echo "base: $BENCH_BASE ($commit)"
+  if [ -d .deps/bench-base ]; then git -C .deps/bench-base checkout -q --detach "$commit"
+  else git worktree add -q --detach .deps/bench-base "$commit"; fi
+  (cd .deps/bench-base && "$ZIG" build && { "$ZIG" build bench 2>/dev/null || echo "base: no bench-embed (older than the suite)"; })
+}
+bench_run() {
+  local embed=()
+  [ -x .deps/bench-base/binary/bench-embed ] && embed=(--base-embed .deps/bench-base/binary/bench-embed)
+  binary/qjs suites/bench/run.js --base .deps/bench-base/binary/qjs "${embed[@]}" --save "quickjx-bench-$OS.json"
+}
+
 run_steps() {
   for s in "$@"; do
     case $s in
@@ -166,7 +189,8 @@ run_steps() {
       test262)
         step test262-build exit "$ZIG" build suites $ICU &&
           step test262 check_test262 bash -c 'cd suites/test262 && ../../binary/run-test262 -c test262.conf -a 2>&1 | tr "\r" "\n"' ;;
-      *) note "unknown step: $s (steps: $STEPS)"; FAILED=$((FAILED + 1)) ;;
+      bench) step bench-build exit bench_build && step bench exit bench_run ;;
+      *) note "unknown step: $s (steps: $STEPS bench)"; FAILED=$((FAILED + 1)) ;;
     esac
   done
 }

@@ -6,8 +6,10 @@ zig-out/
 binary/
 .deps/
 quickjx-test-*.log
+quickjx-bench-*.json
 suites/cli/.tmp/
 suites/typescript/.tmp/
+suites/bench/.tmp/
 
 # The TypeScript suite, fetched as the README says
 suites/typescript/TypeScript

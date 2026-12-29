@@ -12,6 +12,10 @@
 # Every step runs even when an earlier one fails, unless it needs what that step built.
 # The log, quickjx-test-windows.log, starts with the commit and a summary, and the output of
 # each step follows. Usage: test.bat [step...]   (default: all; see $Steps below)
+#
+# The step bench is not in the default run: test.bat bench builds this tree and another commit
+# ($env:QUICKJX_BENCH_BASE, origin/main by default) in .deps\bench-base, runs suites\bench\run.js on
+# both in the same rounds, and keeps the results in quickjx-bench-windows.json.
 # Written for Windows PowerShell 5.1, which every Windows 10 and 11 has.
 
 $ErrorActionPreference = 'Continue'
@@ -50,7 +54,7 @@ function Last-Line([string]$file) {
     }
     $t = $parts -join ' '
   } else {
-    $m = Select-String -Path $file -Pattern 'Result:|pass|parse:|run:|error' | Select-Object -Last 2
+    $m = Select-String -Path $file -Pattern 'Result:|pass|parse:|run:|error|against base:' | Select-Object -Last 2
     $t = ($m | ForEach-Object { $_.Line }) -join ' '
   }
   if ($t.Length -gt 150) { $t = $t.Substring(0, 150) }
@@ -234,7 +238,22 @@ function Run-Steps($list) {
           Run-Step 'test262' $CheckTest262 'cd suites\test262 && ..\..\binary\run-test262.exe -c test262.conf -a' | Out-Null
         }
       }
-      default { Note "unknown step: $s (steps: $($Steps -join ' '))"; $script:Failed++ }
+      'bench' {
+        # this tree and the base commit, each with qjs and bench-embed (a base older than the suite
+        # has no bench-embed, and is measured without it)
+        $base = if ($env:QUICKJX_BENCH_BASE) { $env:QUICKJX_BENCH_BASE } else { 'origin/main' }
+        $commit = (git rev-parse --verify "$base^{commit}" 2>$null)
+        if (-not $commit) { Note "bench: no commit $base"; $script:Failed++; continue }
+        $wt = Join-Path $Root '.deps\bench-base'
+        if (Test-Path $wt) { $get = "git -C .deps\bench-base checkout -q --detach $commit" } else { $get = "git worktree add -q --detach .deps\bench-base $commit" }
+        $cmd = "$Zig build && $Zig build bench && echo base: $base $commit && $get && cd .deps\bench-base && $Zig build && ($Zig build bench 2>nul || echo base: no bench-embed, older than the suite)"
+        if ((Run-Step 'bench-build' 'exit' $cmd) -eq 0) {
+          $embed = ''
+          if (Test-Path (Join-Path $wt 'binary\bench-embed.exe')) { $embed = '--base-embed .deps\bench-base\binary\bench-embed.exe' }
+          Run-Step 'bench' 'exit' "binary\qjs.exe suites\bench\run.js --base .deps\bench-base\binary\qjs.exe $embed --save quickjx-bench-windows.json" | Out-Null
+        }
+      }
+      default { Note "unknown step: $s (steps: $($Steps -join ' ') bench)"; $script:Failed++ }
     }
   }
 }

@@ -6,6 +6,7 @@
 //!   zig build suites -Dicu=vendor/icu/source  run-test262 with Intl and Temporal, for all of test262
 //!   zig build qjsc                            qjsc, which makes source/engine/builtin-*.h
 //!   zig build static                          the engine as objects, to link into other programs
+//!   zig build bench                           bench-embed, the C API benchmark of suites/bench/
 //!
 //! The executables go to binary/, the objects of `zig build static` to binary/static/.
 const std = @import("std");
@@ -88,6 +89,21 @@ pub fn build(b: *std.Build) void {
     const qjsc_out = b.addUpdateSourceFiles();
     qjsc.dependOn(&qjsc_out.step);
     put(b, qjsc_out, helper(b, "qjsc", "source/engine/qjsc.c", host, host_flags, version));
+
+    // The C API benchmark: the engine's sources alone, as the objects of `zig build static` hold them.
+    const bench = b.step("bench", "Build bench-embed, the C API benchmark of suites/bench/, into binary/");
+    const bench_out = b.addUpdateSourceFiles();
+    bench.dependOn(&bench_out.step);
+    const bm = module(b, target);
+    bm.addCSourceFiles(.{ .files = &core ++ [_][]const u8{"suites/bench/embed.c"}, .flags = flags });
+    includes(b, bm);
+    bm.addCMacro("CONFIG_VERSION", version);
+    const embed = b.addExecutable(.{ .name = "bench-embed", .root_module = bm });
+    if (windows) {
+        for ([_][]const u8{ "oldnames", "advapi32" }) |lib| bm.linkSystemLibrary(lib, .{});
+        embed.stack_size = 8 << 20;
+    }
+    put(b, bench_out, embed);
 
     staticObjects(b, target, host, host_flags, version);
 }
