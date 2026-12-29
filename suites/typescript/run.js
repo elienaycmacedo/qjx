@@ -1,25 +1,25 @@
-// QuickJX against the TypeScript test suite (tests/cases/compiler and tests/cases/conformance of
-// microsoft/TypeScript), run by qjx itself:
+// Tuxpo against the TypeScript test suite (tests/cases/compiler and tests/cases/conformance of
+// microsoft/TypeScript), run by qjtx itself:
 //
-//   binary/qjx suites/typescript/run.js [options] [testdata]
+//   output/bin/qjtx suites/typescript/run.js [options] [testdata]
 //
-// testdata is the tsc/testdata folder of a TypeScript checkout, suites/typescript/TypeScript/tsc/testdata
+// testdata is the tsc/testdata folder of a TypeScript checkout, output/tmp/typescript/tsc/testdata
 // by default (the Tests section of README.md says how to fetch it). Most of the suite tests the
-// type checker, and QuickJX erases types without checking them, so it is measured on what it does:
+// type checker, and Tuxpo erases types without checking them, so it is measured on what it does:
 //
-//   parse  Every file that tsc reads without a syntax error compiles in qjx, which reads it as it
+//   parse  Every file that tsc reads without a syntax error compiles in qjtx, which reads it as it
 //          would read it from disk: by its extension, and TypeScript and JSX files as modules, as
 //          Bun does. A file counts when tsc reads it (it is in the .types baseline, when there is
 //          one) and, in at least one of its configurations, the error baseline gives it no error
 //          that makes the source invalid: a TS1xxx error or one of INVALID, such as a duplicate
 //          declaration or a type in a .js file. Not counted either: a file whose JavaScript from
-//          tsc does not compile in qjx (not valid JavaScript once its types are gone), and one that
+//          tsc does not compile in qjtx (not valid JavaScript once its types are gone), and one that
 //          only compiles as a script, which is how tsc reads a file without import or export.
-//   run    In the cases whose files all pass parse, the main file, run by qjx, behaves as the
-//          JavaScript that tsc wrote for it, also run by qjx: the same output, exit code and kind
+//   run    In the cases whose files all pass parse, the main file, run by qjtx, behaves as the
+//          JavaScript that tsc wrote for it, also run by qjtx: the same output, exit code and kind
 //          of error. The main file is the last one of the case that has JavaScript in
 //          the baseline, from the configuration with the newest target, ES modules before
-//          CommonJS. Not counted: cases whose JavaScript does not run in qjx (CommonJS, which qjx
+//          CommonJS. Not counted: cases whose JavaScript does not run in qjtx (CommonJS, which qjtx
 //          does not load, a module that is not in the case, tsc's helpers, the JSX factory).
 //
 // Options: -f text   only the cases whose path has text
@@ -62,7 +62,7 @@ function removeTree(p) {
 
 // --- options ---
 const here = import.meta.dirname, root = join(here, "..", "..");
-let filter = "", jobs = 4, verbose = false, parseOnly = false, outFile = null, update = false, data = join(here, "TypeScript", "tsc", "testdata");
+let filter = "", jobs = 4, verbose = false, parseOnly = false, outFile = null, update = false, data = join(root, "output", "tmp", "typescript", "tsc", "testdata");
 for (let i = 1; i < scriptArgs.length; i++) {
   const a = scriptArgs[i];
   if (a === "-f") filter = scriptArgs[++i];
@@ -73,7 +73,7 @@ for (let i = 1; i < scriptArgs.length; i++) {
   else if (a === "-u") update = true;
   else data = a;
 }
-const QJX = os.realpath(join(root, "binary", "qjx" + EXE))[0], CHECK = join(here, "check.js"), tmp = join(here, ".tmp");
+const QJTX = os.realpath(join(root, "output", "bin", "qjtx" + EXE))[0], CHECK = join(here, "check.js"), tmp = join(here, ".tmp");
 if (!isDir(join(data, "tests", "cases"))) { console.log(`no TypeScript tests in ${data}: see the Tests section of README.md`); std.exit(2); }
 
 // --- processes: at most `jobs` at a time, with the output in files ---
@@ -84,7 +84,7 @@ async function run(args, timeout, cwd = here) {
   try {
     fds.push(os.open(WIN ? "NUL" : "/dev/null", os.O_RDONLY));
     for (const s of ["out", "err"]) fds.push(os.open(name(s), os.O_WRONLY | os.O_CREAT | os.O_TRUNC));
-    const pid = os.exec([QJX, ...args], { block: false, cwd, stdin: fds[0], stdout: fds[1], stderr: fds[2] });
+    const pid = os.exec([QJTX, ...args], { block: false, cwd, stdin: fds[0], stdout: fds[1], stderr: fds[2] });
     for (const fd of fds.splice(0)) os.close(fd);
     let code = null, timedOut = false;
     for (let t = Date.now(); code === null; await sleep(2)) {
@@ -131,9 +131,9 @@ function units(path, text) {
 const slash = name => name.replace(/\\/g, "/").replace(/^(\.\/|\/)+/, ""), base = name => name.split(/[\\/]/).at(-1);
 // Where a file of a case goes under .tmp: no root, drive or "..".
 const safe = name => name.replace(/\\/g, "/").split("/").filter(s => s && s !== "." && s !== ".." && !/:$/.test(s)).join(sep);
-// Whether qjx compiles a file of this name: TypeScript, JSX and JavaScript.
+// Whether qjtx compiles a file of this name: TypeScript, JSX and JavaScript.
 const language = name => /\.[mc]?[jt]sx?$/i.test(name);
-// How qjx reads a file that it runs, for check.js: .ts and .tsx files are scripts unless they need
+// How qjtx reads a file that it runs, for check.js: .ts and .tsx files are scripts unless they need
 // module syntax, as tsc reads them; .js, .cjs and .cts files are scripts unless they only compile as
 // modules, as in Bun; .mts, .mjs and .jsx files are modules.
 const mode = name => /\.d\.[cm]?ts$/i.test(name) ? "m" : /\.tsx?$/i.test(name) ? "t" : /\.c?[jt]s$/i.test(name) ? "d" : "m";
@@ -200,7 +200,7 @@ const INVALID = new Set([
 const isSyntax = code => code >= 1000 && code < 2000 || INVALID.has(code);
 
 // The configuration whose JavaScript is run: the newest target, then ES modules over CommonJS,
-// then the first by name. AMD, System and UMD do not run in qjx.
+// then the first by name. AMD, System and UMD do not run in qjtx.
 const TARGETS = ["es3", "es5", "es6", "es2015", "es2016", "es2017", "es2018", "es2019", "es2020", "es2021", "es2022", "es2023", "es2024", "es2025", "esnext"];
 function rank(config) {
   const o = Object.fromEntries([...config.slice(1, -1).matchAll(/(\w+)=([^,]+)/g)].map(m => [m[1].toLowerCase(), m[2].toLowerCase()]));
@@ -231,7 +231,7 @@ function outputOf(outs, name) {
   return found.find(o => slash(o.name).split("/").slice(0, -1).join("/").endsWith(dir)) ?? found[0];
 }
 
-// Failures where qjx does what ECMAScript says and tsc does not: they do not count. Each has its reason.
+// Failures where qjtx does what ECMAScript says and tsc does not: they do not count. Each has its reason.
 const EXCEPTIONS = new Map([
   ["parse compiler/parameterInitializerBeforeDestructuringEmit.ts", '"use strict" in a function with destructuring or default parameters is an early error'],
   ["parse compiler/nonMergedOverloads.ts", "var f and function f in the same module are a duplicate declaration"],
@@ -244,16 +244,16 @@ const EXCEPTIONS = new Map([
   ["run compiler/jsFileCompilationLetDeclarationOrder2.ts", 'tsc adds "use strict" to a .js file that had none, which changes what it does'],
   ["run compiler/declarationQuotedMembers.ts", "a name that is only declared (declare const) is read: tsc's CommonJS reads exports.mapped, which is undefined; in the ES module that the file is, the name is not defined"],
   ["run compiler/reverseMappedTypeDeepDeclarationEmit.ts", "a name that is only declared (declare const) is read: tsc's CommonJS reads exports.SimpleStringValidator, which is undefined; in the ES module that the file is, the name is not defined"],
-  ["run compiler/constEnumNoPreserveDeclarationReexport.ts", "a const enum of a .d.ts file: tsc puts its values in the other file; qjx, like Bun, compiles each file alone"],
-  ["run compiler/requireOfJsonFileWithTraillingComma.ts", "tsc reads JSON with a trailing comma and writes it without one; Bun and qjx refuse it, as JSON.parse does"],
-  ["run conformance/jsdoc/declarations/jsDeclarationsPackageJson.ts", "tsc reads JSON with a trailing comma and writes it without one; Bun and qjx refuse it, as JSON.parse does"],
+  ["run compiler/constEnumNoPreserveDeclarationReexport.ts", "a const enum of a .d.ts file: tsc puts its values in the other file; qjtx, like Bun, compiles each file alone"],
+  ["run compiler/requireOfJsonFileWithTraillingComma.ts", "tsc reads JSON with a trailing comma and writes it without one; Bun and qjtx refuse it, as JSON.parse does"],
+  ["run conformance/jsdoc/declarations/jsDeclarationsPackageJson.ts", "tsc reads JSON with a trailing comma and writes it without one; Bun and qjtx refuse it, as JSON.parse does"],
 ]);
 // An exception by the case alone, whatever its configuration
 const exceptionOf = k => EXCEPTIONS.has(k) ? k : EXCEPTIONS.has(k.replace(/ \(.*\)$/, "")) ? k.replace(/ \(.*\)$/, "") : null;
 
 // The options of a configuration, "(target=es2015,module=esnext)", by their names in lower case
 const optionsOf = config => Object.fromEntries([...(config ?? "").slice(1, -1).matchAll(/(\w+)=([^,]+)/g)].map(m => [m[1].toLowerCase(), m[2].toLowerCase()]));
-// The options of tsconfig.json that change what qjx does with a case, written with their tsc names
+// The options of tsconfig.json that change what qjtx does with a case, written with their tsc names
 const TSCONFIG = { target: "target", experimentaldecorators: "experimentalDecorators", emitdecoratormetadata: "emitDecoratorMetadata", usedefineforclassfields: "useDefineForClassFields" };
 
 // --- read the cases ---
@@ -276,7 +276,7 @@ for (const suite of ["compiler", "conformance"]) {
     // Not run: a case that tsc compiles with errors, whose JavaScript does not say how the source
     // should behave, and one whose output changes from run to run.
     c.noRun = config !== null && errors.has(config) ? "tsc errors" : /Math\.random|Date\.now|new Date\(\)/.test(source) ? "random output" : null;
-    // The options of the configuration that matter to qjx go in a tsconfig.json, which qjx reads as
+    // The options of the configuration that matter to qjtx go in a tsconfig.json, which qjtx reads as
     // Bun does, so that it runs the case as tsc compiled it. A list in a directive is the choice of
     // the configuration.
     const chosen = optionsOf(config), compilerOptions = {};
@@ -288,7 +288,7 @@ for (const suite of ["compiler", "conformance"]) {
       write(join(at, "ts", "tsconfig.json"), JSON.stringify({ compilerOptions }, null, 2) + "\n");
     for (const f of files) {
       const lang = language(f.name), file = join(at, "ts", safe(f.name) || "index.ts");
-      // a case in UTF-16 keeps its encoding, so that qjx reads it as tsc did
+      // a case in UTF-16 keeps its encoding, so that qjtx reads it as tsc did
       if (order && files.length === 1) writeUtf16(file, f.content, order); else write(file, f.content);
       if (f.link || !lang || !inProgram(read, f.name)) continue;
       // the configuration in which tsc reads the file best: the one with the fewest syntax errors
@@ -330,7 +330,7 @@ let files = 0, passed = 0, invalid = 0, scripts = 0; const failures = [], measur
 for (const c of cases) for (const f of c.files) {
   if (!f.clean) continue;
   if (!loads(f.error) && f.out && f.out.error !== undefined && !loads(f.out.error)) { invalid++; f.invalid = true; continue; }
-  // valid as a script, which tsc reads it as, but not as the module that qjx (and Bun) read it as
+  // valid as a script, which tsc reads it as, but not as the module that qjtx (and Bun) read it as
   if (!loads(f.error) && f.script) { scripts++; f.invalid = true; continue; }
   files++; measured.add(`parse ${label(c, f)}`);
   if (loads(f.error)) passed++;
@@ -346,7 +346,7 @@ const tidy = (r, dir) => {
   const err = strip(r.err).split("\n").find(l => l.trim() && !/^\s+at /.test(l)) ?? "";
   return { out: strip(r.out), err, kind: /^\w*/.exec(err)[0], code: r.code };
 };
-// JavaScript that cannot run in qjx: a module that is not in the case (by import or require).
+// JavaScript that cannot run in qjtx: a module that is not in the case (by import or require).
 // Nor does JavaScript that needs tsc's helpers (__decorate...) or the JSX factory of its configuration,
 // or that tsc wrote from source with errors and does not compile.
 const unrunnable = r => /^(ReferenceError: (require|exports|module|define|System|React|h|jsx|_jsx\w*|tslib|__\w+) is not defined|ReferenceError: could not load module|Error: Cannot find module|SyntaxError|TypeError: .*evaluating '[\w.]*React\.createElement)/.test(r.err);
@@ -389,8 +389,8 @@ for (const f of fixed) console.log(`fixed: ${f}`);
 for (const k of exceptionPasses) console.log(`exception that passes: ${k} (remove it from EXCEPTIONS)`);
 console.log(`${cases.length} cases, and ${notRun} for System, AMD, UMD or none, which tsc 7 does not run`);
 console.log(parseLine);
-if (!parseOnly) console.log(`run: ${same} of ${ran} cases behave as tsc's JavaScript (${(same / ran * 100).toFixed(2)}%); ${skipped} more have JavaScript that qjx does not run; left out: ${Object.entries(leftOut).map(([k, n]) => `${n} with ${k}`).join(", ") || "none"}`);
-console.log(`exceptions, where qjx follows ECMAScript and tsc does not: ${excepted.length} of ${EXCEPTIONS.size}`);
+if (!parseOnly) console.log(`run: ${same} of ${ran} cases behave as tsc's JavaScript (${(same / ran * 100).toFixed(2)}%); ${skipped} more have JavaScript that qjtx does not run; left out: ${Object.entries(leftOut).map(([k, n]) => `${n} with ${k}`).join(", ") || "none"}`);
+console.log(`exceptions, where qjtx follows ECMAScript and tsc does not: ${excepted.length} of ${EXCEPTIONS.size}`);
 console.log(`known failures: ${failures.length - fresh.length}, new: ${fresh.length}, fixed: ${fixed.length}; ${((Date.now() - t0) / 1000).toFixed(0)} s`);
 if (update) { if (filter || parseOnly) console.log("-u needs a whole run, without -f and -p"); else std.writeFile(knownFile, text); }
 removeTree(tmp);

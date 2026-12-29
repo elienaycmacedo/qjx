@@ -1,4 +1,4 @@
-// QuickJX benchmarks: binary/qjs suites/bench/run.js [options] [group...]
+// Tuxpo benchmarks: output/bin/qjts suites/bench/run.js [options] [group...]
 //
 // Runs each group in processes of its own, several rounds, and prints the median of each
 // benchmark with its spread (the distance from the fastest to the slowest round, against the
@@ -6,9 +6,9 @@
 // that the noise of the machine weighs the same on both; the change is then printed for each
 // benchmark, positive when the first build is faster.
 //
-//   --exe PATH         the build to measure (default: qjs next to this one, in binary/)
+//   --exe PATH         the build to measure (default: output/bin/qjts)
 //   --base PATH        a second build, to compare with in the same rounds
-//   --embed PATH       bench-embed of the build (default: binary/bench-embed, when it exists)
+//   --embed PATH       bench-embed of the build (default: output/bin/bench-embed, when it exists)
 //   --base-embed PATH  bench-embed of the --base build
 //   --rounds N         rounds (default 3)
 //   --time MS          time of each measurement in the cases (default 500)
@@ -61,9 +61,9 @@ for (let a = scriptArgs.slice(1), i = 0; i < a.length; i++) {
 function fail(msg) { std.err.puts(`run.js: ${msg}\n`); std.exit(2); }
 const groups = wanted.length ? GROUPS.filter(g => wanted.includes(g.id)) : GROUPS;
 const full = p => os.realpath(p)[0] || p;
-const exe = full(opts.exe ?? join(root, "binary", "qjs" + EXE));
+const exe = full(opts.exe ?? join(root, "output", "bin", "qjts" + EXE));
 const embedOf = (given, beside) => given ? full(given) : exists(beside) ? beside : null;
-const builds = [{ label: "this", exe, embed: embedOf(opts.embed, join(root, "binary", "bench-embed" + EXE)) }];
+const builds = [{ label: "this", exe, embed: embedOf(opts.embed, join(root, "output", "bin", "bench-embed" + EXE)) }];
 if (opts.base) builds.push({ label: "base", exe: full(opts.base), embed: opts.baseEmbed ? full(opts.baseEmbed) : null });
 for (const b of builds) if (!exists(b.exe)) fail(`no executable at ${b.exe}`);
 const saved = opts.compare ? JSON.parse(std.loadFile(opts.compare) ?? fail(`cannot read ${opts.compare}`)) : null;
@@ -122,7 +122,7 @@ function measure(g, b) {
     }
     case "micro": {
       // in the scratch folder, so that it finds no microbench.txt to compare with
-      const r = proc([b.exe, join(root, "suites", "quickjs", "tests", "microbench.js")], tmp), out = [];
+      const r = proc([b.exe, join(root, "suites", "engine", "tests", "microbench.js")], tmp), out = [];
       for (const l of r.out.split("\n")) {
         const m = /^\s*(\w+)\s+(\d+)\s+([\d.]+)\s*$/.exec(l);
         if (m && m[1] !== "total") out.push({ name: "micro: " + m[1], value: +m[3], unit: "ns", better: "lower" });

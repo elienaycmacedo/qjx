@@ -112,7 +112,7 @@ async function line(s) {   // returns whether the rest is missing
 if (!tty) return (async () => { for (let s; (s = std.in.getline()) !== null;) await line(s); if (pending) { const s = pending; pending = ""; await run(s); } })();
 
 // --- line editor ---
-out.puts(`QuickJX ${version} - .help for help\n`);
+out.puts(`Tuxpo ${version} - .help for help\n`);
 os.ttySetRaw(0);
 const wide = c => /\p{M}/u.test(c) ? 0 : /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6]|\p{Emoji_Presentation}/u.test(c) ? 2 : 1;
 const history = []; let buf = [], at = 0, row = 0, h = 0, saved = "", busy = false, prompt = "> ", bytes = [], queue = [], esc = "";

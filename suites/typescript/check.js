@@ -1,7 +1,7 @@
-// Compiles files without running them, as qjx reads them: binary/qjx check.js list
+// Compiles files without running them, as qjtx reads them: output/bin/qjtx check.js list
 // Each line of list is a mode and a path. std.evalScript gets the path as the file name, which
 // gives the language (.ts, .d.ts, .tsx, .js...) and the folder of relative imports. "m" compiles
-// the file as a module, "s" as a script, "d" as qjx decides for a .js, .cjs or .cts file: a
+// the file as a module, "s" as a script, "d" as qjtx decides for a .js, .cjs or .cts file: a
 // script, or a module if it only compiles as one, and "t" as it decides for a .ts or .tsx file:
 // a script, or a module if it does not compile as one. Prints one JSON line per file: [path, null] or
 // [path, "SyntaxError: message (line:column)", compiles as a script]. An error in another file,
@@ -23,7 +23,7 @@ function describe(e, path) {
   if (!at) return text;
   return same(at[1]) === same(path) ? `${text} (${at[2]}:${at[3]})` : `elsewhere: ${text} (${at[1]})`;
 }
-// The text of a file as qjx reads a source: UTF-8, or UTF-16 after a byte order mark.
+// The text of a file as qjtx reads a source: UTF-8, or UTF-16 after a byte order mark.
 function load(path) {
   const bytes = std.loadFile(path, { binary: true });
   if (!bytes) return "";

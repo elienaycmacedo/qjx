@@ -1448,8 +1448,8 @@ static JSValue js_evalScript(JSContext *ctx, JSValueConst this_val,
         str = JS_ToCStringLen(ctx, &len, argv[0]);
         if (!str)
             return JS_EXCEPTION;
-        /* QuickJX: { filename } names the source, for its stack, its
-           relative imports and, in qjx, its language (.ts, .d.ts, .tsx...) */
+        /* Tuxpo: { filename } names the source, for its stack, its
+           relative imports and, in qjtx, its language (.ts, .d.ts, .tsx...) */
         if (argc >= 2) {
             obj = JS_GetPropertyStr(ctx, argv[1], "filename");
             if (JS_IsException(obj) ||

@@ -1,4 +1,4 @@
-// Array.fromAsync, Iterator.zip and Iterator.zipKeyed, which QuickJS-ng writes in JavaScript and QuickJX in C.
+// Array.fromAsync, Iterator.zip and Iterator.zipKeyed, which QuickJS-ng writes in JavaScript and Tuxpo in C.
 const a = Array.from({ length: 100 }, (_, i) => i), b = a.map(i => i * 2), c = a.map(i => -i);
 bench("builtins: Iterator.zip, 100 items", () => Array.from(Iterator.zip([a, b, c])).length);
 bench("builtins: Iterator.zip longest, 100 items", () => Array.from(Iterator.zip([a, b.slice(50)], { mode: "longest" })).length);

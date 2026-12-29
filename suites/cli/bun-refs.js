@@ -1,7 +1,7 @@
 // The reference output of the files in bun-files.js, made by Bun itself. Not needed to run the tests.
 //   bun --no-install suites/cli/bun-refs.js           writes bun/<file>.txt again with the Bun that runs it
 //   bun --no-install suites/cli/bun-refs.js --check   only compares that Bun's output with bun/, and says which files differ
-// The references were made with Bun 1.5.0, the version that QuickJX follows.
+// The references were made with Bun 1.5.0, the version that Tuxpo follows.
 import { BUN } from "./bun-files.js";
 import { join, sep } from "node:path";
 
