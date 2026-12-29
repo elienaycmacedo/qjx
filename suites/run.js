@@ -29,6 +29,10 @@ for (let i = 1; i < scriptArgs.length; i++) {
   if (scriptArgs[i] === "--zig") zig = scriptArgs[++i];
   else steps.push(scriptArgs[i]);
 }
+// zig build can keep its configuration, and with it the path of the zig that ran it, from an
+// earlier run: on CI that zig was unpacked in a temporary folder that is gone. Then the zig of
+// the launcher (TUXPO_ZIG, set by build.sh and build.bat) or the one on the PATH runs instead.
+if (/[\\/]/.test(zig) && !exists(zig)) zig = std.getenv("TUXPO_ZIG") || "zig";
 for (const s of steps) if (!ALL.includes(s)) { std.err.puts(`unknown step: ${s} (steps: ${ALL.join(" ")})\n`); std.exit(2); }
 for (const d of [logs, tmp]) if (!exists(d)) os.mkdir(d);
 

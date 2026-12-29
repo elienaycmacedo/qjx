@@ -38,6 +38,8 @@ tar -xf "%DIR%\zig.zip" -C "%DIR%" || goto fail
 del "%DIR%\zig.zip"
 
 :run
+rem for suites/run.js
+set TUXPO_ZIG=%ZIG%
 "%ZIG%" build %*
 exit /b %errorlevel%
 

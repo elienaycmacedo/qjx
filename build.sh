@@ -47,4 +47,5 @@ else
   fi
 fi
 
+export TUXPO_ZIG="$ZIG" # for suites/run.js
 exec "$ZIG" build "$@"
