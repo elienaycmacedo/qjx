@@ -60,6 +60,7 @@ It builds two executables:
 | `source/temporal/` | Temporal |
 | `source/cli/` | the `qjs` and `qjx` command line |
 | `source/embed/` | shims and checks for the objects of `zig build static` on Windows, and `build-objs.bat`, which builds them with clang-cl |
+| `suites/bench/` | the benchmarks, with the V8 benchmark suite (version 7) in `suites/bench/v8/` |
 | `suites/cli/` | the command line tests |
 | `suites/quickjs/` | QuickJS-ng's engine tests and C API tests |
 | `suites/test262/` | the test262 runner, its configuration and the test262 submodule |
@@ -75,6 +76,7 @@ zig build                                   # qjs, without Intl
 zig build -Dicu=vendor/icu/source           # qjs and qjx, with Intl (ICU 79.1)
 zig build qjsc                              # qjsc, to make source/engine/builtin-*.h again
 zig build static                            # the engine as objects in binary/static/, to link
+zig build bench                             # bench-embed, the C API benchmark of suites/bench/
 ```
 
 The executables go to `binary/`. For `qjx`, unpack the ICU 79.1 sources in `vendor/` first:
@@ -400,6 +402,46 @@ The CI in `.github/workflows/ci.yml` runs the command line tests, `api-test` and
 the suites and test262 on Linux and Windows, and the quickjs-ng tests on Linux, for every push
 to `main` and every pull request.
 
+## Benchmarks
+
+`suites/bench/run.js` measures the engine, so that a change that should make it faster shows by
+how much. It runs with `qjs` itself:
+
+```sh
+zig build && zig build bench
+binary/qjs suites/bench/run.js                      # every group, 3 rounds
+binary/qjs suites/bench/run.js regexp props         # some groups (--list names them)
+binary/qjs suites/bench/run.js --base other/qjs     # against another build, in the same rounds
+binary/qjs suites/bench/run.js --save a.json        # keep the results ...
+binary/qjs suites/bench/run.js --compare a.json     # ... and compare with them later
+```
+
+| Group | What it measures |
+|---|---|
+| `v8` | the V8 benchmark suite, version 7: Richards, DeltaBlue, Crypto, RayTrace, EarleyBoyer, RegExp, Splay, NavierStokes (scores, higher is better) |
+| `micro` | quickjs-ng's `suites/quickjs/tests/microbench.js`: calls, arrays, strings, numbers |
+| `regexp` | searches, global matches, replace, split and a sticky tokenizer on a 380 KB text |
+| `props` | property reads and writes on one, four and sixteen object shapes, methods, getters |
+| `builtins` | `Array.fromAsync`, `Iterator.zip` and `Iterator.zipKeyed`, written in JavaScript today |
+| `console` | `console.log`, and `console.Console`, which formats with `util.inspect` |
+| `startup` | starting the engine and quitting |
+| `transpile` | reading a 4000-line TypeScript file and a JSX file of 400 components |
+| `embed` | the C API, as a program in another language calls the engine (`binary/bench-embed`) |
+
+Each group runs in processes of its own. In the groups of `suites/bench/cases/`, each benchmark
+warms up and then runs in growing batches for half a second of CPU time (`--time` changes it; on
+Windows it is time on the clock). The table gives, for each benchmark, the median of the rounds
+and their spread, the distance from the fastest round to the slowest against the median: a
+change smaller than the spread is noise. With `--base` or `--compare` it adds the change,
+positive when this build is faster, and their geometric mean for the whole run. Close other
+programs while it runs; a whole run takes some minutes.
+
+`./test.sh bench` and `test.bat bench` do it all against `origin/main` (or the commit in
+`QUICKJX_BENCH_BASE`): they build this tree, and that commit in `.deps/bench-base`, run both in
+the same rounds and keep the results in `quickjx-bench-linux.json` or
+`quickjx-bench-windows.json`. The step is not part of the default run, nor of the CI, whose
+machines are too noisy to measure on.
+
 ## Credits
 
 - **[QuickJS]** by Fabrice Bellard and Charlie Gordon: the engine.
@@ -411,6 +453,8 @@ to `main` and every pull request.
 - **[ICU]** by the Unicode Consortium, under the Unicode license: Intl.
 - **[ICU4X]** by the Unicode Consortium, under the Unicode license: the table of the Chinese
   calendar from 1900 to 2102, which follows the Purple Mountain and Hong Kong observatories.
+- **The V8 benchmark suite**, version 7, by the V8 project authors and the authors named in its
+  files, under the licenses in those files: `suites/bench/v8/`.
 
 ## License
 
