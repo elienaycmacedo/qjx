@@ -1008,6 +1008,9 @@ typedef struct JSFunctionBytecode {
     uint8_t *ic;
     struct JSPropIC *pic;
     uint32_t pic_count, pic_size;
+    /* the shape of the objects that new creates for this function last time: empty, with the
+       prototype of the function then as its prototype; counted */
+    JSShape *ctor_shape;
 } JSFunctionBytecode;
 
 /* Property cache of a get_field, get_field2, put_field or define_field site, for the cases
@@ -6560,6 +6563,31 @@ static void js_free_shape_null(JSRuntime *rt, JSShape *sh)
 }
 
 /* make space to hold at least 'count' properties */
+/* the property array allocated with the object, just after it */
+static inline JSProperty *js_object_inline_prop(JSObject *p)
+{
+    return (JSProperty *)(p + 1);
+}
+
+/* p->prop resized from old_size to new_size properties, or NULL if out of memory (p->prop is
+   then unchanged). The array allocated with the object is never resized: a larger one is
+   allocated apart, and a smaller one keeps it. */
+static JSProperty *js_realloc_prop(JSContext *ctx, JSObject *p, uint32_t old_size,
+                                   uint32_t new_size)
+{
+    JSProperty *np;
+
+    if (p->prop == js_object_inline_prop(p)) {
+        if (new_size <= old_size)
+            return p->prop;
+        np = js_malloc(ctx, sizeof(np[0]) * new_size);
+        if (np)
+            memcpy(np, p->prop, sizeof(np[0]) * old_size);
+        return np;
+    }
+    return js_realloc(ctx, p->prop, sizeof(np[0]) * new_size);
+}
+
 static no_inline int resize_properties(JSContext *ctx, JSShape **psh,
                                        JSObject *p, uint32_t count)
 {
@@ -6575,7 +6603,7 @@ static no_inline int resize_properties(JSContext *ctx, JSShape **psh,
        in case of memory allocation failure */
     if (p) {
         JSProperty *new_prop;
-        new_prop = js_realloc(ctx, p->prop, sizeof(new_prop[0]) * new_size);
+        new_prop = js_realloc_prop(ctx, p, sh->prop_size, new_size);
         if (unlikely(!new_prop))
             return -1;
         p->prop = new_prop;
@@ -6636,12 +6664,13 @@ static int compact_properties(JSContext *ctx, JSObject *p)
     JSShape *sh, *old_sh;
     void *sh_alloc;
     intptr_t h;
-    uint32_t new_hash_size, i, j, new_hash_mask, new_size;
+    uint32_t new_hash_size, i, j, new_hash_mask, new_size, old_size;
     JSShapeProperty *old_pr, *pr;
     JSProperty *prop, *new_prop;
 
     sh = p->shape;
     assert(!sh->is_hashed);
+    old_size = sh->prop_size;
 
     new_size = max_int(JS_PROP_INITIAL_SIZE,
                        sh->prop_count - sh->deleted_prop_count);
@@ -6698,7 +6727,7 @@ static int compact_properties(JSContext *ctx, JSObject *p)
     js_free(ctx, get_alloc_from_shape(old_sh));
 
     /* reduce the size of the object properties */
-    new_prop = js_realloc(ctx, p->prop, sizeof(new_prop[0]) * new_size);
+    new_prop = js_realloc_prop(ctx, p, old_size, new_size);
     if (new_prop)
         p->prop = new_prop;
     return 0;
@@ -6856,7 +6885,8 @@ static JSValue JS_NewObjectFromShape(JSContext *ctx, JSShape *sh, JSClassID clas
     int i;
 
     js_trigger_gc(ctx->rt, sizeof(JSObject) + sizeof(JSProperty) * sh->prop_size);
-    p = js_malloc(ctx, sizeof(JSObject));
+    /* one block for the object and its properties */
+    p = js_malloc(ctx, sizeof(JSObject) + sizeof(JSProperty) * sh->prop_size);
     if (unlikely(!p))
         goto fail;
     p->class_id = class_id;
@@ -6872,9 +6902,8 @@ static JSValue JS_NewObjectFromShape(JSContext *ctx, JSShape *sh, JSClassID clas
     p->first_weak_ref = NULL;
     p->u.opaque = NULL;
     p->shape = sh;
-    p->prop = js_malloc(ctx, sizeof(JSProperty) * sh->prop_size);
-    if (unlikely(!p->prop)) {
-        js_free(ctx, p);
+    p->prop = js_object_inline_prop(p);
+    if (0) {
     fail:
         if (props) {
             JSShapeProperty *prs = get_shape_prop(sh);
@@ -7732,7 +7761,7 @@ static inline bool pic_add(JSContext *ctx, JSObject *p, JSPropIC *e, JSValue val
     JSShape *to = e->to;
 
     if (to->prop_size != e->shape->prop_size) {
-        JSProperty *np = js_realloc(ctx, p->prop, sizeof(np[0]) * to->prop_size);
+        JSProperty *np = js_realloc_prop(ctx, p, e->shape->prop_size, to->prop_size);
         if (!np)
             return false;
         p->prop = np;
@@ -7821,6 +7850,9 @@ static no_inline int define_field_ic(JSContext *ctx, JSFunctionBytecode *b,
     JSShape *old;
     int ret;
 
+    /* define_field has no own-property guess that allocates the cache */
+    if (unlikely(!b->ic))
+        b->ic = js_mallocz_rt(ctx->rt, b->byte_code_len + 1);
     if (JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT &&
         pic_add_candidate(b, p = JS_VALUE_GET_OBJ(obj), atom)) {
         JSPropIC *e = pic_get(b, pc - b->byte_code_buf);
@@ -7833,8 +7865,6 @@ static no_inline int define_field_ic(JSContext *ctx, JSFunctionBytecode *b,
         js_free_shape(ctx->rt, old);
         return ret;
     }
-    if (!b->ic && JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT)
-        b->ic = js_mallocz_rt(ctx->rt, b->byte_code_len + 1);
     return JS_DefinePropertyValue(ctx, obj, atom, val, JS_PROP_C_W_E | JS_PROP_THROW);
 }
 
@@ -8038,7 +8068,8 @@ static void free_object(JSRuntime *rt, JSObject *p)
         free_property(rt, &p->prop[i], pr->flags);
         pr++;
     }
-    js_free_rt(rt, p->prop);
+    if (p->prop != js_object_inline_prop(p))
+        js_free_rt(rt, p->prop);
     /* as an optimization we destroy the shape immediately without
        putting it in gc_zero_ref_count_list */
     js_free_shape(rt, sh);
@@ -8318,6 +8349,8 @@ static void mark_children(JSRuntime *rt, JSGCObjectHeader *gp,
                 if (b->pic[i].to)
                     mark_func(rt, &b->pic[i].to->header);
             }
+            if (b->ctor_shape)
+                mark_func(rt, &b->ctor_shape->header);
         }
         break;
     case JS_GC_OBJ_TYPE_VAR_REF:
@@ -11399,8 +11432,7 @@ static JSProperty *add_property(JSContext *ctx,
             /*  the property array may need to be resized */
             if (new_sh->prop_size != sh->prop_size) {
                 JSProperty *new_prop;
-                new_prop = js_realloc(ctx, p->prop, sizeof(p->prop[0]) *
-                                      new_sh->prop_size);
+                new_prop = js_realloc_prop(ctx, p, sh->prop_size, new_sh->prop_size);
                 if (!new_prop)
                     return NULL;
                 p->prop = new_prop;
@@ -17503,6 +17535,30 @@ static bool tag_is_number(uint32_t tag)
             tag == JS_TAG_BIG_INT || tag == JS_TAG_SHORT_BIG_INT);
 }
 
+static inline bool js_tag_is_nullish(int tag)
+{
+    return tag == JS_TAG_NULL || tag == JS_TAG_UNDEFINED;
+}
+
+/* whether == (eq = 1) or === (eq = 2) of a and b can be decided by js_eq_nullish: null or
+   undefined against null, undefined or an object */
+static inline bool js_cmp_nullish(JSValueConst a, JSValueConst b, int eq)
+{
+    int t1 = JS_VALUE_GET_TAG(a), t2 = JS_VALUE_GET_TAG(b);
+    return (js_tag_is_nullish(t1) && (js_tag_is_nullish(t2) || t2 == JS_TAG_OBJECT)) ||
+           (js_tag_is_nullish(t2) && t1 == JS_TAG_OBJECT);
+}
+
+static inline bool js_eq_nullish(JSValueConst a, JSValueConst b, int eq)
+{
+    int t1 = JS_VALUE_GET_TAG(a), t2 = JS_VALUE_GET_TAG(b);
+    if (t1 == JS_TAG_OBJECT)
+        return eq == 1 && JS_VALUE_GET_OBJ(a)->is_HTMLDDA;
+    if (t2 == JS_TAG_OBJECT)
+        return eq == 1 && JS_VALUE_GET_OBJ(b)->is_HTMLDDA;
+    return eq == 1 || t1 == t2;
+}
+
 static no_inline __exception int js_eq_slow(JSContext *ctx, JSValue *sp,
                                             bool is_neq)
 {
@@ -18973,7 +19029,7 @@ static int js_copy_plain_object(JSContext *ctx, JSObject *t, JSObject *p,
         return 1;
     if (share) {
         if (sh->prop_size != tsh->prop_size) {
-            pr = js_realloc(ctx, t->prop, sizeof(pr[0]) * sh->prop_size);
+            pr = js_realloc_prop(ctx, t, tsh->prop_size, sh->prop_size);
             if (!pr)
                 return -1;
             t->prop = pr;
@@ -22546,14 +22602,48 @@ static JSValue js_call_frame(JSContext *caller_ctx, JSValueConst func_obj,
                 }                                                       \
             BREAK
 
-            OP_CMP(OP_lt, <, js_relational_slow(ctx, sp, opcode));
-            OP_CMP(OP_lte, <=, js_relational_slow(ctx, sp, opcode));
-            OP_CMP(OP_gt, >, js_relational_slow(ctx, sp, opcode));
-            OP_CMP(OP_gte, >=, js_relational_slow(ctx, sp, opcode));
-            OP_CMP(OP_eq, ==, js_eq_slow(ctx, sp, 0));
-            OP_CMP(OP_neq, !=, js_eq_slow(ctx, sp, 1));
-            OP_CMP(OP_strict_eq, ==, js_strict_eq_slow(ctx, sp, 0));
-            OP_CMP(OP_strict_neq, !=, js_strict_eq_slow(ctx, sp, 1));
+/* two floats compare as C doubles (false with NaN, +0 equal to -0), and two objects are equal
+   when they are the same object */
+#define OP_CMP2(opcode, binary_op, slow_call, eq)                       \
+            CASE(opcode):                                               \
+                {                                                       \
+                JSValue op1, op2;                                       \
+                op1 = sp[-2];                                           \
+                op2 = sp[-1];                                           \
+                if (likely(JS_VALUE_IS_BOTH_INT(op1, op2))) {           \
+                    sp[-2] = js_bool(JS_VALUE_GET_INT(op1) binary_op JS_VALUE_GET_INT(op2)); \
+                    sp--;                                               \
+                } else if (JS_VALUE_IS_BOTH_FLOAT(op1, op2)) {          \
+                    sp[-2] = js_bool(JS_VALUE_GET_FLOAT64(op1) binary_op JS_VALUE_GET_FLOAT64(op2)); \
+                    sp--;                                               \
+                } else if (eq && JS_VALUE_GET_TAG(op1) == JS_TAG_OBJECT && \
+                           JS_VALUE_GET_TAG(op2) == JS_TAG_OBJECT) {    \
+                    sp[-2] = js_bool((JS_VALUE_GET_OBJ(op1) == JS_VALUE_GET_OBJ(op2)) binary_op 1); \
+                    JS_FreeValue(ctx, op1);                             \
+                    JS_FreeValue(ctx, op2);                             \
+                    sp--;                                               \
+                } else if (eq && js_cmp_nullish(op1, op2, eq)) {        \
+                    sp[-2] = js_bool(js_eq_nullish(op1, op2, eq) binary_op 1); \
+                    JS_FreeValue(ctx, op1);                             \
+                    JS_FreeValue(ctx, op2);                             \
+                    sp--;                                               \
+                } else {                                                \
+                    sf->cur_pc = pc;                                    \
+                    if (slow_call)                                      \
+                        goto exception;                                 \
+                    sp--;                                               \
+                }                                                       \
+                }                                                       \
+            BREAK
+
+            OP_CMP2(OP_lt, <, js_relational_slow(ctx, sp, opcode), 0);
+            OP_CMP2(OP_lte, <=, js_relational_slow(ctx, sp, opcode), 0);
+            OP_CMP2(OP_gt, >, js_relational_slow(ctx, sp, opcode), 0);
+            OP_CMP2(OP_gte, >=, js_relational_slow(ctx, sp, opcode), 0);
+            OP_CMP2(OP_eq, ==, js_eq_slow(ctx, sp, 0), 1);
+            OP_CMP2(OP_neq, !=, js_eq_slow(ctx, sp, 1), 1);
+            OP_CMP2(OP_strict_eq, ==, js_strict_eq_slow(ctx, sp, 0), 2);
+            OP_CMP2(OP_strict_neq, !=, js_strict_eq_slow(ctx, sp, 1), 2);
 
         CASE(OP_in):
             sf->cur_pc = pc;
@@ -23144,8 +23234,30 @@ static JSValue JS_CallConstructorInternal(JSContext *ctx,
         return JS_CallInternal(ctx, func_obj, JS_UNDEFINED, new_target, argc, argv, flags);
     } else {
         JSValue obj, ret;
+        JSProperty *pr;
+        JSShapeProperty *prs;
         /* legacy constructor behavior */
-        obj = js_create_from_ctor(ctx, new_target, JS_CLASS_OBJECT);
+        if (likely(JS_VALUE_GET_TAG(new_target) == JS_TAG_OBJECT &&
+                   JS_VALUE_GET_OBJ(new_target) == p) &&
+            (prs = find_own_property(&pr, p, JS_ATOM_prototype)) &&
+            !(prs->flags & JS_PROP_TMASK) &&
+            JS_VALUE_GET_TAG(pr->u.value) == JS_TAG_OBJECT) {
+            /* new F(): the shape of the new object for the prototype of F */
+            JSObject *proto = JS_VALUE_GET_OBJ(pr->u.value);
+            JSShape *sh = b->ctor_shape;
+            if (unlikely(!sh || sh->proto != proto)) {
+                sh = find_hashed_shape_proto(ctx->rt, proto);
+                if (sh)
+                    js_dup_shape(sh);
+                else if (!(sh = js_new_shape(ctx, proto)))
+                    return JS_EXCEPTION;
+                js_free_shape_null(ctx->rt, b->ctor_shape);
+                b->ctor_shape = sh;
+            }
+            obj = JS_NewObjectFromShape(ctx, js_dup_shape(sh), JS_CLASS_OBJECT, NULL);
+        } else {
+            obj = js_create_from_ctor(ctx, new_target, JS_CLASS_OBJECT);
+        }
         if (JS_IsException(obj))
             return JS_EXCEPTION;
         ret = JS_CallInternal(ctx, func_obj, obj, new_target, argc, argv, flags);
@@ -42524,6 +42636,7 @@ static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
         js_free_shape_null(rt, b->pic[i].to);
     }
     js_free_rt(rt, b->pic);
+    js_free_shape_null(rt, b->ctor_shape);
 
     remove_gc_object(&b->header);
     if (rt->gc_phase == JS_GC_PHASE_REMOVE_CYCLES && JS_REF_COUNT(b) != 0) {
