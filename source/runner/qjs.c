@@ -36,7 +36,7 @@
 #include <sys/stat.h>
 
 #include "cutils.h"
-#include "quickjs.h"
+#include "tuxpo.h"
 #include "quickjs-libc.h"
 #include "host.h"
 #include "paths.h"

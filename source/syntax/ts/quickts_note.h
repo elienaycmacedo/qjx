@@ -1,6 +1,7 @@
 /*
  * QuickTS: where the text of each expression that can fail is, for the messages
- * of quickts_message.h. Included by quickjs.c after quickts_source.h.
+ * of quickts_message.h. Included by core/compiler/emit.c, a part of tuxpo.c, after
+ * quickts_source.h.
  */
 
 typedef struct JSExprNote {

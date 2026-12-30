@@ -20,7 +20,7 @@
 
 #include "cutils.h"
 #include "list.h"
-#include "quickjs.h"
+#include "tuxpo.h"
 #include "libregexp.h"
 #include "dtoa.h"
 

@@ -3,7 +3,7 @@
 // only on first use.
 #ifndef QUICKINTL_H
 #define QUICKINTL_H
-#include "quickjs.h"
+#include "tuxpo.h"
 #ifdef __cplusplus
 extern "C" {
 #endif

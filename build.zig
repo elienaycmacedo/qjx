@@ -115,7 +115,7 @@ pub fn build(b: *std.Build) void {
     // as quickjs-ng's own tests expect; run-test262 has Intl and Temporal, as qjtx has, so that
     // test262 runs whole.
     const tools_out = b.addUpdateSourceFiles();
-    // api-test runs with the 48-bit pointer check of quickjs.h on, in the engine and in the test.
+    // api-test runs with the 48-bit pointer check of tuxpo.h on, in the engine and in the test.
     const api_test = helper(b, "api-test", "suites/engine/api-test.c", host, host_flags, version);
     api_test.root_module.addCMacro("JS_CHECK_PTR48", "1");
     put(b, tools_out, api_test);
@@ -172,10 +172,10 @@ fn driver(b: *std.Build, built: *std.Build.Step.UpdateSourceFiles, steps: []cons
     return run;
 }
 
-/// `zig build static`: the engine (quickjs.c, libregexp.c, libunicode.c, dtoa.c) as
-/// objects in output/lib/, with quickjs.h, for a program written in any language
+/// `zig build static`: the engine (tuxpo.c, libregexp.c, libunicode.c, dtoa.c) as
+/// objects in output/lib/, with tuxpo.h, for a program written in any language
 /// to link. The host program supplies lre_realloc, lre_check_stack_overflow,
-/// lre_check_timeout and lre_hash_key to libregexp.c: quickjs.c names its own
+/// lre_check_timeout and lre_hash_key to libregexp.c: tuxpo.c names its own
 /// tuxpo_lre_* here, so that the host can wrap them.
 ///
 /// On Windows the objects need no C library to be linked: they name no default
@@ -193,7 +193,7 @@ fn staticObjects(b: *std.Build, target: std.Build.ResolvedTarget, host: std.Buil
     }
     const ext = if (windows) ".obj" else ".o";
     const out = b.addUpdateSourceFiles();
-    out.addCopyFileToSource(b.path("source/engine/quickjs.h"), "output/lib/quickjs.h");
+    out.addCopyFileToSource(b.path("source/engine/tuxpo.h"), "output/lib/tuxpo.h");
 
     const rename = [_][]const u8{ "-Dlre_realloc=tuxpo_lre_realloc", "-Dlre_check_stack_overflow=tuxpo_lre_check_stack_overflow", "-Dlre_check_timeout=tuxpo_lre_check_timeout", "-Dlre_hash_key=tuxpo_lre_hash_key" };
     const engine_flags: []const []const u8 = if (windows)

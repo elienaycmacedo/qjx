@@ -19,7 +19,7 @@
  * s->buf_ptr (which sits one past the closing '}'). That is the whole trick
  * that avoids a second tokenizer mode.
  *
- * Included from quickjs.c.
+ * Included from core/compiler/literals.c, a part of tuxpo.c.
  */
 
 /* the names imported by the automatic runtime */

@@ -22,7 +22,7 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
  * THE SOFTWARE.
  */
-#include "quickjs.h"
+#include "tuxpo.h"
 #include <stdlib.h>
 #include <stdio.h>
 #include <stdarg.h>
@@ -606,7 +606,7 @@ static int get_bool_option(JSContext *ctx, bool *pbool,
 }
 
 // js_realloc_array_buffer to avoid a name conflict with
-// js_array_buffer_realloc from quickjs.c in the amalgamation build
+// js_array_buffer_realloc from tuxpo.c in the amalgamation build
 static void *js_realloc_array_buffer(JSRuntime *rt, void *opaque, void *ptr,
                                      size_t size)
 {

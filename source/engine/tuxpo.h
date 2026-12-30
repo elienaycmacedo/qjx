@@ -24,8 +24,8 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
  * THE SOFTWARE.
  */
-#ifndef QUICKJS_H
-#define QUICKJS_H
+#ifndef TUXPO_H
+#define TUXPO_H
 
 #include <stdbool.h>
 #include <stdio.h>
@@ -1898,4 +1898,4 @@ JS_EXTERN uintptr_t js_std_cmd(int cmd, ...);
 } /* extern "C" { */
 #endif
 
-#endif /* QUICKJS_H */
+#endif /* TUXPO_H */

@@ -24,7 +24,7 @@
 
 #include <math.h>
 
-#include <quickjs.h>
+#include <tuxpo.h>
 
 #define countof(x) (sizeof(x) / sizeof((x)[0]))
 

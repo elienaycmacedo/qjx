@@ -1,6 +1,6 @@
 /*
  * quickts static linking: exported versions of the static inline helpers,
- * value macros, and struct sizes of quickjs.h so a host language (such as
+ * value macros, and struct sizes of tuxpo.h so a host language (such as
  * Free Pascal) never depends on internal inline bodies,
  * reference-count header offsets, or per-target JSValue layouts.
  *
@@ -10,7 +10,7 @@
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #endif
-#include "quickjs.h"
+#include "tuxpo.h"
 #if defined(__clang__) || defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif

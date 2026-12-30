@@ -43,7 +43,7 @@
 
 #include "cutils.h"
 #include "list.h"
-#include "quickjs.h"
+#include "tuxpo.h"
 #include "quickjs-c-atomics.h"
 #include "quickjs-libc.h"
 #ifdef TUXPO_TEST262_INTL
@@ -53,7 +53,7 @@
 
 #define CMD_NAME "run-test262"
 
-// not quite correct because in theory someone could compile quickjs.c
+// not quite correct because in theory someone could compile tuxpo.c
 // with a different compiler but in practice no one does that, right?
 #ifdef __TINYC__
 #define CC_IS_TCC 1

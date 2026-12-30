@@ -57,7 +57,7 @@ It builds three executables:
 |---|---|
 | `output/` | what the build makes and downloads, not kept in git: `bin/` the executables, `lib/` the objects of `zig build static`, `log/` the logs of the test runs, `tmp/` the downloads |
 | `sample/` | small programs that use the engine |
-| `source/engine/` | the QuickJS-ng engine, `quickjs-libc` and `qjsc` |
+| `source/engine/` | the engine, `tuxpo.c` with `tuxpo.h`, which includes its parts in `core/` in order (`base/`, `object/`, `vm/`, `compiler/`, `builtins/`), and `quickjs-libc` and `qjsc` from QuickJS-ng |
 | `source/syntax/ts/` | quickts: TypeScript and JSX in the parser |
 | `source/locale/` | Intl over ICU |
 | `source/chrono/` | Temporal |
@@ -213,7 +213,7 @@ tsc for type errors.
 The engine's C API is QuickJS-ng's. To add the rest to a context:
 
 ```c
-#include "quickjs.h"
+#include "tuxpo.h"
 #include "quickintl.h"      /* link quickintl.c, quickintl_icu.cpp and ICU */
 #include "quicktemporal.h"  /* link quicktemporal.c */
 
@@ -241,10 +241,10 @@ Code evaluated without these flags goes through the JavaScript parser unchanged.
 zig build static
 ```
 
-builds the engine (`quickjs.c`, `libregexp.c`, `libunicode.c` and `dtoa.c`, with TypeScript and
-JSX, without Intl and Temporal) as objects in `output/lib/`, with `quickjs.h`, for a program in
+builds the engine (`tuxpo.c`, `libregexp.c`, `libunicode.c` and `dtoa.c`, with TypeScript and
+JSX, without Intl and Temporal) as objects in `output/lib/`, with `tuxpo.h`, for a program in
 any language that links object files. The program supplies four functions that `libregexp.c`
-calls, and can forward them to the engine's own, which `quickjs.c` names `tuxpo_lre_*`:
+calls, and can forward them to the engine's own, which `tuxpo.c` names `tuxpo_lre_*`:
 
 ```c
 void *lre_realloc(void *opaque, void *ptr, size_t size)       { return tuxpo_lre_realloc(opaque, ptr, size); }
@@ -290,7 +290,7 @@ Tuxpo has three references:
 - A `JSValue` is 8 bytes on 64-bit targets, as on 32-bit ones (NaN boxing): the top 16 bits hold
   the tag and the low 48 bits an int32, a bool or a pointer, and a double is stored with its bits
   moved so that it lands on no tag. The tag numbers differ from QuickJS-ng's, so a program that
-  links the objects of `zig build static` must be compiled again with this `quickjs.h`, and a
+  links the objects of `zig build static` must be compiled again with this `tuxpo.h`, and a
   binding that copies the layout must follow it, or go through the functions of `qts_shim.c`.
   The engine keeps its objects below 2^48, and an allocation that lands above fails as out of
   memory. `-DJS_NAN_BOXING=0` builds the 16-byte value of QuickJS-ng, for comparison only, and
