@@ -57375,6 +57375,7 @@ static JSValue js_regexp_exec(JSContext *ctx, JSValueConst this_val,
     const char *group_name_ptr;
     JSAtom group_name;
     JSProperty props[4]; // length, index, input, groups, in that order
+    uint8_t *capture_buf[32]; // capture[] when it fits
 
     if (!re)
         return JS_EXCEPTION;
@@ -57391,9 +57392,20 @@ static JSValue js_regexp_exec(JSContext *ctx, JSValueConst this_val,
     group_name = JS_ATOM_NULL;
     capture = NULL;
 
-    val = JS_GetProperty(ctx, this_val, JS_ATOM_lastIndex);
-    if (JS_IsException(val) || JS_ToLengthFree(ctx, &last_index, val))
-        goto fail;
+    {
+        /* lastIndex is the first property of a regexp object, as a rule */
+        JSObject *pr = JS_VALUE_GET_OBJ(this_val);
+        JSShapeProperty *prs = get_shape_prop(pr->shape);
+        if (likely(pr->shape->prop_count > 0 && prs->atom == JS_ATOM_lastIndex &&
+                   !(prs->flags & JS_PROP_TMASK) &&
+                   JS_VALUE_GET_TAG(pr->prop[0].u.value) == JS_TAG_INT)) {
+            last_index = max_int(JS_VALUE_GET_INT(pr->prop[0].u.value), 0);
+        } else {
+            val = JS_GetProperty(ctx, this_val, JS_ATOM_lastIndex);
+            if (JS_IsException(val) || JS_ToLengthFree(ctx, &last_index, val))
+                goto fail;
+        }
+    }
 
     re_bytecode = str8(re->bytecode);
     re_flags = lre_get_flags(re_bytecode);
@@ -57405,9 +57417,13 @@ static JSValue js_regexp_exec(JSContext *ctx, JSValueConst this_val,
     // capture[] also holds the registers
     alloc_count = lre_get_alloc_count(re_bytecode);
     if (alloc_count > 0) {
-        capture = js_malloc(ctx, sizeof(capture[0]) * alloc_count);
-        if (!capture)
-            goto fail;
+        if (alloc_count <= countof(capture_buf)) {
+            capture = capture_buf;
+        } else {
+            capture = js_malloc(ctx, sizeof(capture[0]) * alloc_count);
+            if (!capture)
+                goto fail;
+        }
     }
     shift = str->is_wide_char;
     str_buf = str8(str);
@@ -57473,6 +57489,10 @@ static JSValue js_regexp_exec(JSContext *ctx, JSValueConst this_val,
         obj = JS_NewObjectFromShape(ctx, js_dup_shape(ctx->regexp_result_shape),
                                     JS_CLASS_ARRAY, props);
         if (JS_IsException(obj))
+            goto fail;
+        /* the elements are stored directly in the fast array */
+        if (capture_count > 0 &&
+            expand_fast_array(ctx, JS_VALUE_GET_OBJ(obj), capture_count))
             goto fail;
         prop_flags = JS_PROP_C_W_E | JS_PROP_THROW;
         for(i = 0; i < capture_count; i++) {
@@ -57555,8 +57575,11 @@ static JSValue js_regexp_exec(JSContext *ctx, JSValueConst this_val,
                 group_name = JS_ATOM_NULL;
             }
 
-            if (JS_DefinePropertyValueUint32(ctx, obj, i, val, prop_flags) < 0)
-                goto fail;
+            {
+                JSObject *pa = JS_VALUE_GET_OBJ(obj);
+                pa->u.array.u.values[i] = val;
+                pa->u.array.count = i + 1;
+            }
         }
 
         if (!JS_IsUndefined(indices)) {
@@ -57581,7 +57604,8 @@ fail:
     JS_FreeValue(ctx, str_val);
     JS_FreeValue(ctx, groups);
     JS_FreeValue(ctx, obj);
-    js_free(ctx, capture);
+    if (capture != capture_buf)
+        js_free(ctx, capture);
     return ret;
 }
 
