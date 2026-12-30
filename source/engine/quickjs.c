@@ -19950,6 +19950,53 @@ static no_inline bool js_set_tail_call(JSContext *ctx, JSValue func, JSValue thi
     return true;
 }
 
+/* the result of comparison opcode cmp on ints or doubles */
+static inline bool js_cmp_int(int cmp, int32_t a, int32_t b)
+{
+    switch(cmp) {
+    case OP_lt: return a < b;
+    case OP_lte: return a <= b;
+    case OP_gt: return a > b;
+    case OP_gte: return a >= b;
+    case OP_eq: case OP_strict_eq: return a == b;
+    default: return a != b;
+    }
+}
+
+static inline bool js_cmp_double(int cmp, double a, double b)
+{
+    switch(cmp) {
+    case OP_lt: return a < b;
+    case OP_lte: return a <= b;
+    case OP_gt: return a > b;
+    case OP_gte: return a >= b;
+    case OP_eq: case OP_strict_eq: return a == b;
+    default: return a != b;
+    }
+}
+
+/* comparison opcode cmp on sp[-2] and sp[-1], which it frees: the result, or -1 on an
+   exception (both are then freed too) */
+static no_inline int js_cmp_slow(JSContext *ctx, JSValue *sp, int cmp)
+{
+    int ret;
+
+    switch(cmp) {
+    case OP_lt: case OP_lte: case OP_gt: case OP_gte:
+        ret = js_relational_slow(ctx, sp, cmp);
+        break;
+    case OP_eq: case OP_neq:
+        ret = js_eq_slow(ctx, sp, cmp == OP_neq);
+        break;
+    default:
+        ret = js_strict_eq_slow(ctx, sp, cmp == OP_strict_neq);
+        break;
+    }
+    if (ret)
+        return -1;
+    return JS_VALUE_GET_INT(sp[-2]);
+}
+
 /* whether v is a number, int or float64, and its value as a double */
 static inline bool js_value_is_number(JSValueConst v)
 {
@@ -20059,8 +20106,9 @@ static JSValue js_call_frame(JSContext *caller_ctx, JSValueConst func_obj,
 #define DEF(id, size, n_pop, n_push, f) && case_OP_ ## id,
 #define def(id, size, n_pop, n_push, f)
 #include "quickjs-opcode.h"
-        [ OP_COUNT ... 255 ] = &&case_default
+        /* the opcodes fill all 256 entries; with fewer, the rest would go to &&case_default */
     };
+    _Static_assert(OP_COUNT == 256, "fill the rest of dispatch_table with &&case_default");
 #define SWITCH(pc)      DUMP_BYTECODE_OR_DONT(pc) __extension__ ({ goto *dispatch_table[opcode = *pc++]; });
 #define CASE(op)        case_ ## op
 #define DEFAULT         case_default
@@ -21373,6 +21421,48 @@ static JSValue js_call_frame(JSContext *caller_ctx, JSValueConst func_obj,
                 if (res) {
                     pc += (int8_t)pc[-1] - 1;
                 }
+                if (unlikely(js_poll_interrupts(ctx)))
+                    goto exception;
+            }
+            BREAK;
+        CASE(OP_cmp_if_false8):
+            {
+                /* a comparison (its opcode is pc[0]) then if_false8 (its offset is pc[1]) */
+                int res, cmp = pc[0];
+                JSValue op1 = sp[-2], op2 = sp[-1];
+
+                pc += 2;
+                if (likely(JS_VALUE_IS_BOTH_INT(op1, op2) && cmp == OP_lt)) {
+                    res = JS_VALUE_GET_INT(op1) < JS_VALUE_GET_INT(op2);
+                } else if (JS_VALUE_IS_BOTH_INT(op1, op2)) {
+                    res = js_cmp_int(cmp, JS_VALUE_GET_INT(op1), JS_VALUE_GET_INT(op2));
+                } else if (JS_VALUE_IS_BOTH_FLOAT(op1, op2)) {
+                    res = js_cmp_double(cmp, JS_VALUE_GET_FLOAT64(op1), JS_VALUE_GET_FLOAT64(op2));
+                } else if (cmp >= OP_eq &&
+                           ((JS_VALUE_GET_TAG(op1) == JS_TAG_OBJECT &&
+                             JS_VALUE_GET_TAG(op2) == JS_TAG_OBJECT) ||
+                            js_cmp_nullish(op1, op2, 0))) {
+                    /* == != === !== on two objects, or with null or undefined */
+                    int eq = cmp == OP_eq || cmp == OP_neq ? 1 : 2;
+                    if (JS_VALUE_GET_TAG(op1) == JS_TAG_OBJECT &&
+                        JS_VALUE_GET_TAG(op2) == JS_TAG_OBJECT)
+                        res = JS_VALUE_GET_OBJ(op1) == JS_VALUE_GET_OBJ(op2);
+                    else
+                        res = js_eq_nullish(op1, op2, eq);
+                    res ^= cmp == OP_neq || cmp == OP_strict_neq;
+                    JS_FreeValue(ctx, op1);
+                    JS_FreeValue(ctx, op2);
+                } else {
+                    sf->cur_pc = pc;
+                    res = js_cmp_slow(ctx, sp, cmp);
+                    if (unlikely(res < 0)) {
+                        sp -= 2;
+                        goto exception;
+                    }
+                }
+                sp -= 2;
+                if (!res)
+                    pc += (int8_t)pc[-1] - 1;
                 if (unlikely(js_poll_interrupts(ctx)))
                     goto exception;
             }
@@ -41433,6 +41523,21 @@ static void fuse_get_field(JSFunctionDef *s, DynBuf *bc)
     for(pos = 0; pos < n; pos += len) {
         op = buf[pos];
         len = opcode_info[op].size;
+        if ((op == OP_lt || op == OP_lte || op == OP_gt || op == OP_gte ||
+             op == OP_eq || op == OP_neq || op == OP_strict_eq || op == OP_strict_neq) &&
+            pos + 3 <= n && buf[pos + 1] == OP_if_false8) {
+            for(i = 0; i < s->label_count; i++) {
+                if (s->label_slots[i].addr == pos + 1)
+                    break;
+            }
+            if (i == s->label_count) {
+                /* the offset stays where it was, so the target does not move */
+                buf[pos] = OP_cmp_if_false8;
+                buf[pos + 1] = op;
+                len = 3;
+            }
+            continue;
+        }
         if (pos + 6 > n || buf[pos + 1] != OP_get_field)
             continue;
         if (!(op >= OP_get_loc0 && op <= OP_get_loc3) &&
@@ -42650,6 +42755,11 @@ static __exception int compute_stack_size(JSContext *ctx,
         case OP_if_false8:
             diff = (int8_t)bc_buf[pos + 1];
             if (ss_check(ctx, s, pos + 1 + diff, op, stack_len, catch_pos))
+                goto fail;
+            break;
+        case OP_cmp_if_false8:
+            diff = (int8_t)bc_buf[pos + 2];
+            if (ss_check(ctx, s, pos + 2 + diff, op, stack_len, catch_pos))
                 goto fail;
             break;
         case OP_if_true:
