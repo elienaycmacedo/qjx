@@ -19950,19 +19950,14 @@ static no_inline bool js_set_tail_call(JSContext *ctx, JSValue func, JSValue thi
     return true;
 }
 
-/* the result of comparison opcode cmp on ints or doubles */
-static inline bool js_cmp_int(int cmp, int32_t a, int32_t b)
-{
-    switch(cmp) {
-    case OP_lt: return a < b;
-    case OP_lte: return a <= b;
-    case OP_gt: return a > b;
-    case OP_gte: return a >= b;
-    case OP_eq: case OP_strict_eq: return a == b;
-    default: return a != b;
-    }
-}
+/* For each comparison opcode, which outcomes of comparing two ints make it true: bit 0 when the
+   first is less, bit 1 when they are equal, bit 2 when it is greater. Indexed by opcode - OP_lt. */
+static const uint8_t js_cmp_int_mask[OP_strict_neq - OP_lt + 1] = {
+    [OP_lt - OP_lt] = 1, [OP_lte - OP_lt] = 3, [OP_gt - OP_lt] = 4, [OP_gte - OP_lt] = 6,
+    [OP_eq - OP_lt] = 2, [OP_neq - OP_lt] = 5, [OP_strict_eq - OP_lt] = 2, [OP_strict_neq - OP_lt] = 5,
+};
 
+/* the result of comparison opcode cmp on doubles */
 static inline bool js_cmp_double(int cmp, double a, double b)
 {
     switch(cmp) {
@@ -21432,10 +21427,13 @@ static JSValue js_call_frame(JSContext *caller_ctx, JSValueConst func_obj,
                 JSValue op1 = sp[-2], op2 = sp[-1];
 
                 pc += 2;
-                if (likely(JS_VALUE_IS_BOTH_INT(op1, op2) && cmp == OP_lt)) {
-                    res = JS_VALUE_GET_INT(op1) < JS_VALUE_GET_INT(op2);
-                } else if (JS_VALUE_IS_BOTH_INT(op1, op2)) {
-                    res = js_cmp_int(cmp, JS_VALUE_GET_INT(op1), JS_VALUE_GET_INT(op2));
+                if (likely(JS_VALUE_IS_BOTH_INT(op1, op2))) {
+                    /* no branch on the opcode: the outcome picks a bit of its mask */
+                    int32_t a = JS_VALUE_GET_INT(op1), b = JS_VALUE_GET_INT(op2);
+                    if (cmp == OP_lt)
+                        res = a < b;
+                    else
+                        res = (js_cmp_int_mask[cmp - OP_lt] >> ((a > b) - (a < b) + 1)) & 1;
                 } else if (JS_VALUE_IS_BOTH_FLOAT(op1, op2)) {
                     res = js_cmp_double(cmp, JS_VALUE_GET_FLOAT64(op1), JS_VALUE_GET_FLOAT64(op2));
                 } else if (cmp >= OP_eq &&
@@ -41512,7 +41510,9 @@ static void put_short_code(DynBuf *bc_out, int op, int idx)
 
 /* peephole optimizations and resolve goto/labels */
 /* get_loc0..3 or get_arg0..3 followed by get_field becomes get_loc_field or get_arg_field, of
-   the same length, when no jump lands on the get_field */
+   the same length, when no jump lands on the get_field. lt and the equality comparisons followed
+   by if_false8 become cmp_if_false8 the same way; lte, gt and gte stay apart, because fused they
+   cost more than the two opcodes on their own (measured on V8 and array loops) */
 static void fuse_get_field(JSFunctionDef *s, DynBuf *bc)
 {
     uint8_t *buf = bc->buf;
@@ -41523,7 +41523,7 @@ static void fuse_get_field(JSFunctionDef *s, DynBuf *bc)
     for(pos = 0; pos < n; pos += len) {
         op = buf[pos];
         len = opcode_info[op].size;
-        if ((op == OP_lt || op == OP_lte || op == OP_gt || op == OP_gte ||
+        if ((op == OP_lt ||
              op == OP_eq || op == OP_neq || op == OP_strict_eq || op == OP_strict_neq) &&
             pos + 3 <= n && buf[pos + 1] == OP_if_false8) {
             for(i = 0; i < s->label_count; i++) {
