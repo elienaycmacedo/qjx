@@ -13254,6 +13254,55 @@ static JSValue JS_GetGlobalVar(JSContext *ctx, JSAtom prop,
                                  ctx->global_obj, throw_ref_error);
 }
 
+/* OP_get_var of a property of the global object: g is the site's inline cache byte, 1 + the
+   index of the property in the global object, or 0. True, with *pval, if the guess holds and
+   no global lexical variable shadows the property. */
+static inline bool get_global_var_ic(JSContext *ctx, unsigned g, JSAtom atom, JSValue *pval)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(ctx->global_obj);
+    JSShape *sh = p->shape;
+    JSObject *lex;
+    JSShapeProperty *prs;
+    JSProperty *pr;
+
+    if (g - 1 >= (unsigned)sh->prop_count)
+        return false;
+    prs = &get_shape_prop(sh)[g - 1];
+    if (prs->atom != atom || (prs->flags & JS_PROP_TMASK))
+        return false;
+    lex = JS_VALUE_GET_OBJ(ctx->global_var_obj);
+    if (lex->shape->prop_count != 0 && find_own_property(&pr, lex, atom))
+        return false;
+    *pval = js_dup(p->prop[g - 1].u.value);
+    return true;
+}
+
+/* records in the site's inline cache byte where the global object has the property that
+   OP_get_var just read */
+static no_inline void get_global_var_ic_record(JSContext *ctx, JSFunctionBytecode *b,
+                                               const uint8_t *pc, JSAtom atom)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(ctx->global_obj);
+    JSShapeProperty *prs;
+    JSProperty *pr;
+    uint32_t idx;
+
+    if (p->is_exotic)
+        return;
+    prs = find_own_property(&pr, p, atom);
+    if (!prs || (prs->flags & JS_PROP_TMASK))
+        return;
+    idx = prs - get_shape_prop(p->shape);
+    if (idx >= 254)
+        return;
+    if (!b->ic) {
+        b->ic = js_mallocz_rt(ctx->rt, b->byte_code_len + 1);
+        if (!b->ic)
+            return;
+    }
+    b->ic[pc - b->byte_code_buf] = idx + 1;
+}
+
 /* construct a reference to a global variable */
 static int JS_GetGlobalVarRef(JSContext *ctx, JSAtom prop, JSValue *sp)
 {
@@ -20841,10 +20890,16 @@ static JSValue js_call_frame(JSContext *caller_ctx, JSValueConst func_obj,
                 pc += 4;
                 sf->cur_pc = pc;
 
+                if (likely(b->ic) &&
+                    get_global_var_ic(ctx, b->ic[pc - b->byte_code_buf], atom, &val)) {
+                    *sp++ = val;
+                    BREAK;
+                }
                 val = JS_GetGlobalVar(ctx, atom, opcode - OP_get_var_undef);
                 if (unlikely(JS_IsException(val)))
                     goto exception;
                 *sp++ = val;
+                get_global_var_ic_record(ctx, b, pc, atom);
             }
             BREAK;
 
