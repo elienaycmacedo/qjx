@@ -1032,7 +1032,14 @@ typedef struct JSPropIC {
     JSObject *holder;
     uint32_t idx;
     uint32_t epoch;
+    /* in the first entry of a site: the entry to replace next, and how many times one was
+       replaced (no more entries are recorded past JS_PIC_MAX_MISSES) */
+    uint8_t next, misses;
 } JSPropIC;
+
+/* each site has JS_PIC_WAYS entries, for as many shapes */
+#define JS_PIC_WAYS 4
+#define JS_PIC_MAX_MISSES 64
 
 typedef struct JSSourceText JSSourceText;
 
@@ -7673,11 +7680,22 @@ static no_inline JSShapeProperty *find_own_property_ic_miss(JSContext *ctx,
     return pr;
 }
 
-/* the JSPropIC entry of the site whose instruction ends at off, or NULL; b->ic is set */
+/* the first JSPropIC entry of the site whose instruction ends at off, or NULL; b->ic is set */
 static inline JSPropIC *pic_get(JSFunctionBytecode *b, size_t off)
 {
     unsigned i = b->ic[off - 4] | (b->ic[off - 3] << 8);
     return i - 1 < b->pic_count ? &b->pic[i - 1] : NULL;
+}
+
+/* the entry of the site (first entry e) for objects of shape sh, or NULL */
+static inline JSPropIC *pic_find(JSPropIC *e, JSShape *sh)
+{
+    int i;
+    for(i = 0; i < JS_PIC_WAYS; i++) {
+        if (e[i].shape == sh)
+            return &e[i];
+    }
+    return NULL;
 }
 
 /* sets the JSPropIC entry of the site whose instruction ends at off; does nothing if out of
@@ -7697,21 +7715,37 @@ static no_inline void pic_set(JSContext *ctx, JSFunctionBytecode *b, size_t off,
     }
     e = pic_get(b, off);
     if (!e) {
-        if (b->pic_count >= 0xfffe)
+        if (b->pic_count >= 0xfffe - JS_PIC_WAYS)
             return;
-        if (b->pic_count >= b->pic_size) {
-            uint32_t n = b->pic_size ? b->pic_size * 2 : 4;
+        if (b->pic_count + JS_PIC_WAYS > b->pic_size) {
+            uint32_t n = b->pic_size ? b->pic_size * 2 : 4 * JS_PIC_WAYS;
             JSPropIC *t = js_realloc_rt(rt, b->pic, sizeof(*t) * n);
             if (!t)
                 return;
             b->pic = t;
             b->pic_size = n;
         }
-        e = &b->pic[b->pic_count++];
-        e->shape = e->to = NULL;
-        i = b->pic_count;
+        e = &b->pic[b->pic_count];
+        memset(e, 0, sizeof(*e) * JS_PIC_WAYS);
+        i = b->pic_count + 1;
+        b->pic_count += JS_PIC_WAYS;
         b->ic[off - 4] = i;
         b->ic[off - 3] = i >> 8;
+    } else {
+        /* the entry for this shape: its own, a free one, or the oldest one */
+        JSPropIC *e0 = e;
+        e = pic_find(e0, shape);
+        if (!e) {
+            /* a site that sees many shapes stops recording */
+            if (e0->misses >= JS_PIC_MAX_MISSES)
+                return;
+            e = pic_find(e0, NULL);
+            if (!e) {
+                e0->misses++;
+                e = &e0[e0->next];
+                e0->next = (e0->next + 1) % JS_PIC_WAYS;
+            }
+        }
     }
     /* take the new references first: the old shapes may be the same */
     js_dup_shape(shape);
@@ -7752,7 +7786,7 @@ static inline __attribute__((always_inline)) JSShapeProperty *find_own_property_
         if (g == 255) {
             if (proto) {
                 JSPropIC *e = pic_get(b, off);
-                if (e && e->shape == sh && !e->to &&
+                if (e && (e = pic_find(e, sh)) && !e->to &&
                     e->epoch == ctx->rt->proto_epoch) {
                     JSObject *h = e->holder;
                     *ppr = &h->prop[e->idx];
@@ -7877,7 +7911,7 @@ static no_inline int define_field_ic(JSContext *ctx, JSFunctionBytecode *b,
     if (JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT &&
         pic_add_candidate(b, p = JS_VALUE_GET_OBJ(obj), atom)) {
         JSPropIC *e = pic_get(b, pc - b->byte_code_buf);
-        if (e && e->to && e->shape == p->shape && pic_add(ctx, p, e, val))
+        if (e && (e = pic_find(e, p->shape)) && e->to && pic_add(ctx, p, e, val))
             return true;
         old = js_dup_shape(p->shape);
         ret = JS_DefinePropertyValue(ctx, obj, atom, val, JS_PROP_C_W_E | JS_PROP_THROW);
@@ -21607,7 +21641,7 @@ static JSValue js_call_frame(JSContext *caller_ctx, JSValueConst func_obj,
                         /* a cached addition */
                         JSPropIC *e;
                         if (b->ic && (e = pic_get(b, pc - b->byte_code_buf)) &&
-                            e->to && e->shape == p->shape &&
+                            (e = pic_find(e, p->shape)) && e->to &&
                             e->epoch == rt->proto_epoch && p->extensible &&
                             p->class_id == JS_CLASS_OBJECT &&
                             pic_add(ctx, p, e, sp[-1])) {
