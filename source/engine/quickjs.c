@@ -19860,6 +19860,18 @@ static no_inline bool js_set_tail_call(JSContext *ctx, JSValue func, JSValue thi
     return true;
 }
 
+/* whether v is a number, int or float64, and its value as a double */
+static inline bool js_value_is_number(JSValueConst v)
+{
+    int tag = JS_VALUE_GET_NORM_TAG(v);
+    return tag == JS_TAG_INT || tag == JS_TAG_FLOAT64;
+}
+
+static inline double js_number_to_double(JSValueConst v)
+{
+    return JS_VALUE_GET_TAG(v) == JS_TAG_INT ? JS_VALUE_GET_INT(v) : JS_VALUE_GET_FLOAT64(v);
+}
+
 static JSValue js_call_frame(JSContext *caller_ctx, JSValueConst func_obj,
                              JSValueConst this_obj, JSValueConst new_target,
                              int argc, JSValueConst *argv, int flags);
@@ -21206,6 +21218,10 @@ static JSValue js_call_frame(JSContext *caller_ctx, JSValueConst func_obj,
                 pc += 4;
                 if ((uint32_t)JS_VALUE_GET_TAG(op1) <= JS_TAG_UNDEFINED) {
                     res = JS_VALUE_GET_INT(op1);
+                } else if (JS_VALUE_GET_TAG(op1) == JS_TAG_OBJECT &&
+                           !JS_VALUE_GET_OBJ(op1)->is_HTMLDDA) {
+                    res = 1;
+                    JS_FreeValue(ctx, op1);
                 } else {
                     res = JS_ToBoolFree(ctx, op1);
                 }
@@ -21226,6 +21242,10 @@ static JSValue js_call_frame(JSContext *caller_ctx, JSValueConst func_obj,
                 pc += 4;
                 if ((uint32_t)JS_VALUE_GET_TAG(op1) <= JS_TAG_UNDEFINED) {
                     res = JS_VALUE_GET_INT(op1);
+                } else if (JS_VALUE_GET_TAG(op1) == JS_TAG_OBJECT &&
+                           !JS_VALUE_GET_OBJ(op1)->is_HTMLDDA) {
+                    res = 1;
+                    JS_FreeValue(ctx, op1);
                 } else {
                     res = JS_ToBoolFree(ctx, op1);
                 }
@@ -21246,6 +21266,10 @@ static JSValue js_call_frame(JSContext *caller_ctx, JSValueConst func_obj,
                 pc += 1;
                 if ((uint32_t)JS_VALUE_GET_TAG(op1) <= JS_TAG_UNDEFINED) {
                     res = JS_VALUE_GET_INT(op1);
+                } else if (JS_VALUE_GET_TAG(op1) == JS_TAG_OBJECT &&
+                           !JS_VALUE_GET_OBJ(op1)->is_HTMLDDA) {
+                    res = 1;
+                    JS_FreeValue(ctx, op1);
                 } else {
                     res = JS_ToBoolFree(ctx, op1);
                 }
@@ -21266,6 +21290,10 @@ static JSValue js_call_frame(JSContext *caller_ctx, JSValueConst func_obj,
                 pc += 1;
                 if ((uint32_t)JS_VALUE_GET_TAG(op1) <= JS_TAG_UNDEFINED) {
                     res = JS_VALUE_GET_INT(op1);
+                } else if (JS_VALUE_GET_TAG(op1) == JS_TAG_OBJECT &&
+                           !JS_VALUE_GET_OBJ(op1)->is_HTMLDDA) {
+                    res = 1;
+                    JS_FreeValue(ctx, op1);
                 } else {
                     res = JS_ToBoolFree(ctx, op1);
                 }
@@ -22746,6 +22774,9 @@ static JSValue js_call_frame(JSContext *caller_ctx, JSValueConst func_obj,
                     sp--;                                               \
                 } else if (JS_VALUE_IS_BOTH_FLOAT(op1, op2)) {          \
                     sp[-2] = js_bool(JS_VALUE_GET_FLOAT64(op1) binary_op JS_VALUE_GET_FLOAT64(op2)); \
+                    sp--;                                               \
+                } else if (js_value_is_number(op1) && js_value_is_number(op2)) { \
+                    sp[-2] = js_bool(js_number_to_double(op1) binary_op js_number_to_double(op2)); \
                     sp--;                                               \
                 } else if (eq && JS_VALUE_GET_TAG(op1) == JS_TAG_OBJECT && \
                            JS_VALUE_GET_TAG(op2) == JS_TAG_OBJECT) {    \
