@@ -17,7 +17,7 @@
  * A member whose initialiser is a plain string literal gets no reverse
  * mapping, matching tsc.
  *
- * Included from quickjs.c.
+ * Included from core/compiler/literals.c, a part of tuxpo.c.
  */
 
 static __exception int js_define_var(JSParseState *s, JSAtom name, int tok);

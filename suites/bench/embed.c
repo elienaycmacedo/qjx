@@ -1,12 +1,12 @@
-/* The engine as a program in another language sees it: through the C API of quickjs.h and the
- * shim of source/export, with the sources of `zig build static` (quickjs.c, libregexp.c,
+/* The engine as a program in another language sees it: through the C API of tuxpo.h and the
+ * shim of source/export, with the sources of `zig build static` (tuxpo.c, libregexp.c,
  * libunicode.c, dtoa.c, qts_shim.c) and nothing of the command line. Built by `zig build bench` as output/bin/bench-embed; run.js runs it. Each benchmark
  * warms up, then runs in growing batches for MS milliseconds of CPU time (the first argument, 500 by
  * default; on Windows, of time), and prints the time of one call as "@bench " and JSON, as child.js does. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "quickjs.h"
+#include "tuxpo.h"
 #ifdef _WIN32
 #include <windows.h>
 static double now_ms(void)
@@ -119,7 +119,7 @@ static void b_json(void)
 }
 
 /* The shim of source/export (qts_*.c): what a binding in another language calls, one function
-   call per step, where C code gets the inline macros of quickjs.h. */
+   call per step, where C code gets the inline macros of tuxpo.h. */
 JSValue qts_DupValue(JSContext *ctx, JSValueConst v);
 void qts_FreeValue(JSContext *ctx, JSValue v);
 int32_t qts_ValueGetTag(JSValueConst v);

@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
-#include "quickjs.h"
+#include "tuxpo.h"
 #include "cutils.h"
 #include "quicktemporal.h"
 #ifdef TUXPO_NO_INTL

@@ -14,7 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
-#include "quickjs.h"
+#include "tuxpo.h"
 #ifndef _WIN32
 #include <unistd.h>
 #endif

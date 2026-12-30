@@ -17,8 +17,8 @@
 /*
  * quickts - TypeScript and JSX inside the QuickJS parser.
  *
- * Included from quickjs.c after js_parse_seek_token() so it can use the
- * tokenizer, the position save/restore helpers and js_parse_error().
+ * Included from core/compiler/emit.c, a part of tuxpo.c, after js_parse_seek_token()
+ * so it can use the tokenizer, the position save/restore helpers and js_parse_error().
  *
  * This file is *erasure*: types are consumed as tokens and nothing is
  * emitted, so the bytecode is identical to what the same file with the types

@@ -29,7 +29,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#include "quickjs.h"
+#include "tuxpo.h"
 
 #ifdef __cplusplus
 extern "C" {

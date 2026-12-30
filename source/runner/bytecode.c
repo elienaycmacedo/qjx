@@ -1,7 +1,7 @@
 /* Used only by the build: compiles an embedded .js and writes its bytecode, without the source. bytecode input.js name output */
 #include <stdio.h>
 #include <stdlib.h>
-#include "quickjs.h"
+#include "tuxpo.h"
 int main(int argc, char **argv)
 {
     JSRuntime *rt = JS_NewRuntime(); JSContext *ctx = JS_NewContext(rt); FILE *f; char *s; uint8_t *out; size_t n, m; JSValue v;

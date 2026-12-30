@@ -8,7 +8,7 @@
 #if defined(__unix__) || defined(__APPLE__)
 #include <sys/mman.h>
 #endif
-#include "quickjs.h"
+#include "tuxpo.h"
 #include "quickjs-libc.h"
 #ifdef QJS_ENABLE_NAPI
 #include "js_native_api.h"

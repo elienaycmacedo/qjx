@@ -12,7 +12,7 @@
  *
  * `let`, `const` and the other classes keep their dead zone.
  *
- * Included from quickjs.c.
+ * Included from core/compiler/literals.c, a part of tuxpo.c.
  */
 
 struct TSMove {

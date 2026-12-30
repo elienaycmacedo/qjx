@@ -8,8 +8,8 @@
  * What emits code instead of being erased (enum, namespace, decorator,
  * parameter property, JSX) stays as it was written.
  *
- * Included by quickjs.c after quickts.h: from here on, the names below stand
- * for a version that notes what it skipped.
+ * Included by core/compiler/emit.c, a part of tuxpo.c, after quickts.h: from here on,
+ * the names below stand for a version that notes what it skipped.
  */
 
 typedef struct TSErased {
