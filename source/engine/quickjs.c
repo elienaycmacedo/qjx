@@ -20525,6 +20525,59 @@ static JSValue js_call_frame(JSContext *caller_ctx, JSValueConst func_obj,
             }
             BREAK;
 
+        CASE(OP_apply_arguments):
+            {
+                /* x.apply(y, arguments) where the function uses arguments only there: the
+                   object is made only when apply is not Function.prototype.apply */
+                uint32_t v = get_u32(pc);
+                int idx = v & 0xffff;
+                bool mapped = v >> 16;
+                pc += 4;
+                sf->cur_pc = pc;
+                if (likely(JS_IsUndefined(var_buf[idx]) &&
+                           JS_IsCFunction(ctx, sp[-2], (JSCFunction *)js_function_apply, 0) &&
+                           JS_IsFunction(ctx, sp[-3]))) {
+                    JSValueConst *vals = vc(argv);
+                    JSValue tmp[16];
+                    if (mapped && arg_buf != argv) {
+                        /* the parameters were copied: their current values are in arg_buf */
+                        if (argc > countof(tmp))
+                            goto apply_arguments_object;
+                        for(i = 0; i < argc; i++)
+                            tmp[i] = i < b->arg_count ? arg_buf[i] : argv[i];
+                        vals = vc(tmp);
+                    }
+                    ret_val = JS_Call(ctx, sp[-3], sp[-1], argc, vals);
+                } else {
+                apply_arguments_object:
+                    if (JS_IsUndefined(var_buf[idx])) {
+                        JSValue args;
+                        if (mapped)
+                            args = js_build_mapped_arguments(ctx, argc, vc(argv), sf,
+                                                             min_int(argc, b->arg_count));
+                        else
+                            args = js_build_arguments(ctx, argc, vc(argv));
+                        if (unlikely(JS_IsException(args)))
+                            goto exception;
+                        var_buf[idx] = args;
+                    }
+                    {
+                        /* not pushed: the stack has room for 3 values only */
+                        JSValue call_args[2] = { sp[-1], var_buf[idx] };
+                        ret_val = JS_CallInternal(ctx, sp[-2], sp[-3], JS_UNDEFINED, 2,
+                                                  vc(call_args), 0);
+                    }
+                }
+                if (unlikely(JS_IsException(ret_val)))
+                    goto exception;
+                JS_FreeValue(ctx, sp[-3]);
+                JS_FreeValue(ctx, sp[-2]);
+                JS_FreeValue(ctx, sp[-1]);
+                sp -= 3;
+                *sp++ = ret_val;
+            }
+            BREAK;
+
         CASE(OP_apply):
             {
                 int magic;
@@ -41214,9 +41267,104 @@ static void put_short_code(DynBuf *bc_out, int op, int idx)
 }
 
 /* peephole optimizations and resolve goto/labels */
+/* the position after the instructions OP_source_loc from pos */
+static int skip_source_loc(const uint8_t *bc_buf, int bc_len, int pos)
+{
+    while (pos < bc_len && bc_buf[pos] == OP_source_loc)
+        pos += opcode_info[OP_source_loc].size;
+    return pos;
+}
+
+/* if the get_loc at pos (of length len) is followed by call_method 2 that is not a tail
+   call, the position after the call_method, else -1 */
+static int arguments_apply_end(JSFunctionDef *s, const uint8_t *bc_buf, int bc_len, int pos)
+{
+    pos = skip_source_loc(bc_buf, bc_len, pos + opcode_info[OP_get_loc].size);
+    if (pos >= bc_len || bc_buf[pos] != OP_call_method || get_u16(bc_buf + pos + 1) != 2)
+        return -1;
+    pos += opcode_info[OP_call_method].size;
+    if (skip_source_loc(bc_buf, bc_len, pos) < bc_len &&
+        bc_buf[skip_source_loc(bc_buf, bc_len, pos)] == OP_return)
+        return -1;
+    if (s->is_strict_mode && is_tail_position(s, s->byte_code.buf, bc_len, pos))
+        return -1;
+    return pos;
+}
+
+/* true if the function reads its 'arguments' variable only as the last argument of
+   x.apply(y, arguments): then OP_apply_arguments replaces those calls, and the object is made
+   only if apply is not Function.prototype.apply. Unmapped arguments keep the values of the
+   parameters at the call, so no parameter may be written. */
+static bool arguments_only_applied(JSFunctionDef *s, bool mapped)
+{
+    const uint8_t *bc_buf = s->byte_code.buf;
+    int bc_len = s->byte_code.size;
+    int a = s->arguments_var_idx, pos, op, idx, n = 0;
+
+    if (s->arguments_arg_idx >= 0 || s->has_eval_call || s->var_object_idx >= 0 ||
+        s->arg_var_object_idx >= 0 || s->vars[a].is_captured || a > 0xffff)
+        return false;
+    if (!mapped) {
+        for(idx = 0; idx < s->arg_count; idx++) {
+            if (s->args[idx].is_captured)
+                return false;
+        }
+    }
+    for(pos = 0; pos < bc_len; pos += opcode_info[op].size) {
+        op = bc_buf[pos];
+        idx = -1;
+        switch(opcode_info[op].fmt) {
+        case OP_FMT_loc:
+            idx = get_u16(bc_buf + pos + 1);
+            break;
+        case OP_FMT_loc8:
+            idx = bc_buf[pos + 1];
+            break;
+        case OP_FMT_none_loc:
+            /* only made by this phase */
+            return false;
+        default:
+            break;
+        }
+        switch(op) {
+        case OP_make_loc_ref:
+            idx = get_u16(bc_buf + pos + 5);
+            break;
+        case OP_with_get_var:
+        case OP_with_put_var:
+        case OP_with_delete_var:
+        case OP_with_make_ref:
+        case OP_with_get_ref:
+        case OP_with_get_ref_undef:
+            return false;
+        case OP_put_arg:
+        case OP_set_arg:
+        case OP_put_arg0:
+        case OP_put_arg1:
+        case OP_put_arg2:
+        case OP_put_arg3:
+        case OP_set_arg0:
+        case OP_set_arg1:
+        case OP_set_arg2:
+        case OP_set_arg3:
+        case OP_make_arg_ref:
+            if (!mapped)
+                return false;
+            break;
+        }
+        if (idx == a) {
+            if (op != OP_get_loc || arguments_apply_end(s, bc_buf, bc_len, pos) < 0)
+                return false;
+            n++;
+        }
+    }
+    return n > 0;
+}
+
 static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
 {
     int pos, pos_next, bc_len, op, op1, len, i, line_num, col_num, patch_offsets;
+    bool args_mapped, args_elided;
     const uint8_t *bc_buf;
     DynBuf bc_out;
     LabelSlot *label_slots, *ls;
@@ -41279,21 +41427,29 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
         }
     }
     /* initialize the 'arguments' variable if needed */
+    args_mapped = !s->is_strict_mode && s->has_simple_parameter_list;
+    args_elided = s->arguments_var_idx >= 0 && arguments_only_applied(s, args_mapped);
     if (s->arguments_var_idx >= 0) {
-        if (s->is_strict_mode || !s->has_simple_parameter_list) {
-            dbuf_putc(&bc_out, OP_special_object);
-            dbuf_putc(&bc_out, OP_SPECIAL_OBJECT_ARGUMENTS);
+        if (!args_mapped) {
+            if (!args_elided) {
+                dbuf_putc(&bc_out, OP_special_object);
+                dbuf_putc(&bc_out, OP_SPECIAL_OBJECT_ARGUMENTS);
+            }
         } else {
             /* mapped arguments need all args to be captured */
             for (i = 0; i < s->arg_count; i++) {
                 capture_var(s, &s->args[i]);
             }
-            dbuf_putc(&bc_out, OP_special_object);
-            dbuf_putc(&bc_out, OP_SPECIAL_OBJECT_MAPPED_ARGUMENTS);
+            if (!args_elided) {
+                dbuf_putc(&bc_out, OP_special_object);
+                dbuf_putc(&bc_out, OP_SPECIAL_OBJECT_MAPPED_ARGUMENTS);
+            }
         }
-        if (s->arguments_arg_idx >= 0)
-            put_short_code(&bc_out, OP_set_loc, s->arguments_arg_idx);
-        put_short_code(&bc_out, OP_put_loc, s->arguments_var_idx);
+        if (!args_elided) {
+            if (s->arguments_arg_idx >= 0)
+                put_short_code(&bc_out, OP_set_loc, s->arguments_arg_idx);
+            put_short_code(&bc_out, OP_put_loc, s->arguments_var_idx);
+        }
     }
     /* initialize a reference to the current function if needed */
     if (s->func_var_idx >= 0) {
@@ -41825,6 +41981,21 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
                  */
                 int idx;
                 idx = get_u16(bc_buf + pos + 1);
+                if (args_elided && idx == s->arguments_var_idx) {
+                    /* get_loc(arguments) call_method(2) -> apply_arguments */
+                    int end = arguments_apply_end(s, bc_buf, bc_len, pos);
+                    int p1 = skip_source_loc(bc_buf, bc_len, pos_next);
+                    assert(end >= 0);
+                    if (p1 > pos_next) {
+                        line_num = get_u32(bc_buf + p1 - 8);
+                        col_num = get_u32(bc_buf + p1 - 4);
+                    }
+                    add_pc2line_info(s, bc_out.size, line_num, col_num);
+                    dbuf_putc(&bc_out, OP_apply_arguments);
+                    dbuf_put_u32(&bc_out, idx | (args_mapped << 16));
+                    pos_next = end;
+                    break;
+                }
                 if (idx >= 256)
                     goto no_change;
                 if (code_match(&cc, pos_next, M2(OP_post_dec, OP_post_inc), OP_put_loc, idx, OP_drop, -1) ||
@@ -41885,7 +42056,8 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
                     break;
                 }
                 /* transformation: get_loc(0) get_loc(1) -> get_loc0_loc1 */
-                if (idx == 0 && code_match(&cc, pos_next, OP_get_loc, 1, -1)) {
+                if (idx == 0 && !(args_elided && s->arguments_var_idx == 1) &&
+                    code_match(&cc, pos_next, OP_get_loc, 1, -1)) {
                     if (cc.line_num >= 0) line_num = cc.line_num;
                     if (cc.col_num >= 0) col_num = cc.col_num;
                     add_pc2line_info(s, bc_out.size, line_num, col_num);
@@ -44422,7 +44594,7 @@ typedef enum BCTagEnum {
     BC_TAG_ERROR,
 } BCTagEnum;
 
-#define BC_VERSION 30
+#define BC_VERSION 31
 
 typedef struct BCWriterState {
     JSContext *ctx;
