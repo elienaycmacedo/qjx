@@ -336,6 +336,9 @@ static inline bool JS_VALUE_IS_NAN(JSValue v)
     ((uint64_t)((v) + ((uint64_t)-JS_TAG_FIRST << 48)) >= ((uint64_t)(JS_TAG_FLOAT64 - JS_TAG_FIRST) << 48))
 #define JS_VALUE_IS_BOTH_INT(v1, v2) ((((uint64_t)(v1) | (uint64_t)(v2)) >> 48) == 0)
 #define JS_VALUE_IS_BOTH_FLOAT(v1, v2) (JS_VALUE_IS_FLOAT64_RAW(v1) && JS_VALUE_IS_FLOAT64_RAW(v2))
+/* the engine makes only one value with the uninitialized tag, JS_UNINITIALIZED */
+#define JS_VALUE_IS_UNINITIALIZED_RAW(v) \
+    ((uint64_t)(v) == ((uint64_t)(uint16_t)JS_TAG_UNINITIALIZED << 48))
 
 #elif defined(JS_NAN_BOXING) && JS_NAN_BOXING
 
@@ -1028,7 +1031,11 @@ static inline bool JS_IsException(JSValueConst v)
 
 static inline bool JS_IsUninitialized(JSValueConst v)
 {
+#ifdef JS_VALUE_IS_UNINITIALIZED_RAW
+    return JS_VALUE_IS_UNINITIALIZED_RAW(v);
+#else
     return JS_VALUE_GET_TAG(v) == JS_TAG_UNINITIALIZED;
+#endif
 }
 
 static inline bool JS_IsString(JSValueConst v)
