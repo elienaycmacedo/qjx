@@ -22142,6 +22142,24 @@ static JSValue js_call_frame(JSContext *caller_ctx, JSValueConst func_obj,
                     else
                         *pv = js_int32(r);
                     sp--;
+                } else if (JS_VALUE_IS_BOTH_FLOAT(*pv, sp[-1])) {
+                    JS_X87_FPCW_SAVE_AND_ADJUST(fpcw);
+                    *pv = js_float64(JS_VALUE_GET_FLOAT64(*pv) +
+                                     JS_VALUE_GET_FLOAT64(sp[-1]));
+                    JS_X87_FPCW_RESTORE(fpcw);
+                    sp--;
+                } else if ((JS_TAG_IS_FLOAT64(JS_VALUE_GET_TAG(*pv)) &&
+                            JS_VALUE_GET_TAG(sp[-1]) == JS_TAG_INT) ||
+                           (JS_VALUE_GET_TAG(*pv) == JS_TAG_INT &&
+                            JS_TAG_IS_FLOAT64(JS_VALUE_GET_TAG(sp[-1])))) {
+                    /* a number plus a number: no conversion can run code */
+                    double d1, d2;
+                    js_arith_to_float64(*pv, &d1);
+                    js_arith_to_float64(sp[-1], &d2);
+                    JS_X87_FPCW_SAVE_AND_ADJUST(fpcw);
+                    *pv = js_float64(d1 + d2);
+                    JS_X87_FPCW_RESTORE(fpcw);
+                    sp--;
                 } else if (JS_VALUE_GET_TAG(*pv) == JS_TAG_STRING) {
                     JSValue op1;
                     op1 = sp[-1];
