@@ -1032,7 +1032,14 @@ typedef struct JSPropIC {
     JSObject *holder;
     uint32_t idx;
     uint32_t epoch;
+    /* in the first entry of a site: the entry to replace next, and how many times one was
+       replaced (no more entries are recorded past JS_PIC_MAX_MISSES) */
+    uint8_t next, misses;
 } JSPropIC;
+
+/* each site has JS_PIC_WAYS entries, for as many shapes */
+#define JS_PIC_WAYS 4
+#define JS_PIC_MAX_MISSES 64
 
 typedef struct JSSourceText JSSourceText;
 
@@ -7673,11 +7680,22 @@ static no_inline JSShapeProperty *find_own_property_ic_miss(JSContext *ctx,
     return pr;
 }
 
-/* the JSPropIC entry of the site whose instruction ends at off, or NULL; b->ic is set */
+/* the first JSPropIC entry of the site whose instruction ends at off, or NULL; b->ic is set */
 static inline JSPropIC *pic_get(JSFunctionBytecode *b, size_t off)
 {
     unsigned i = b->ic[off - 4] | (b->ic[off - 3] << 8);
     return i - 1 < b->pic_count ? &b->pic[i - 1] : NULL;
+}
+
+/* the entry of the site (first entry e) for objects of shape sh, or NULL */
+static inline JSPropIC *pic_find(JSPropIC *e, JSShape *sh)
+{
+    int i;
+    for(i = 0; i < JS_PIC_WAYS; i++) {
+        if (e[i].shape == sh)
+            return &e[i];
+    }
+    return NULL;
 }
 
 /* sets the JSPropIC entry of the site whose instruction ends at off; does nothing if out of
@@ -7697,21 +7715,37 @@ static no_inline void pic_set(JSContext *ctx, JSFunctionBytecode *b, size_t off,
     }
     e = pic_get(b, off);
     if (!e) {
-        if (b->pic_count >= 0xfffe)
+        if (b->pic_count >= 0xfffe - JS_PIC_WAYS)
             return;
-        if (b->pic_count >= b->pic_size) {
-            uint32_t n = b->pic_size ? b->pic_size * 2 : 4;
+        if (b->pic_count + JS_PIC_WAYS > b->pic_size) {
+            uint32_t n = b->pic_size ? b->pic_size * 2 : 4 * JS_PIC_WAYS;
             JSPropIC *t = js_realloc_rt(rt, b->pic, sizeof(*t) * n);
             if (!t)
                 return;
             b->pic = t;
             b->pic_size = n;
         }
-        e = &b->pic[b->pic_count++];
-        e->shape = e->to = NULL;
-        i = b->pic_count;
+        e = &b->pic[b->pic_count];
+        memset(e, 0, sizeof(*e) * JS_PIC_WAYS);
+        i = b->pic_count + 1;
+        b->pic_count += JS_PIC_WAYS;
         b->ic[off - 4] = i;
         b->ic[off - 3] = i >> 8;
+    } else {
+        /* the entry for this shape: its own, a free one, or the oldest one */
+        JSPropIC *e0 = e;
+        e = pic_find(e0, shape);
+        if (!e) {
+            /* a site that sees many shapes stops recording */
+            if (e0->misses >= JS_PIC_MAX_MISSES)
+                return;
+            e = pic_find(e0, NULL);
+            if (!e) {
+                e0->misses++;
+                e = &e0[e0->next];
+                e0->next = (e0->next + 1) % JS_PIC_WAYS;
+            }
+        }
     }
     /* take the new references first: the old shapes may be the same */
     js_dup_shape(shape);
@@ -7752,7 +7786,7 @@ static inline __attribute__((always_inline)) JSShapeProperty *find_own_property_
         if (g == 255) {
             if (proto) {
                 JSPropIC *e = pic_get(b, off);
-                if (e && e->shape == sh && !e->to &&
+                if (e && (e = pic_find(e, sh)) && !e->to &&
                     e->epoch == ctx->rt->proto_epoch) {
                     JSObject *h = e->holder;
                     *ppr = &h->prop[e->idx];
@@ -7763,6 +7797,47 @@ static inline __attribute__((always_inline)) JSShapeProperty *find_own_property_
         }
     }
     return find_own_property_ic_miss(ctx, b, off, ppr, p, atom);
+}
+
+static no_inline void get_field_pic_record(JSContext *ctx, JSFunctionBytecode *b,
+                                           const uint8_t *pc, JSObject *p,
+                                           JSObject *h, JSShapeProperty *prs);
+static JSValue JS_GetPropertyInternal(JSContext *ctx, JSValueConst obj,
+                                      JSAtom prop, JSValueConst this_obj,
+                                      bool throw_ref_error);
+
+/* get_field of obj at the site that ends at pc, when its inline cache missed: what the
+   handler of OP_get_field does after its first lookup */
+static no_inline JSValue get_field_fallback(JSContext *ctx, JSFunctionBytecode *b,
+                                            const uint8_t *pc, JSValueConst obj, JSAtom atom)
+{
+    JSObject *p;
+    JSProperty *pr;
+    JSShapeProperty *prs;
+    JSValueConst holder = obj;
+
+    if (JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT) {
+        p = JS_VALUE_GET_OBJ(obj);
+        prs = find_own_property(&pr, p, atom);
+        for(;;) {
+            if (prs) {
+                if (unlikely(prs->flags & JS_PROP_TMASK))
+                    break;
+                return js_dup(pr->u.value);
+            }
+            if (unlikely(p->is_exotic)) {
+                holder = JS_MKPTR(JS_TAG_OBJECT, p);
+                break;
+            }
+            p = p->shape->proto;
+            if (!p)
+                return JS_UNDEFINED;
+            prs = find_own_property(&pr, p, atom);
+            if (prs && !(prs->flags & JS_PROP_TMASK))
+                get_field_pic_record(ctx, b, pc, JS_VALUE_GET_OBJ(obj), p, prs);
+        }
+    }
+    return JS_GetPropertyInternal(ctx, holder, atom, obj, false);
 }
 
 /* records that a get_field or get_field2 site found the property on prototype h of p */
@@ -7877,7 +7952,7 @@ static no_inline int define_field_ic(JSContext *ctx, JSFunctionBytecode *b,
     if (JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT &&
         pic_add_candidate(b, p = JS_VALUE_GET_OBJ(obj), atom)) {
         JSPropIC *e = pic_get(b, pc - b->byte_code_buf);
-        if (e && e->to && e->shape == p->shape && pic_add(ctx, p, e, val))
+        if (e && (e = pic_find(e, p->shape)) && e->to && pic_add(ctx, p, e, val))
             return true;
         old = js_dup_shape(p->shape);
         ret = JS_DefinePropertyValue(ctx, obj, atom, val, JS_PROP_C_W_E | JS_PROP_THROW);
@@ -13218,6 +13293,55 @@ static JSValue JS_GetGlobalVar(JSContext *ctx, JSAtom prop,
     }
     return JS_GetPropertyInternal(ctx, ctx->global_obj, prop,
                                  ctx->global_obj, throw_ref_error);
+}
+
+/* OP_get_var of a property of the global object: g is the site's inline cache byte, 1 + the
+   index of the property in the global object, or 0. True, with *pval, if the guess holds and
+   no global lexical variable shadows the property. */
+static inline bool get_global_var_ic(JSContext *ctx, unsigned g, JSAtom atom, JSValue *pval)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(ctx->global_obj);
+    JSShape *sh = p->shape;
+    JSObject *lex;
+    JSShapeProperty *prs;
+    JSProperty *pr;
+
+    if (g - 1 >= (unsigned)sh->prop_count)
+        return false;
+    prs = &get_shape_prop(sh)[g - 1];
+    if (prs->atom != atom || (prs->flags & JS_PROP_TMASK))
+        return false;
+    lex = JS_VALUE_GET_OBJ(ctx->global_var_obj);
+    if (lex->shape->prop_count != 0 && find_own_property(&pr, lex, atom))
+        return false;
+    *pval = js_dup(p->prop[g - 1].u.value);
+    return true;
+}
+
+/* records in the site's inline cache byte where the global object has the property that
+   OP_get_var just read */
+static no_inline void get_global_var_ic_record(JSContext *ctx, JSFunctionBytecode *b,
+                                               const uint8_t *pc, JSAtom atom)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(ctx->global_obj);
+    JSShapeProperty *prs;
+    JSProperty *pr;
+    uint32_t idx;
+
+    if (p->is_exotic)
+        return;
+    prs = find_own_property(&pr, p, atom);
+    if (!prs || (prs->flags & JS_PROP_TMASK))
+        return;
+    idx = prs - get_shape_prop(p->shape);
+    if (idx >= 254)
+        return;
+    if (!b->ic) {
+        b->ic = js_mallocz_rt(ctx->rt, b->byte_code_len + 1);
+        if (!b->ic)
+            return;
+    }
+    b->ic[pc - b->byte_code_buf] = idx + 1;
 }
 
 /* construct a reference to a global variable */
@@ -19826,6 +19950,60 @@ static no_inline bool js_set_tail_call(JSContext *ctx, JSValue func, JSValue thi
     return true;
 }
 
+/* For each comparison opcode, which outcomes of comparing two ints make it true: bit 0 when the
+   first is less, bit 1 when they are equal, bit 2 when it is greater. Indexed by opcode - OP_lt. */
+static const uint8_t js_cmp_int_mask[OP_strict_neq - OP_lt + 1] = {
+    [OP_lt - OP_lt] = 1, [OP_lte - OP_lt] = 3, [OP_gt - OP_lt] = 4, [OP_gte - OP_lt] = 6,
+    [OP_eq - OP_lt] = 2, [OP_neq - OP_lt] = 5, [OP_strict_eq - OP_lt] = 2, [OP_strict_neq - OP_lt] = 5,
+};
+
+/* the result of comparison opcode cmp on doubles */
+static inline bool js_cmp_double(int cmp, double a, double b)
+{
+    switch(cmp) {
+    case OP_lt: return a < b;
+    case OP_lte: return a <= b;
+    case OP_gt: return a > b;
+    case OP_gte: return a >= b;
+    case OP_eq: case OP_strict_eq: return a == b;
+    default: return a != b;
+    }
+}
+
+/* comparison opcode cmp on sp[-2] and sp[-1], which it frees: the result, or -1 on an
+   exception (both are then freed too) */
+static no_inline int js_cmp_slow(JSContext *ctx, JSValue *sp, int cmp)
+{
+    int ret;
+
+    switch(cmp) {
+    case OP_lt: case OP_lte: case OP_gt: case OP_gte:
+        ret = js_relational_slow(ctx, sp, cmp);
+        break;
+    case OP_eq: case OP_neq:
+        ret = js_eq_slow(ctx, sp, cmp == OP_neq);
+        break;
+    default:
+        ret = js_strict_eq_slow(ctx, sp, cmp == OP_strict_neq);
+        break;
+    }
+    if (ret)
+        return -1;
+    return JS_VALUE_GET_INT(sp[-2]);
+}
+
+/* whether v is a number, int or float64, and its value as a double */
+static inline bool js_value_is_number(JSValueConst v)
+{
+    int tag = JS_VALUE_GET_NORM_TAG(v);
+    return tag == JS_TAG_INT || tag == JS_TAG_FLOAT64;
+}
+
+static inline double js_number_to_double(JSValueConst v)
+{
+    return JS_VALUE_GET_TAG(v) == JS_TAG_INT ? JS_VALUE_GET_INT(v) : JS_VALUE_GET_FLOAT64(v);
+}
+
 static JSValue js_call_frame(JSContext *caller_ctx, JSValueConst func_obj,
                              JSValueConst this_obj, JSValueConst new_target,
                              int argc, JSValueConst *argv, int flags);
@@ -19923,8 +20101,9 @@ static JSValue js_call_frame(JSContext *caller_ctx, JSValueConst func_obj,
 #define DEF(id, size, n_pop, n_push, f) && case_OP_ ## id,
 #define def(id, size, n_pop, n_push, f)
 #include "quickjs-opcode.h"
-        [ OP_COUNT ... 255 ] = &&case_default
+        /* the opcodes fill all 256 entries; with fewer, the rest would go to &&case_default */
     };
+    _Static_assert(OP_COUNT == 256, "fill the rest of dispatch_table with &&case_default");
 #define SWITCH(pc)      DUMP_BYTECODE_OR_DONT(pc) __extension__ ({ goto *dispatch_table[opcode = *pc++]; });
 #define CASE(op)        case_ ## op
 #define DEFAULT         case_default
@@ -20491,6 +20670,59 @@ static JSValue js_call_frame(JSContext *caller_ctx, JSValueConst func_obj,
             }
             BREAK;
 
+        CASE(OP_apply_arguments):
+            {
+                /* x.apply(y, arguments) where the function uses arguments only there: the
+                   object is made only when apply is not Function.prototype.apply */
+                uint32_t v = get_u32(pc);
+                int idx = v & 0xffff;
+                bool mapped = v >> 16;
+                pc += 4;
+                sf->cur_pc = pc;
+                if (likely(JS_IsUndefined(var_buf[idx]) &&
+                           JS_IsCFunction(ctx, sp[-2], (JSCFunction *)js_function_apply, 0) &&
+                           JS_IsFunction(ctx, sp[-3]))) {
+                    JSValueConst *vals = vc(argv);
+                    JSValue tmp[16];
+                    if (mapped && arg_buf != argv) {
+                        /* the parameters were copied: their current values are in arg_buf */
+                        if (argc > countof(tmp))
+                            goto apply_arguments_object;
+                        for(i = 0; i < argc; i++)
+                            tmp[i] = i < b->arg_count ? arg_buf[i] : argv[i];
+                        vals = vc(tmp);
+                    }
+                    ret_val = JS_Call(ctx, sp[-3], sp[-1], argc, vals);
+                } else {
+                apply_arguments_object:
+                    if (JS_IsUndefined(var_buf[idx])) {
+                        JSValue args;
+                        if (mapped)
+                            args = js_build_mapped_arguments(ctx, argc, vc(argv), sf,
+                                                             min_int(argc, b->arg_count));
+                        else
+                            args = js_build_arguments(ctx, argc, vc(argv));
+                        if (unlikely(JS_IsException(args)))
+                            goto exception;
+                        var_buf[idx] = args;
+                    }
+                    {
+                        /* not pushed: the stack has room for 3 values only */
+                        JSValue call_args[2] = { sp[-1], var_buf[idx] };
+                        ret_val = JS_CallInternal(ctx, sp[-2], sp[-3], JS_UNDEFINED, 2,
+                                                  vc(call_args), 0);
+                    }
+                }
+                if (unlikely(JS_IsException(ret_val)))
+                    goto exception;
+                JS_FreeValue(ctx, sp[-3]);
+                JS_FreeValue(ctx, sp[-2]);
+                JS_FreeValue(ctx, sp[-1]);
+                sp -= 3;
+                *sp++ = ret_val;
+            }
+            BREAK;
+
         CASE(OP_apply):
             {
                 int magic;
@@ -20742,10 +20974,16 @@ static JSValue js_call_frame(JSContext *caller_ctx, JSValueConst func_obj,
                 pc += 4;
                 sf->cur_pc = pc;
 
+                if (likely(b->ic) &&
+                    get_global_var_ic(ctx, b->ic[pc - b->byte_code_buf], atom, &val)) {
+                    *sp++ = val;
+                    BREAK;
+                }
                 val = JS_GetGlobalVar(ctx, atom, opcode - OP_get_var_undef);
                 if (unlikely(JS_IsException(val)))
                     goto exception;
                 *sp++ = val;
+                get_global_var_ic_record(ctx, b, pc, atom);
             }
             BREAK;
 
@@ -21119,6 +21357,10 @@ static JSValue js_call_frame(JSContext *caller_ctx, JSValueConst func_obj,
                 pc += 4;
                 if ((uint32_t)JS_VALUE_GET_TAG(op1) <= JS_TAG_UNDEFINED) {
                     res = JS_VALUE_GET_INT(op1);
+                } else if (JS_VALUE_GET_TAG(op1) == JS_TAG_OBJECT &&
+                           !JS_VALUE_GET_OBJ(op1)->is_HTMLDDA) {
+                    res = 1;
+                    JS_FreeValue(ctx, op1);
                 } else {
                     res = JS_ToBoolFree(ctx, op1);
                 }
@@ -21139,6 +21381,10 @@ static JSValue js_call_frame(JSContext *caller_ctx, JSValueConst func_obj,
                 pc += 4;
                 if ((uint32_t)JS_VALUE_GET_TAG(op1) <= JS_TAG_UNDEFINED) {
                     res = JS_VALUE_GET_INT(op1);
+                } else if (JS_VALUE_GET_TAG(op1) == JS_TAG_OBJECT &&
+                           !JS_VALUE_GET_OBJ(op1)->is_HTMLDDA) {
+                    res = 1;
+                    JS_FreeValue(ctx, op1);
                 } else {
                     res = JS_ToBoolFree(ctx, op1);
                 }
@@ -21159,6 +21405,10 @@ static JSValue js_call_frame(JSContext *caller_ctx, JSValueConst func_obj,
                 pc += 1;
                 if ((uint32_t)JS_VALUE_GET_TAG(op1) <= JS_TAG_UNDEFINED) {
                     res = JS_VALUE_GET_INT(op1);
+                } else if (JS_VALUE_GET_TAG(op1) == JS_TAG_OBJECT &&
+                           !JS_VALUE_GET_OBJ(op1)->is_HTMLDDA) {
+                    res = 1;
+                    JS_FreeValue(ctx, op1);
                 } else {
                     res = JS_ToBoolFree(ctx, op1);
                 }
@@ -21166,6 +21416,51 @@ static JSValue js_call_frame(JSContext *caller_ctx, JSValueConst func_obj,
                 if (res) {
                     pc += (int8_t)pc[-1] - 1;
                 }
+                if (unlikely(js_poll_interrupts(ctx)))
+                    goto exception;
+            }
+            BREAK;
+        CASE(OP_cmp_if_false8):
+            {
+                /* a comparison (its opcode is pc[0]) then if_false8 (its offset is pc[1]) */
+                int res, cmp = pc[0];
+                JSValue op1 = sp[-2], op2 = sp[-1];
+
+                pc += 2;
+                if (likely(JS_VALUE_IS_BOTH_INT(op1, op2))) {
+                    /* no branch on the opcode: the outcome picks a bit of its mask */
+                    int32_t a = JS_VALUE_GET_INT(op1), b = JS_VALUE_GET_INT(op2);
+                    if (cmp == OP_lt)
+                        res = a < b;
+                    else
+                        res = (js_cmp_int_mask[cmp - OP_lt] >> ((a > b) - (a < b) + 1)) & 1;
+                } else if (JS_VALUE_IS_BOTH_FLOAT(op1, op2)) {
+                    res = js_cmp_double(cmp, JS_VALUE_GET_FLOAT64(op1), JS_VALUE_GET_FLOAT64(op2));
+                } else if (cmp >= OP_eq &&
+                           ((JS_VALUE_GET_TAG(op1) == JS_TAG_OBJECT &&
+                             JS_VALUE_GET_TAG(op2) == JS_TAG_OBJECT) ||
+                            js_cmp_nullish(op1, op2, 0))) {
+                    /* == != === !== on two objects, or with null or undefined */
+                    int eq = cmp == OP_eq || cmp == OP_neq ? 1 : 2;
+                    if (JS_VALUE_GET_TAG(op1) == JS_TAG_OBJECT &&
+                        JS_VALUE_GET_TAG(op2) == JS_TAG_OBJECT)
+                        res = JS_VALUE_GET_OBJ(op1) == JS_VALUE_GET_OBJ(op2);
+                    else
+                        res = js_eq_nullish(op1, op2, eq);
+                    res ^= cmp == OP_neq || cmp == OP_strict_neq;
+                    JS_FreeValue(ctx, op1);
+                    JS_FreeValue(ctx, op2);
+                } else {
+                    sf->cur_pc = pc;
+                    res = js_cmp_slow(ctx, sp, cmp);
+                    if (unlikely(res < 0)) {
+                        sp -= 2;
+                        goto exception;
+                    }
+                }
+                sp -= 2;
+                if (!res)
+                    pc += (int8_t)pc[-1] - 1;
                 if (unlikely(js_poll_interrupts(ctx)))
                     goto exception;
             }
@@ -21179,6 +21474,10 @@ static JSValue js_call_frame(JSContext *caller_ctx, JSValueConst func_obj,
                 pc += 1;
                 if ((uint32_t)JS_VALUE_GET_TAG(op1) <= JS_TAG_UNDEFINED) {
                     res = JS_VALUE_GET_INT(op1);
+                } else if (JS_VALUE_GET_TAG(op1) == JS_TAG_OBJECT &&
+                           !JS_VALUE_GET_OBJ(op1)->is_HTMLDDA) {
+                    res = 1;
+                    JS_FreeValue(ctx, op1);
                 } else {
                     res = JS_ToBoolFree(ctx, op1);
                 }
@@ -21537,6 +21836,33 @@ static JSValue js_call_frame(JSContext *caller_ctx, JSValueConst func_obj,
             }
             BREAK;
 
+        CASE(OP_get_loc_field):
+        CASE(OP_get_arg_field):
+            {
+                /* get_loc0..3 or get_arg0..3, then get_field */
+                JSValue val, obj;
+                JSAtom atom;
+                JSProperty *pr;
+                JSShapeProperty *prs;
+
+                atom = get_u32(pc);
+                obj = (opcode == OP_get_loc_field ? var_buf : arg_buf)[pc[4]];
+                pc += 5;
+                if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT)) {
+                    prs = find_own_property_ic(ctx, b, pc, &pr, JS_VALUE_GET_OBJ(obj), atom, true);
+                    if (likely(prs && !(prs->flags & JS_PROP_TMASK))) {
+                        *sp++ = js_dup(pr->u.value);
+                        BREAK;
+                    }
+                }
+                sf->cur_pc = pc;
+                val = get_field_fallback(ctx, b, pc, obj, atom);
+                if (unlikely(JS_IsException(val)))
+                    goto exception;
+                *sp++ = val;
+            }
+            BREAK;
+
         CASE(OP_get_field2):
             {
                 JSValue val, obj;
@@ -21607,7 +21933,7 @@ static JSValue js_call_frame(JSContext *caller_ctx, JSValueConst func_obj,
                         /* a cached addition */
                         JSPropIC *e;
                         if (b->ic && (e = pic_get(b, pc - b->byte_code_buf)) &&
-                            e->to && e->shape == p->shape &&
+                            (e = pic_find(e, p->shape)) && e->to &&
                             e->epoch == rt->proto_epoch && p->extensible &&
                             p->class_id == JS_CLASS_OBJECT &&
                             pic_add(ctx, p, e, sp[-1])) {
@@ -22659,6 +22985,9 @@ static JSValue js_call_frame(JSContext *caller_ctx, JSValueConst func_obj,
                     sp--;                                               \
                 } else if (JS_VALUE_IS_BOTH_FLOAT(op1, op2)) {          \
                     sp[-2] = js_bool(JS_VALUE_GET_FLOAT64(op1) binary_op JS_VALUE_GET_FLOAT64(op2)); \
+                    sp--;                                               \
+                } else if (js_value_is_number(op1) && js_value_is_number(op2)) { \
+                    sp[-2] = js_bool(js_number_to_double(op1) binary_op js_number_to_double(op2)); \
                     sp--;                                               \
                 } else if (eq && JS_VALUE_GET_TAG(op1) == JS_TAG_OBJECT && \
                            JS_VALUE_GET_TAG(op2) == JS_TAG_OBJECT) {    \
@@ -41180,9 +41509,155 @@ static void put_short_code(DynBuf *bc_out, int op, int idx)
 }
 
 /* peephole optimizations and resolve goto/labels */
+/* get_loc0..3 or get_arg0..3 followed by get_field becomes get_loc_field or get_arg_field, of
+   the same length, when no jump lands on the get_field. lt and the equality comparisons followed
+   by if_false8 become cmp_if_false8 the same way; lte, gt and gte stay apart, because fused they
+   cost more than the two opcodes on their own (measured on V8 and array loops) */
+static void fuse_get_field(JSFunctionDef *s, DynBuf *bc)
+{
+    uint8_t *buf = bc->buf;
+    int pos, len, op, i, n = bc->size;
+
+    if (dbuf_error(bc))
+        return;
+    for(pos = 0; pos < n; pos += len) {
+        op = buf[pos];
+        len = opcode_info[op].size;
+        if ((op == OP_lt ||
+             op == OP_eq || op == OP_neq || op == OP_strict_eq || op == OP_strict_neq) &&
+            pos + 3 <= n && buf[pos + 1] == OP_if_false8) {
+            for(i = 0; i < s->label_count; i++) {
+                if (s->label_slots[i].addr == pos + 1)
+                    break;
+            }
+            if (i == s->label_count) {
+                /* the offset stays where it was, so the target does not move */
+                buf[pos] = OP_cmp_if_false8;
+                buf[pos + 1] = op;
+                len = 3;
+            }
+            continue;
+        }
+        if (pos + 6 > n || buf[pos + 1] != OP_get_field)
+            continue;
+        if (!(op >= OP_get_loc0 && op <= OP_get_loc3) &&
+            !(op >= OP_get_arg0 && op <= OP_get_arg3))
+            continue;
+        for(i = 0; i < s->label_count; i++) {
+            if (s->label_slots[i].addr == pos + 1)
+                break;
+        }
+        if (i < s->label_count)
+            continue;
+        {
+            uint32_t atom = get_u32(buf + pos + 2);
+            int idx = op >= OP_get_arg0 ? op - OP_get_arg0 : op - OP_get_loc0;
+            buf[pos] = op >= OP_get_arg0 ? OP_get_arg_field : OP_get_loc_field;
+            put_u32(buf + pos + 1, atom);
+            buf[pos + 5] = idx;
+            len = 6;
+        }
+    }
+}
+
+/* the position after the instructions OP_source_loc from pos */
+static int skip_source_loc(const uint8_t *bc_buf, int bc_len, int pos)
+{
+    while (pos < bc_len && bc_buf[pos] == OP_source_loc)
+        pos += opcode_info[OP_source_loc].size;
+    return pos;
+}
+
+/* if the get_loc at pos (of length len) is followed by call_method 2 that is not a tail
+   call, the position after the call_method, else -1 */
+static int arguments_apply_end(JSFunctionDef *s, const uint8_t *bc_buf, int bc_len, int pos)
+{
+    pos = skip_source_loc(bc_buf, bc_len, pos + opcode_info[OP_get_loc].size);
+    if (pos >= bc_len || bc_buf[pos] != OP_call_method || get_u16(bc_buf + pos + 1) != 2)
+        return -1;
+    pos += opcode_info[OP_call_method].size;
+    if (skip_source_loc(bc_buf, bc_len, pos) < bc_len &&
+        bc_buf[skip_source_loc(bc_buf, bc_len, pos)] == OP_return)
+        return -1;
+    if (s->is_strict_mode && is_tail_position(s, s->byte_code.buf, bc_len, pos))
+        return -1;
+    return pos;
+}
+
+/* true if the function reads its 'arguments' variable only as the last argument of
+   x.apply(y, arguments): then OP_apply_arguments replaces those calls, and the object is made
+   only if apply is not Function.prototype.apply. Unmapped arguments keep the values of the
+   parameters at the call, so no parameter may be written. */
+static bool arguments_only_applied(JSFunctionDef *s, bool mapped)
+{
+    const uint8_t *bc_buf = s->byte_code.buf;
+    int bc_len = s->byte_code.size;
+    int a = s->arguments_var_idx, pos, op, idx, n = 0;
+
+    if (s->arguments_arg_idx >= 0 || s->has_eval_call || s->var_object_idx >= 0 ||
+        s->arg_var_object_idx >= 0 || s->vars[a].is_captured || a > 0xffff)
+        return false;
+    if (!mapped) {
+        for(idx = 0; idx < s->arg_count; idx++) {
+            if (s->args[idx].is_captured)
+                return false;
+        }
+    }
+    for(pos = 0; pos < bc_len; pos += opcode_info[op].size) {
+        op = bc_buf[pos];
+        idx = -1;
+        switch(opcode_info[op].fmt) {
+        case OP_FMT_loc:
+            idx = get_u16(bc_buf + pos + 1);
+            break;
+        case OP_FMT_loc8:
+            idx = bc_buf[pos + 1];
+            break;
+        case OP_FMT_none_loc:
+            /* only made by this phase */
+            return false;
+        default:
+            break;
+        }
+        switch(op) {
+        case OP_make_loc_ref:
+            idx = get_u16(bc_buf + pos + 5);
+            break;
+        case OP_with_get_var:
+        case OP_with_put_var:
+        case OP_with_delete_var:
+        case OP_with_make_ref:
+        case OP_with_get_ref:
+        case OP_with_get_ref_undef:
+            return false;
+        case OP_put_arg:
+        case OP_set_arg:
+        case OP_put_arg0:
+        case OP_put_arg1:
+        case OP_put_arg2:
+        case OP_put_arg3:
+        case OP_set_arg0:
+        case OP_set_arg1:
+        case OP_set_arg2:
+        case OP_set_arg3:
+        case OP_make_arg_ref:
+            if (!mapped)
+                return false;
+            break;
+        }
+        if (idx == a) {
+            if (op != OP_get_loc || arguments_apply_end(s, bc_buf, bc_len, pos) < 0)
+                return false;
+            n++;
+        }
+    }
+    return n > 0;
+}
+
 static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
 {
     int pos, pos_next, bc_len, op, op1, len, i, line_num, col_num, patch_offsets;
+    bool args_mapped, args_elided;
     const uint8_t *bc_buf;
     DynBuf bc_out;
     LabelSlot *label_slots, *ls;
@@ -41245,21 +41720,29 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
         }
     }
     /* initialize the 'arguments' variable if needed */
+    args_mapped = !s->is_strict_mode && s->has_simple_parameter_list;
+    args_elided = s->arguments_var_idx >= 0 && arguments_only_applied(s, args_mapped);
     if (s->arguments_var_idx >= 0) {
-        if (s->is_strict_mode || !s->has_simple_parameter_list) {
-            dbuf_putc(&bc_out, OP_special_object);
-            dbuf_putc(&bc_out, OP_SPECIAL_OBJECT_ARGUMENTS);
+        if (!args_mapped) {
+            if (!args_elided) {
+                dbuf_putc(&bc_out, OP_special_object);
+                dbuf_putc(&bc_out, OP_SPECIAL_OBJECT_ARGUMENTS);
+            }
         } else {
             /* mapped arguments need all args to be captured */
             for (i = 0; i < s->arg_count; i++) {
                 capture_var(s, &s->args[i]);
             }
-            dbuf_putc(&bc_out, OP_special_object);
-            dbuf_putc(&bc_out, OP_SPECIAL_OBJECT_MAPPED_ARGUMENTS);
+            if (!args_elided) {
+                dbuf_putc(&bc_out, OP_special_object);
+                dbuf_putc(&bc_out, OP_SPECIAL_OBJECT_MAPPED_ARGUMENTS);
+            }
         }
-        if (s->arguments_arg_idx >= 0)
-            put_short_code(&bc_out, OP_set_loc, s->arguments_arg_idx);
-        put_short_code(&bc_out, OP_put_loc, s->arguments_var_idx);
+        if (!args_elided) {
+            if (s->arguments_arg_idx >= 0)
+                put_short_code(&bc_out, OP_set_loc, s->arguments_arg_idx);
+            put_short_code(&bc_out, OP_put_loc, s->arguments_var_idx);
+        }
     }
     /* initialize a reference to the current function if needed */
     if (s->func_var_idx >= 0) {
@@ -41791,6 +42274,21 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
                  */
                 int idx;
                 idx = get_u16(bc_buf + pos + 1);
+                if (args_elided && idx == s->arguments_var_idx) {
+                    /* get_loc(arguments) call_method(2) -> apply_arguments */
+                    int end = arguments_apply_end(s, bc_buf, bc_len, pos);
+                    int p1 = skip_source_loc(bc_buf, bc_len, pos_next);
+                    assert(end >= 0);
+                    if (p1 > pos_next) {
+                        line_num = get_u32(bc_buf + p1 - 8);
+                        col_num = get_u32(bc_buf + p1 - 4);
+                    }
+                    add_pc2line_info(s, bc_out.size, line_num, col_num);
+                    dbuf_putc(&bc_out, OP_apply_arguments);
+                    dbuf_put_u32(&bc_out, idx | (args_mapped << 16));
+                    pos_next = end;
+                    break;
+                }
                 if (idx >= 256)
                     goto no_change;
                 if (code_match(&cc, pos_next, M2(OP_post_dec, OP_post_inc), OP_put_loc, idx, OP_drop, -1) ||
@@ -41851,7 +42349,8 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
                     break;
                 }
                 /* transformation: get_loc(0) get_loc(1) -> get_loc0_loc1 */
-                if (idx == 0 && code_match(&cc, pos_next, OP_get_loc, 1, -1)) {
+                if (idx == 0 && !(args_elided && s->arguments_var_idx == 1) &&
+                    code_match(&cc, pos_next, OP_get_loc, 1, -1)) {
                     if (cc.line_num >= 0) line_num = cc.line_num;
                     if (cc.col_num >= 0) col_num = cc.col_num;
                     add_pc2line_info(s, bc_out.size, line_num, col_num);
@@ -42081,6 +42580,8 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
         }
     }
 
+    fuse_get_field(s, &bc_out);
+
     js_free(ctx, s->jump_slots);
     s->jump_slots = NULL;
     js_free(ctx, s->label_slots);
@@ -42254,6 +42755,11 @@ static __exception int compute_stack_size(JSContext *ctx,
         case OP_if_false8:
             diff = (int8_t)bc_buf[pos + 1];
             if (ss_check(ctx, s, pos + 1 + diff, op, stack_len, catch_pos))
+                goto fail;
+            break;
+        case OP_cmp_if_false8:
+            diff = (int8_t)bc_buf[pos + 2];
+            if (ss_check(ctx, s, pos + 2 + diff, op, stack_len, catch_pos))
                 goto fail;
             break;
         case OP_if_true:
@@ -44388,7 +44894,7 @@ typedef enum BCTagEnum {
     BC_TAG_ERROR,
 } BCTagEnum;
 
-#define BC_VERSION 30
+#define BC_VERSION 31
 
 typedef struct BCWriterState {
     JSContext *ctx;

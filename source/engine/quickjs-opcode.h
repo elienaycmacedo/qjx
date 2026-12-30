@@ -107,6 +107,10 @@ DEF(    call_method, 3, 2, 1, npop) /* arguments are not counted in n_pop */
 DEF(tail_call_method, 3, 2, 0, npop) /* arguments are not counted in n_pop */
 DEF(     array_from, 3, 0, 1, npop) /* arguments are not counted in n_pop */
 DEF(          apply, 3, 3, 1, u16)
+DEF(apply_arguments, 5, 3, 1, u32) /* func apply_fn this_arg -> ret: func.apply(this_arg, arguments) without the arguments object; u32 = local index | mapped << 16 */
+DEF(  get_loc_field, 6, 0, 1, atom_u8) /* get_loc0..3 get_field, made by phase 3: atom, local index */
+DEF(  get_arg_field, 6, 0, 1, atom_u8) /* get_arg0..3 get_field, made by phase 3: atom, argument index */
+DEF( cmp_if_false8, 3, 2, 0, none) /* a comparison then if_false8, made by phase 3: u8 opcode of the comparison, i8 offset */
 DEF(         return, 1, 1, 0, none)
 DEF(   return_undef, 1, 0, 0, none)
 DEF(check_ctor_return, 1, 1, 2, none)

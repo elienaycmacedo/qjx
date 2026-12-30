@@ -77,6 +77,10 @@ const QJTX = os.realpath(join(root, "output", "bin", "qjtx" + EXE))[0], CHECK = 
 if (!isDir(join(data, "tests", "cases"))) { console.log(`no TypeScript tests in ${data}: see the Tests section of README.md`); std.exit(2); }
 
 // --- processes: at most `jobs` at a time, with the output in files ---
+// Some TypeScript cases iterate forever on purpose and allocate until the timeout stops them,
+// reaching several GB each; with `jobs` of them at once the machine runs out of memory. Each
+// process is capped at MEMORY_LIMIT KB, so it stops with an out-of-memory error instead.
+const MEMORY_LIMIT = 1024 * 1024;
 let active = 0, runs = 0; const waiting = [];
 async function slot(fn) { if (active >= jobs) await new Promise(r => waiting.push(r)); active++; try { return await fn(); } finally { active--; waiting.shift()?.(); } }
 async function run(args, timeout, cwd = here) {
@@ -84,7 +88,7 @@ async function run(args, timeout, cwd = here) {
   try {
     fds.push(os.open(WIN ? "NUL" : "/dev/null", os.O_RDONLY));
     for (const s of ["out", "err"]) fds.push(os.open(name(s), os.O_WRONLY | os.O_CREAT | os.O_TRUNC));
-    const pid = os.exec([QJTX, ...args], { block: false, cwd, stdin: fds[0], stdout: fds[1], stderr: fds[2] });
+    const pid = os.exec([QJTX, "--memory-limit", String(MEMORY_LIMIT), ...args], { block: false, cwd, stdin: fds[0], stdout: fds[1], stderr: fds[2] });
     for (const fd of fds.splice(0)) os.close(fd);
     let code = null, timedOut = false;
     for (let t = Date.now(); code === null; await sleep(2)) {
@@ -359,7 +363,9 @@ if (!parseOnly) {
     if (c.noRun) { leftOut[c.noRun] = (leftOut[c.noRun] ?? 0) + 1; continue; }
     jobsRun.push(slot(async () => {
       const js = await run([main.out.file], 10000, join(c.at, "js")), ts = await run([main.file], 10000, join(c.at, "ts"));
-      if (js.timedOut && ts.timedOut) { ran++; same++; return; }
+      // a case that never ends stops on the time limit or on the memory cap, whichever comes first
+      const endless = r => r.timedOut || /^InternalError: out of memory/m.test(r.err);
+      if (endless(js) && endless(ts)) { ran++; same++; return; }
       if (unrunnable(js)) { skipped++; return; }
       ran++; measured.add(`run ${c.name}${c.config ? ` ${c.config}` : ""}`);
       const a = tidy(ts, join(c.at, "ts")), b = tidy(js, join(c.at, "js"));
