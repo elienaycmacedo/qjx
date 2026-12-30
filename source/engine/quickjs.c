@@ -2127,9 +2127,14 @@ static void js_arena_free(JSRuntime *rt, void *ptr)
                      &rt->arena_state.free_arena_list[block_size_idx]);
         ar->n_used_blocks--;
         if (unlikely(ar->n_used_blocks == 0)) {
-            list_del(&ar->link);
-            list_del(&ar->free_link);
-            rt->mf.js_free(rt->malloc_state.opaque, ar);
+            /* keep the last arena of a size, so that a block allocated and freed again
+               and again does not make and free an arena each time */
+            struct list_head *head = &rt->arena_state.free_arena_list[block_size_idx];
+            if (head->next != &ar->free_link || ar->free_link.next != head) {
+                list_del(&ar->link);
+                list_del(&ar->free_link);
+                rt->mf.js_free(rt->malloc_state.opaque, ar);
+            }
         }
     }
 }
