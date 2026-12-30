@@ -363,7 +363,9 @@ if (!parseOnly) {
     if (c.noRun) { leftOut[c.noRun] = (leftOut[c.noRun] ?? 0) + 1; continue; }
     jobsRun.push(slot(async () => {
       const js = await run([main.out.file], 10000, join(c.at, "js")), ts = await run([main.file], 10000, join(c.at, "ts"));
-      if (js.timedOut && ts.timedOut) { ran++; same++; return; }
+      // a case that never ends stops on the time limit or on the memory cap, whichever comes first
+      const endless = r => r.timedOut || /^InternalError: out of memory/m.test(r.err);
+      if (endless(js) && endless(ts)) { ran++; same++; return; }
       if (unrunnable(js)) { skipped++; return; }
       ran++; measured.add(`run ${c.name}${c.config ? ` ${c.config}` : ""}`);
       const a = tidy(ts, join(c.at, "ts")), b = tidy(js, join(c.at, "js"));
