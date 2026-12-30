@@ -7799,6 +7799,47 @@ static inline __attribute__((always_inline)) JSShapeProperty *find_own_property_
     return find_own_property_ic_miss(ctx, b, off, ppr, p, atom);
 }
 
+static no_inline void get_field_pic_record(JSContext *ctx, JSFunctionBytecode *b,
+                                           const uint8_t *pc, JSObject *p,
+                                           JSObject *h, JSShapeProperty *prs);
+static JSValue JS_GetPropertyInternal(JSContext *ctx, JSValueConst obj,
+                                      JSAtom prop, JSValueConst this_obj,
+                                      bool throw_ref_error);
+
+/* get_field of obj at the site that ends at pc, when its inline cache missed: what the
+   handler of OP_get_field does after its first lookup */
+static no_inline JSValue get_field_fallback(JSContext *ctx, JSFunctionBytecode *b,
+                                            const uint8_t *pc, JSValueConst obj, JSAtom atom)
+{
+    JSObject *p;
+    JSProperty *pr;
+    JSShapeProperty *prs;
+    JSValueConst holder = obj;
+
+    if (JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT) {
+        p = JS_VALUE_GET_OBJ(obj);
+        prs = find_own_property(&pr, p, atom);
+        for(;;) {
+            if (prs) {
+                if (unlikely(prs->flags & JS_PROP_TMASK))
+                    break;
+                return js_dup(pr->u.value);
+            }
+            if (unlikely(p->is_exotic)) {
+                holder = JS_MKPTR(JS_TAG_OBJECT, p);
+                break;
+            }
+            p = p->shape->proto;
+            if (!p)
+                return JS_UNDEFINED;
+            prs = find_own_property(&pr, p, atom);
+            if (prs && !(prs->flags & JS_PROP_TMASK))
+                get_field_pic_record(ctx, b, pc, JS_VALUE_GET_OBJ(obj), p, prs);
+        }
+    }
+    return JS_GetPropertyInternal(ctx, holder, atom, obj, false);
+}
+
 /* records that a get_field or get_field2 site found the property on prototype h of p */
 static no_inline void get_field_pic_record(JSContext *ctx, JSFunctionBytecode *b,
                                            const uint8_t *pc, JSObject *p,
@@ -21704,6 +21745,33 @@ static JSValue js_call_frame(JSContext *caller_ctx, JSValueConst func_obj,
                 }
                 JS_FreeValue(ctx, sp[-1]);
                 sp[-1] = val;
+            }
+            BREAK;
+
+        CASE(OP_get_loc_field):
+        CASE(OP_get_arg_field):
+            {
+                /* get_loc0..3 or get_arg0..3, then get_field */
+                JSValue val, obj;
+                JSAtom atom;
+                JSProperty *pr;
+                JSShapeProperty *prs;
+
+                atom = get_u32(pc);
+                obj = (opcode == OP_get_loc_field ? var_buf : arg_buf)[pc[4]];
+                pc += 5;
+                if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT)) {
+                    prs = find_own_property_ic(ctx, b, pc, &pr, JS_VALUE_GET_OBJ(obj), atom, true);
+                    if (likely(prs && !(prs->flags & JS_PROP_TMASK))) {
+                        *sp++ = js_dup(pr->u.value);
+                        BREAK;
+                    }
+                }
+                sf->cur_pc = pc;
+                val = get_field_fallback(ctx, b, pc, obj, atom);
+                if (unlikely(JS_IsException(val)))
+                    goto exception;
+                *sp++ = val;
             }
             BREAK;
 
@@ -41353,6 +41421,40 @@ static void put_short_code(DynBuf *bc_out, int op, int idx)
 }
 
 /* peephole optimizations and resolve goto/labels */
+/* get_loc0..3 or get_arg0..3 followed by get_field becomes get_loc_field or get_arg_field, of
+   the same length, when no jump lands on the get_field */
+static void fuse_get_field(JSFunctionDef *s, DynBuf *bc)
+{
+    uint8_t *buf = bc->buf;
+    int pos, len, op, i, n = bc->size;
+
+    if (dbuf_error(bc))
+        return;
+    for(pos = 0; pos < n; pos += len) {
+        op = buf[pos];
+        len = opcode_info[op].size;
+        if (pos + 6 > n || buf[pos + 1] != OP_get_field)
+            continue;
+        if (!(op >= OP_get_loc0 && op <= OP_get_loc3) &&
+            !(op >= OP_get_arg0 && op <= OP_get_arg3))
+            continue;
+        for(i = 0; i < s->label_count; i++) {
+            if (s->label_slots[i].addr == pos + 1)
+                break;
+        }
+        if (i < s->label_count)
+            continue;
+        {
+            uint32_t atom = get_u32(buf + pos + 2);
+            int idx = op >= OP_get_arg0 ? op - OP_get_arg0 : op - OP_get_loc0;
+            buf[pos] = op >= OP_get_arg0 ? OP_get_arg_field : OP_get_loc_field;
+            put_u32(buf + pos + 1, atom);
+            buf[pos + 5] = idx;
+            len = 6;
+        }
+    }
+}
+
 /* the position after the instructions OP_source_loc from pos */
 static int skip_source_loc(const uint8_t *bc_buf, int bc_len, int pos)
 {
@@ -42372,6 +42474,8 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
             }
         }
     }
+
+    fuse_get_field(s, &bc_out);
 
     js_free(ctx, s->jump_slots);
     s->jump_slots = NULL;
