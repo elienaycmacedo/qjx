@@ -4,6 +4,9 @@ static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
 {
     int i;
 
+#ifdef TUXPO_JIT
+    js_jit_free_code(rt, b);
+#endif
     if (b->byte_code_buf)
         free_bytecode_atoms(rt, b->byte_code_buf, b->byte_code_len, true);
 

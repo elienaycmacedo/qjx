@@ -1,4 +1,9 @@
 /*
+ * With the JIT (zig build static -Djit=true), MIR reports its errors through
+ * setjmp and longjmp: _setjmp clears the frame argument, so that longjmp
+ * restores the registers only and never unwinds through machine code, which
+ * has no unwind data.
+ *
  * quickts static linking: a bridge from the QuickJS objects to the C runtime
  * and Win32, for a host (Free Pascal) that links the objects itself and has
  * no Microsoft import libraries.
@@ -63,9 +68,51 @@ static const qts_rt_entry qts_rt_table[] = {
 #undef QTS_CRT
 #undef QTS_K32
 
+/* ---- _setjmp and longjmp ---- */
+
+void *__imp__setjmp;
+void *__imp_longjmp;
+/* _setjmp(buf, frame) with frame cleared: longjmp then restores the registers
+   only and never unwinds */
+__asm__(".intel_syntax noprefix\n"
+        ".text\n"
+        ".globl _setjmp\n"
+        ".def _setjmp; .scl 2; .type 32; .endef\n"
+        ".p2align 4\n"
+        "_setjmp:\n"
+        "    xor edx, edx\n"
+        "    jmp qword ptr [rip + __imp__setjmp]\n"
+        ".att_syntax prefix\n");
+QTS_THUNK(longjmp)
+
+/* both from one DLL: ucrtbase.dll exports __intrinsic_setjmp (on x64 it has no
+   _setjmp), then vcruntime140.dll and msvcrt.dll */
+static int qts_rt_find_setjmp(qts_load_fn load, qts_getproc_fn getproc)
+{
+    static const char *const dlls[] = { "ucrtbase.dll", "vcruntime140.dll", "msvcrt.dll" };
+    static const char *const names[] = { "__intrinsic_setjmp", "_setjmp" };
+    int d, n;
+
+    for (d = 0; d < 3; d++) {
+        void *h = load(dlls[d]), *lj;
+        if (!h || !(lj = getproc(h, "longjmp")))
+            continue;
+        for (n = 0; n < 2; n++) {
+            void *sj = getproc(h, names[n]);
+            if (sj) {
+                __imp__setjmp = sj;
+                __imp_longjmp = lj;
+                return 0;
+            }
+        }
+    }
+    __imp__setjmp = __imp_longjmp = (void *)0;
+    return 1;
+}
+
 #define QTS_RT_COUNT ((int)(sizeof(qts_rt_table) / sizeof(qts_rt_table[0])))
 
-static const char *qts_rt_missing[QTS_RT_COUNT];
+static const char *qts_rt_missing[QTS_RT_COUNT + 1];
 static int qts_rt_missing_count;
 
 /* Slot target for a name the DLLs do not export: a call stops the process
@@ -95,6 +142,10 @@ int qts_rt_init(qts_load_fn load, qts_getproc_fn getproc)
             qts_rt_missing[qts_rt_missing_count++] = qts_rt_table[i].name;
         }
         *qts_rt_table[i].slot = p;
+    }
+    if (qts_rt_find_setjmp(load, getproc)) {
+        __imp__setjmp = __imp_longjmp = (void *)qts_rt_unresolved_call;
+        qts_rt_missing[qts_rt_missing_count++] = "_setjmp";
     }
     return qts_rt_missing_count;
 }

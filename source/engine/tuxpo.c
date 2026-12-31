@@ -68,6 +68,9 @@
 #include "core/vm/interpreter.c"
 #include "core/vm/call.c"
 #include "core/vm/async.c"
+#ifdef TUXPO_JIT
+#include "core/vm/jit.c"
+#endif
 #include "core/compiler/lexer.c"
 #ifndef QJS_DISABLE_PARSER
 

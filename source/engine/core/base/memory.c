@@ -714,6 +714,9 @@ JSRuntime *JS_NewRuntime3(const JSRuntimeOptions *options)
 #ifdef QJS_ENABLE_NAPI
     init_list_head(&rt->napi_envs);
 #endif
+#ifdef TUXPO_JIT
+    js_jit_init(rt);
+#endif
     init_list_head(&rt->gc_obj_list);
     init_list_head(&rt->gc_zero_ref_count_list);
     rt->gc_phase = JS_GC_PHASE_NONE;

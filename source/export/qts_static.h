@@ -36,4 +36,11 @@
 #define LeaveCriticalSection qts_k32_LeaveCriticalSection
 #define SleepConditionVariableCS qts_k32_SleepConditionVariableCS
 
+/* the JIT: MIR's executable memory, and its process id and clock */
+#define VirtualAlloc qts_k32_VirtualAlloc
+#define VirtualFree qts_k32_VirtualFree
+#define VirtualProtect qts_k32_VirtualProtect
+#define GetSystemInfo qts_k32_GetSystemInfo
+#define GetCurrentProcessId qts_k32_GetCurrentProcessId
+
 #endif /* QTS_STATIC_H */

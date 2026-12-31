@@ -488,6 +488,9 @@ void JS_FreeRuntime(JSRuntime *rt)
 #endif
 
     assert(list_empty(&rt->gc_obj_list));
+#ifdef TUXPO_JIT
+    js_jit_free_rt(rt);
+#endif
 
     /* free the classes */
     for(i = 0; i < rt->class_count; i++) {

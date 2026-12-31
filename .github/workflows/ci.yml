@@ -1,7 +1,7 @@
 # Tuxpo CI: builds qjts, qjtx and tuxpo the way they ship and runs the test suites through
 # zig build (see suites/run.js): the command line, the engine's own tests, the objects of
 # zig build static and test262. The TypeScript suite runs on the machines of the people who
-# change the code: its tests are a 330 MB download.
+# change the code: its tests are a 330 MB download. A second pass builds with the JIT.
 name: ci
 
 on:
@@ -46,3 +46,16 @@ jobs:
         if: runner.os == 'Windows'
         shell: cmd
         run: build.bat test -- cli engine static test262
+      # The JIT (zig build -Djit=true, off by default): the engine's own tests with every
+      # function compiled, and the objects of zig build static with MIR in them
+      - name: Test the JIT (Linux)
+        if: runner.os != 'Windows'
+        env:
+          TUXPO_JIT: all
+        run: ./build.sh test -Djit=true -- engine && ./build.sh static -Djit=true
+      - name: Test the JIT (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        env:
+          TUXPO_JIT: all
+        run: build.bat test -Djit=true -- engine && build.bat static -Djit=true
