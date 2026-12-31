@@ -216,15 +216,104 @@ static int64_t js_jit_poll(JSContext *ctx)
    handler would throw from; the machine code then gives the exception to the
    interpreter (js_op_step), which unwinds as it always does. */
 
+/* a call from machine code of a function that has machine code too: the frame of
+   js_call_frame() without its other cases, and straight into the callee's code */
+static JSValue js_jit_call_direct(JSContext *caller_ctx, JSValueConst func_obj, JSValueConst this_obj,
+                                  int argc, JSValueConst *argv)
+{
+    JSRuntime *rt = caller_ctx->rt;
+    JSObject *p = JS_VALUE_GET_OBJ(func_obj);
+    JSFunctionBytecode *b = p->u.func.function_bytecode;
+    JSJitCode *c = b->jit;
+    JSStackFrame sf_s, *sf = &sf_s;
+    JSInterpFrame fr;
+    JSValue *local_buf, *var_buf, *stack_buf, *arg_buf;
+    int arg_allocated_size, i;
+    size_t alloca_size;
+    JSContext *ctx;
+    uint8_t *pc;
+
+    if (js_poll_interrupts(caller_ctx))
+        return JS_EXCEPTION;
+    arg_allocated_size = argc < b->arg_count ? b->arg_count : 0;
+    alloca_size = sizeof(JSValue) * (arg_allocated_size + b->var_count + b->stack_size) +
+        sizeof(JSVarRef *) * b->var_ref_count;
+    if (js_check_stack_overflow(rt, alloca_size))
+        return JS_ThrowStackOverflow(caller_ctx);
+    sf->is_strict_mode = b->is_strict_mode;
+    sf->is_constructor = false;
+    arg_buf = (JSValue *)argv;
+    sf->arg_count = argc;
+    sf->argc = argc;
+    sf->argv = argv;
+    sf->cur_func = unsafe_unconst(func_obj);
+    local_buf = alloca(alloca_size);
+    if (unlikely(arg_allocated_size)) {
+        arg_buf = local_buf;
+        for (i = 0; i < argc; i++)
+            arg_buf[i] = js_dup(argv[i]);
+        for (; i < b->arg_count; i++)
+            arg_buf[i] = JS_UNDEFINED;
+        sf->arg_count = b->arg_count;
+    }
+    var_buf = local_buf + arg_allocated_size;
+    sf->var_buf = var_buf;
+    sf->arg_buf = arg_buf;
+    for (i = 0; i < b->var_count; i++)
+        var_buf[i] = JS_UNDEFINED;
+    stack_buf = var_buf + b->var_count;
+    sf->var_refs = (JSVarRef **)(stack_buf + b->stack_size);
+    sf->var_ref_count = b->var_ref_count;
+    for (i = 0; i < b->var_ref_count; i++)
+        sf->var_refs[i] = NULL;
+    sf->cur_gc_obj = NULL;
+    sf->cur_pc = NULL;
+    sf->prev_frame = rt->current_stack_frame;
+    rt->current_stack_frame = sf;
+    ctx = b->realm;
+
+    fr.caller_ctx = caller_ctx;
+    fr.func_obj = func_obj;
+    fr.this_obj = this_obj;
+    fr.new_target = JS_UNDEFINED;
+    fr.argc = argc;
+    fr.argv = argv;
+    fr.flags = 0;
+    fr.b = b;
+    fr.sf = sf;
+    fr.local_buf = local_buf;
+    fr.stack_buf = stack_buf;
+    fr.arg_buf = arg_buf;
+    fr.var_refs = p->u.func.var_refs;
+    fr.throwing = false;
+    pc = c->fn(ctx, &fr, var_buf, 0);
+    js_jit_count_exit(pc);
+    if (unlikely(fr.throwing))
+        return js_op_step(ctx, fr.jit_sp, pc, &fr, var_buf);
+    if (likely(*pc == OP_return))
+        return js_op_finish(ctx, fr.jit_sp - 1, &fr, fr.jit_sp[-1]);
+    if (*pc == OP_return_undef)
+        return js_op_finish(ctx, fr.jit_sp, &fr, JS_UNDEFINED);
+    return js_op_table[*pc](ctx, fr.jit_sp, pc + 1, &fr, var_buf);
+}
+
 static int64_t js_jit_op_call(JSContext *ctx, JSInterpFrame *f, JSValue *sp, uint8_t *pc,
                               int64_t argc, int64_t method)
 {
-    JSValue *argv = sp - argc, ret;
+    JSValue *argv = sp - argc, ret, fv = argv[-1];
     int i, first = method ? -2 : -1;
 
     f->sf->cur_pc = pc;
-    ret = JS_CallInternal(ctx, argv[-1], method ? argv[-2] : JS_UNDEFINED,
-                          JS_UNDEFINED, argc, vc(argv), 0);
+    if (JS_VALUE_GET_TAG(fv) == JS_TAG_OBJECT &&
+        JS_VALUE_GET_OBJ(fv)->class_id == JS_CLASS_BYTECODE_FUNCTION &&
+        (uintptr_t)JS_VALUE_GET_OBJ(fv)->u.func.function_bytecode->jit > 1) {
+        ret = js_jit_call_direct(ctx, fv, method ? argv[-2] : JS_UNDEFINED, argc, vc(argv));
+        if (js_is_tail_call(ret))
+            ret = js_do_tail_call(ctx);
+    } else {
+        ret = JS_CallInternal(ctx, fv, method ? argv[-2] : JS_UNDEFINED,
+                              JS_UNDEFINED, argc, vc(argv), 0);
+    }
     if (unlikely(JS_IsException(ret))) {
         f->jit_sp = sp;
         return 1;
