@@ -57,6 +57,18 @@
 /* calls before a function is compiled, unless TUXPO_JIT=all */
 #define JS_JIT_CALLS 32
 
+/* functions compiled into one MIR context, which MIR frees only as a whole: a
+   context is freed once no function of it is alive, so the code of functions
+   that die (an eval, a closure made in a loop) does not pile up */
+#define JS_JIT_ARENA_FUNCS 64
+
+typedef struct JSJitArena {
+    MIR_context_t mir;
+    int live; /* functions of it still alive */
+    int compiled; /* functions compiled into it so far */
+    struct JSJitArena *next; /* in the list of full arenas */
+} JSJitArena;
+
 typedef struct JSJitCode {
     /* returns the instruction where the interpreter goes on, after storing the
        stack pointer for it in f->jit_sp */
@@ -64,10 +76,12 @@ typedef struct JSJitCode {
     int entry_count;
     uint32_t *entry_pc; /* the offset of each entry; entry 0 is the start */
     uint16_t *entry_level; /* the depth of the stack there */
+    JSJitArena *arena;
 } JSJitCode;
 
 typedef struct JSJitState {
-    MIR_context_t mir;
+    JSJitArena *cur; /* where the next function goes */
+    JSJitArena *full; /* full arenas with functions still alive */
     jmp_buf error; /* MIR reports its errors with a call that does not return */
     char message[256];
     int module_count;
@@ -81,6 +95,7 @@ static int js_jit_debug; /* TUXPO_JIT_DEBUG: a line on stderr for each compile *
 static uint32_t js_jit_exits[256]; /* with TUXPO_JIT_DEBUG: where the machine code hands over, by opcode */
 
 static void js_jit_find_htmldda(void);
+static void js_jit_free_arena(JSRuntime *rt, JSJitState *j, JSJitArena *a);
 
 /* ---- the memory of the machine code: never writable and executable at once (W^X) ----
 
@@ -705,10 +720,12 @@ static void js_jit_free_rt(JSRuntime *rt)
             if (js_jit_exits[i])
                 fprintf(stderr, "jit exits at op %d: %u\n", i, js_jit_exits[i]);
     }
-    js_jit_now = j;
-    if (!setjmp(j->error)) {
-        MIR_gen_finish(j->mir);
-        MIR_finish(j->mir);
+    if (j->cur)
+        js_jit_free_arena(rt, j, j->cur);
+    while (j->full) {
+        JSJitArena *a = j->full;
+        j->full = a->next;
+        js_jit_free_arena(rt, j, a);
     }
     js_free_rt(rt, j);
     rt->jit = NULL;
@@ -724,11 +741,23 @@ static void js_jit_free_code(JSRuntime *rt, JSFunctionBytecode *b)
 {
     JSJitCode *c = b->jit;
 
-    /* the machine code itself stays in MIR's memory until the runtime is freed */
     if (c && c != (void *)1) {
+        JSJitArena *a = c->arena;
+        JSJitState *j = rt->jit;
         js_free_rt(rt, c->entry_pc);
         js_free_rt(rt, c->entry_level);
         js_free_rt(rt, c);
+        /* the machine code goes with its arena, when that is full and has no other live function */
+        if (a && --a->live == 0 && j && a != j->cur) {
+            JSJitArena **pp;
+            for (pp = &j->full; *pp; pp = &(*pp)->next) {
+                if (*pp == a) {
+                    *pp = a->next;
+                    js_jit_free_arena(rt, j, a);
+                    break;
+                }
+            }
+        }
     }
     b->jit = NULL;
 }
@@ -758,21 +787,43 @@ static JSJitState *js_jit_state(JSRuntime *rt)
         js_free_rt(rt, j);
         return NULL;
     }
-    j->mir = MIR_init2(NULL, getenv("TUXPO_JIT_DEFAULT_ALLOC") ? NULL : js_jit_code_alloc());
-    MIR_set_error_func(j->mir, js_jit_error);
-    MIR_gen_init(j->mir);
     js_jit_find_htmldda();
     js_jit_free_inline = !(getenv("TUXPO_JIT_FREE") && !strcmp(getenv("TUXPO_JIT_FREE"), "call"));
-    MIR_gen_set_optimize_level(j->mir, getenv("TUXPO_JIT_O") ? atoi(getenv("TUXPO_JIT_O")) : 1);
-    MIR_load_external(j->mir, "js_jit_dup", (void *)js_jit_dup);
-    MIR_load_external(j->mir, "js_jit_free", (void *)js_jit_free);
-    MIR_load_external(j->mir, "js_jit_free_zero", (void *)js_jit_free_zero);
-    MIR_load_external(j->mir, "js_jit_poll", (void *)js_jit_poll);
-    MIR_load_external(j->mir, "js_jit_to_bool", (void *)js_jit_to_bool);
-    for (int i = 0; i < JIT_H_COUNT; i++)
-        MIR_load_external(j->mir, js_jit_helpers[i].name, js_jit_helpers[i].fn);
     rt->jit = j;
     return j;
+}
+
+/* a new MIR context with the generator and the helpers; MIR errors go to j->error */
+static JSJitArena *js_jit_new_arena(JSRuntime *rt, JSJitState *j)
+{
+    JSJitArena *a = js_mallocz_rt(rt, sizeof(*a));
+    MIR_context_t m;
+
+    if (!a)
+        return NULL;
+    a->mir = m = MIR_init2(NULL, getenv("TUXPO_JIT_DEFAULT_ALLOC") ? NULL : js_jit_code_alloc());
+    MIR_set_error_func(m, js_jit_error);
+    MIR_gen_init(m);
+    MIR_gen_set_optimize_level(m, getenv("TUXPO_JIT_O") ? atoi(getenv("TUXPO_JIT_O")) : 1);
+    MIR_load_external(m, "js_jit_dup", (void *)js_jit_dup);
+    MIR_load_external(m, "js_jit_free", (void *)js_jit_free);
+    MIR_load_external(m, "js_jit_free_zero", (void *)js_jit_free_zero);
+    MIR_load_external(m, "js_jit_poll", (void *)js_jit_poll);
+    MIR_load_external(m, "js_jit_to_bool", (void *)js_jit_to_bool);
+    for (int i = 0; i < JIT_H_COUNT; i++)
+        MIR_load_external(m, js_jit_helpers[i].name, js_jit_helpers[i].fn);
+    return a;
+}
+
+/* frees the context of an arena and all its machine code */
+static void js_jit_free_arena(JSRuntime *rt, JSJitState *j, JSJitArena *a)
+{
+    js_jit_now = j;
+    if (!setjmp(j->error)) {
+        MIR_gen_finish(a->mir);
+        MIR_finish(a->mir);
+    }
+    js_free_rt(rt, a);
 }
 
 /* ---- the depth of the stack at each instruction ---- */
@@ -2044,9 +2095,29 @@ static JSJitCode *js_jit_compile(JSContext *ctx, JSFunctionBytecode *b)
     code->entry_count = n_entries;
 
     js_jit_now = j;
-    if (setjmp(j->error))
+    if (setjmp(j->error)) {
+        /* the context may hold an unfinished module: no more functions go there */
+        if (j->cur)
+            j->cur->compiled = JS_JIT_ARENA_FUNCS;
         goto fail;
-    g->c = j->mir;
+    }
+    if (j->cur && j->cur->compiled >= JS_JIT_ARENA_FUNCS) {
+        JSJitArena *a = j->cur;
+        j->cur = NULL;
+        if (a->live == 0) {
+            js_jit_free_arena(rt, j, a);
+            js_jit_now = j;
+            if (setjmp(j->error))
+                goto fail;
+        } else {
+            a->next = j->full;
+            j->full = a;
+        }
+    }
+    if (!j->cur && !(j->cur = js_jit_new_arena(rt, j)))
+        goto fail;
+    j->cur->compiled++;
+    g->c = j->cur->mir;
     g->j = j;
     g->rt = rt;
     g->b = b;
@@ -2180,6 +2251,8 @@ static JSJitCode *js_jit_compile(JSContext *ctx, JSFunctionBytecode *b)
     MIR_load_module(g->c, DLIST_TAIL(MIR_module_t, *MIR_get_module_list(g->c)));
     MIR_link(g->c, MIR_set_gen_interface, NULL);
     code->fn = MIR_gen(g->c, g->func);
+    code->arena = j->cur;
+    j->cur->live++;
     if (!code->fn)
         goto fail;
     js_free_rt(rt, labels);
@@ -2246,7 +2319,9 @@ static uint8_t *js_jit_call(JSContext *ctx, JSInterpFrame *f, JSValue *var_buf)
     JSJitCode *c = b->jit;
 
     if (!c) {
-        if (ctx->rt->jit_mode == 1 && ++b->jit_calls < JS_JIT_CALLS)
+        /* TUXPO_JIT=all compiles a function at its first call, but the code of a
+           script or an eval only when it is hot, at a loop: it runs once */
+        if ((ctx->rt->jit_mode == 1 || b->func_name == JS_ATOM__eval_) && ++b->jit_calls < JS_JIT_CALLS)
             return NULL;
         c = js_jit_get(ctx, b);
     }
