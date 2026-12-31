@@ -8,7 +8,7 @@
 #if defined(__unix__) || defined(__APPLE__)
 #include <sys/mman.h>
 #endif
-#include "tuxpo.h"
+#include "wirch.h"
 #include "quickjs-libc.h"
 #ifdef QJS_ENABLE_NAPI
 #include "js_native_api.h"
@@ -1306,7 +1306,7 @@ static void large_allocation_accounting(void)
     JS_SetMemoryLimit(rt, (size_t)before.malloc_size + 4 * block_size);
     ret = eval(ctx, "globalThis.a = [];\n"
                     "for (let i = 0; i < 64; i++) {\n"
-                    "    // Tuxpo lets scripts catch out of memory, so pass it on\n"
+                    "    // Wirch lets scripts catch out of memory, so pass it on\n"
                     "    try {\n"
                     "        a.push(new Uint8Array(1024 * 1024));"
                     "    } catch (e) {\n"
@@ -1577,7 +1577,7 @@ static void shared_array_buffer_growth(void)
     assert(JS_VALUE_GET_BOOL(ret));
     JS_FreeValue(ctx, ret);
 
-    // Tuxpo needs no allocator hooks for a growable SharedArrayBuffer:
+    // Wirch needs no allocator hooks for a growable SharedArrayBuffer:
     // it allocates maxByteLength up front
     ret = eval(ctx,
                "const sab2 = new SharedArrayBuffer(16, { maxByteLength: 16384 });"

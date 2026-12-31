@@ -19,7 +19,7 @@
  * s->buf_ptr (which sits one past the closing '}'). That is the whole trick
  * that avoids a second tokenizer mode.
  *
- * Included from core/compiler/literals.c, a part of tuxpo.c.
+ * Included from core/compiler/literals.c, a part of wirch.c.
  */
 
 /* the names imported by the automatic runtime */

@@ -12,7 +12,7 @@
  *
  * `let`, `const` and the other classes keep their dead zone.
  *
- * Included from core/compiler/literals.c, a part of tuxpo.c.
+ * Included from core/compiler/literals.c, a part of wirch.c.
  */
 
 struct TSMove {

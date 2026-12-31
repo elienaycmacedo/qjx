@@ -1,12 +1,12 @@
-/* The engine as a program in another language sees it: through the C API of tuxpo.h and the
- * shim of source/export, with the sources of `zig build static` (tuxpo.c, libregexp.c,
+/* The engine as a program in another language sees it: through the C API of wirch.h and the
+ * shim of source/export, with the sources of `zig build static` (wirch.c, libregexp.c,
  * libunicode.c, dtoa.c, qts_shim.c) and nothing of the command line. Built by `zig build bench` as output/bin/bench-embed; run.js runs it. Each benchmark
  * warms up, then runs in growing batches for MS milliseconds of CPU time (the first argument, 500 by
  * default; on Windows, of time), and prints the time of one call as "@bench " and JSON, as child.js does. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "tuxpo.h"
+#include "wirch.h"
 #ifdef _WIN32
 #include <windows.h>
 static double now_ms(void)
@@ -110,7 +110,7 @@ static void b_strings(void)
 
 static void b_json(void)
 {
-    static const char text[] = "{\"id\":42,\"name\":\"Tuxpo\",\"tags\":[\"a\",\"b\",\"c\"],\"ok\":true,\"ratio\":0.5}";
+    static const char text[] = "{\"id\":42,\"name\":\"Wirch\",\"tags\":[\"a\",\"b\",\"c\"],\"ok\":true,\"ratio\":0.5}";
     JSValue v = JS_ParseJSON(ctx, text, sizeof text - 1, "<json>");
     check(v, "json");
     JSValue s = JS_JSONStringify(ctx, v, JS_UNDEFINED, JS_UNDEFINED);
@@ -119,7 +119,7 @@ static void b_json(void)
 }
 
 /* The shim of source/export (qts_*.c): what a binding in another language calls, one function
-   call per step, where C code gets the inline macros of tuxpo.h. */
+   call per step, where C code gets the inline macros of wirch.h. */
 JSValue qts_DupValue(JSContext *ctx, JSValueConst v);
 void qts_FreeValue(JSContext *ctx, JSValue v);
 int32_t qts_ValueGetTag(JSValueConst v);

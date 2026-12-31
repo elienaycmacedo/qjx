@@ -1,4 +1,4 @@
-/* The Tuxpo command line (qjts, qjtx and tuxpo): the qjs.c of quickjs-ng with TypeScript, JSX, Intl, Temporal, --test262 and its own -c and -i. */
+/* The Wirch command line (qjts, qjtx and wirch): the qjs.c of quickjs-ng with TypeScript, JSX, Intl, Temporal, --test262 and its own -c and -i. */
 /*
  * QuickJS stand alone interpreter
  *
@@ -36,7 +36,7 @@
 #include <sys/stat.h>
 
 #include "cutils.h"
-#include "tuxpo.h"
+#include "wirch.h"
 #include "quickjs-libc.h"
 #include "host.h"
 #include "paths.h"
@@ -141,15 +141,15 @@ static DynBuf *packing;      /* only during -c */
 static int pack_type;        /* that of the file the loader is reading */
 static bool linking;         /* has moved on from the main source to its imports */
 /* the name in usage and error messages */
-#if defined(TUXPO_PROG_NAME)
-#define PROG_NAME TUXPO_PROG_NAME
-#elif defined(TUXPO_NO_INTL)
+#if defined(WIRCH_PROG_NAME)
+#define PROG_NAME WIRCH_PROG_NAME
+#elif defined(WIRCH_NO_INTL)
 #define PROG_NAME "qjts"
 #else
 #define PROG_NAME "qjtx"
 #endif
 
-static const char bundle_magic[] = "tuxpobd1";
+static const char bundle_magic[] = "wirchbd1";
 #define BUNDLE_TRAILER 12
 
 static uint32_t get_u32le(const uint8_t *p)
@@ -1243,7 +1243,7 @@ static JSValue js_gc(JSContext *ctx, JSValueConst this_val,
 static JSValue js_navigator_get_userAgent(JSContext *ctx, JSValueConst this_val)
 {
     char version[32];
-    snprintf(version, sizeof(version), "Tuxpo/%s", JS_GetVersion());
+    snprintf(version, sizeof(version), "Wirch/%s", JS_GetVersion());
     return JS_NewString(ctx, version);
 }
 
@@ -1524,7 +1524,7 @@ static const JSMallocFunctions mi_mf = {
 
 void help(int exit_status)
 {
-    printf("Tuxpo version %s\n"
+    printf("Wirch version %s\n"
            "usage: " PROG_NAME " [options] [file | - [args]]\n"
            "-h  --help         list options\n"
            "-v  --version      print version string and then exit\n"

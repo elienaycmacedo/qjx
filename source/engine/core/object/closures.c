@@ -1,4 +1,4 @@
-/* Part of tuxpo.c (MIT license, see tuxpo.c): compiles only inside tuxpo.c, which
+/* Part of wirch.c (MIT license, see wirch.c): compiles only inside wirch.c, which
  * includes its parts in order as one compilation unit. */
 /* Copy a plain object into a new, empty plain object. Return 1 if done, 0 if
    the generic path is needed (nothing was changed), -1 on exception. Only for

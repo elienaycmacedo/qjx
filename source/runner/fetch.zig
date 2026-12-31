@@ -7,12 +7,12 @@
 //!   fetch git DIR URL COMMIT [PATH...]   a checkout of COMMIT (only PATH, when given) in DIR
 //!
 //! It runs curl, tar and git, which Windows 10 and later and every Linux distribution ship
-//! (git aside). DIR holds .tuxpo-fetched, with the SHA-256 or the commit, once it is complete:
+//! (git aside). DIR holds .wirch-fetched, with the SHA-256 or the commit, once it is complete:
 //! when the pinned version changes, the old one is replaced.
 const std = @import("std");
 const Io = std.Io;
 
-const marker = ".tuxpo-fetched";
+const marker = ".wirch-fetched";
 
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();

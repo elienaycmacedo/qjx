@@ -1,7 +1,7 @@
 @echo off
 rem quickjs-ng + quickts static linking: builds the 7 Win64 objects that Free Pascal links with {$L}.
-rem Output in %OUT% (default: %TEMP%\tuxpo-build):
-rem   tuxpo.obj, dtoa.obj, libregexp.obj, libunicode.obj,
+rem Output in %OUT% (default: %TEMP%\wirch-build):
+rem   wirch.obj, dtoa.obj, libregexp.obj, libunicode.obj,
 rem   qts_shim.obj, qts_rt.obj, qts_int128.obj
 setlocal enableextensions enabledelayedexpansion
 pushd "%~dp0..\.."
@@ -16,15 +16,15 @@ if errorlevel 1 (
 where clang-cl >nul 2>nul || (echo clang-cl not found on PATH & goto :fail)
 
 set /p QTS_VERSION=<VERSION
-if not defined OUT set "OUT=%TEMP%\tuxpo-build"
+if not defined OUT set "OUT=%TEMP%\wirch-build"
 if exist "%OUT%\*.obj" del /q "%OUT%\*.obj"
 if not exist "%OUT%\check" mkdir "%OUT%\check"
 
 set CFLAGS=/nologo /c /O2 /Gy- /Gw- /GF- /MD /Zl /GS- /W0 /clang:-std=gnu11 /Isource\engine /Isource\syntax\ts /FIsource\export\qts_static.h -D_CRT_SECURE_NO_WARNINGS -D_NO_CRT_STDIO_INLINE -DWIN32_LEAN_AND_MEAN "-DCONFIG_VERSION=\"%QTS_VERSION%\""
 
-set LRE_RENAME=-Dlre_realloc=tuxpo_lre_realloc -Dlre_check_stack_overflow=tuxpo_lre_check_stack_overflow -Dlre_check_timeout=tuxpo_lre_check_timeout -Dlre_hash_key=tuxpo_lre_hash_key
-echo tuxpo.c
-clang-cl %CFLAGS% %LRE_RENAME% source\engine\tuxpo.c /Fo"%OUT%\tuxpo.obj" || goto :fail
+set LRE_RENAME=-Dlre_realloc=wirch_lre_realloc -Dlre_check_stack_overflow=wirch_lre_check_stack_overflow -Dlre_check_timeout=wirch_lre_check_timeout -Dlre_hash_key=wirch_lre_hash_key
+echo wirch.c
+clang-cl %CFLAGS% %LRE_RENAME% source\engine\wirch.c /Fo"%OUT%\wirch.obj" || goto :fail
 for %%f in (libregexp libunicode dtoa) do (
     echo %%f.c
     clang-cl %CFLAGS% source\engine\%%f.c /Fo"%OUT%\%%f.obj" || goto :fail

@@ -24,8 +24,8 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
  * THE SOFTWARE.
  */
-#ifndef TUXPO_H
-#define TUXPO_H
+#ifndef WIRCH_H
+#define WIRCH_H
 
 #include <stdbool.h>
 #include <stdio.h>
@@ -169,7 +169,7 @@ typedef uint32_t JSAtom;
    - string contents is either pure ASCII or is UTF-8 encoded.
  */
 
-/* Tuxpo: a JSValue is 8 bytes on every target (NaN boxing). On 64-bit targets the payload of a
+/* Wirch: a JSValue is 8 bytes on every target (NaN boxing). On 64-bit targets the payload of a
    pointer is its low 48 bits, so every pointer that goes inside a JSValue must fit in 48 bits.
    -DJS_NAN_BOXING=0 builds the 16-byte JSValue of QuickJS-ng instead, for comparison only. */
 #ifndef JS_NAN_BOXING
@@ -1898,4 +1898,4 @@ JS_EXTERN uintptr_t js_std_cmd(int cmd, ...);
 } /* extern "C" { */
 #endif
 
-#endif /* TUXPO_H */
+#endif /* WIRCH_H */

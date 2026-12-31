@@ -17,7 +17,7 @@
 /*
  * quickts - TypeScript and JSX inside the QuickJS parser.
  *
- * Included from core/compiler/emit.c, a part of tuxpo.c, after js_parse_seek_token()
+ * Included from core/compiler/emit.c, a part of wirch.c, after js_parse_seek_token()
  * so it can use the tokenizer, the position save/restore helpers and js_parse_error().
  *
  * This file is *erasure*: types are consumed as tokens and nothing is
@@ -1648,7 +1648,7 @@ static __exception int ts_skip_ambient_body(JSParseState *s)
 /* A declaration file (.d.ts) is an ambient context from start to end, as if
    each statement began with `declare`: `export const x: T;`, `export as
    namespace X`, `export default interface`... It declares types only, so tsc
-   writes no JavaScript for it, and Tuxpo compiles it to a module or script
+   writes no JavaScript for it, and Wirch compiles it to a module or script
    that does nothing, with no imports and no exports. The current token is the
    first one of the file. */
 static __exception int ts_skip_declaration_file(JSParseState *s)

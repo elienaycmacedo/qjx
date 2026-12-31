@@ -1,4 +1,4 @@
-/* Part of tuxpo.c (MIT license, see tuxpo.c): compiles only inside tuxpo.c, which
+/* Part of wirch.c (MIT license, see wirch.c): compiles only inside wirch.c, which
  * includes its parts in order as one compilation unit. */
 static size_t js_malloc_usable_size_unknown(const void *ptr)
 {
@@ -714,7 +714,7 @@ JSRuntime *JS_NewRuntime3(const JSRuntimeOptions *options)
 #ifdef QJS_ENABLE_NAPI
     init_list_head(&rt->napi_envs);
 #endif
-#ifdef TUXPO_JIT
+#ifdef WIRCH_JIT
     js_jit_init(rt);
 #endif
     init_list_head(&rt->gc_obj_list);

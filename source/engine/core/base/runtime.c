@@ -1,4 +1,4 @@
-/* Part of tuxpo.c (MIT license, see tuxpo.c): compiles only inside tuxpo.c, which
+/* Part of wirch.c (MIT license, see wirch.c): compiles only inside wirch.c, which
  * includes its parts in order as one compilation unit. */
 void *JS_GetRuntimeOpaque(JSRuntime *rt)
 {
@@ -488,7 +488,7 @@ void JS_FreeRuntime(JSRuntime *rt)
 #endif
 
     assert(list_empty(&rt->gc_obj_list));
-#ifdef TUXPO_JIT
+#ifdef WIRCH_JIT
     js_jit_free_rt(rt);
 #endif
 

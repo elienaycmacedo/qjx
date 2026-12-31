@@ -43,17 +43,17 @@
 
 #include "cutils.h"
 #include "list.h"
-#include "tuxpo.h"
+#include "wirch.h"
 #include "quickjs-c-atomics.h"
 #include "quickjs-libc.h"
-#ifdef TUXPO_TEST262_INTL
+#ifdef WIRCH_TEST262_INTL
 #include "quickintl.h"
 #include "quicktemporal.h"
 #endif
 
 #define CMD_NAME "run-test262"
 
-// not quite correct because in theory someone could compile tuxpo.c
+// not quite correct because in theory someone could compile wirch.c
 // with a different compiler but in practice no one does that, right?
 #ifdef __TINYC__
 #define CC_IS_TCC 1
@@ -1797,7 +1797,7 @@ JSContext *JS_NewCustomContext(JSRuntime *rt)
     JSValue obj;
 
     ctx = JS_NewContext(rt);
-#ifdef TUXPO_TEST262_INTL
+#ifdef WIRCH_TEST262_INTL
     /* Intl and Temporal, with the time zones and calendars of ICU */
     if (ctx && (JS_AddIntrinsicIntl(ctx) || JS_AddIntrinsicTemporal(ctx, JS_GetIntlTemporalHost()))) {
         JS_FreeContext(ctx);

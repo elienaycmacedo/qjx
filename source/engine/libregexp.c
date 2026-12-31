@@ -133,7 +133,7 @@ static const REOpCode reopcode_info[REOP_COUNT] = {
 /* lre_compile keeps the filter at the end of the bytecode, after REOP_match,
    where nothing runs, and sets LRE_FLAG_START_FILTER: kind, high, single, 0,
    exact (u32) and the set as 256 bits. Bytecode without the flag, as an older
-   Tuxpo wrote it, runs with the loop. */
+   Wirch wrote it, runs with the loop. */
 #define RE_START_FILTER_LEN (8 + 32)
 
 static inline int lre_is_digit(int c) {

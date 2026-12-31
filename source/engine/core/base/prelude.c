@@ -1,4 +1,4 @@
-/* Part of tuxpo.c (MIT license, see tuxpo.c): compiles only inside tuxpo.c, which
+/* Part of wirch.c (MIT license, see wirch.c): compiles only inside wirch.c, which
  * includes its parts in order as one compilation unit. */
 #include <stdlib.h>
 #include <stdio.h>
@@ -20,7 +20,7 @@
 
 #include "cutils.h"
 #include "list.h"
-#include "tuxpo.h"
+#include "wirch.h"
 #include "libregexp.h"
 #include "dtoa.h"
 
@@ -345,9 +345,9 @@ typedef struct JSTailCall {
 
 struct JSRuntime {
     const void *temporal_host;
-#ifdef TUXPO_JIT
+#ifdef WIRCH_JIT
     void *jit; /* the JIT's state (MIR), made on its first use */
-    int jit_mode; /* 0 off, 1 hot functions, 2 every function (TUXPO_JIT=all) */
+    int jit_mode; /* 0 off, 1 hot functions, 2 every function (WIRCH_JIT=all) */
 #endif
     JSMallocFunctions mf;
     JSMallocState malloc_state;
@@ -938,7 +938,7 @@ typedef enum JSFunctionKindEnum {
     JS_FUNC_ASYNC_GENERATOR = (JS_FUNC_GENERATOR | JS_FUNC_ASYNC),
 } JSFunctionKindEnum;
 
-#ifdef TUXPO_JIT
+#ifdef WIRCH_JIT
 #define JS_JIT_POLY_SHAPE ((JSShape *)1)
 /* a site that saw from 2 to JS_JIT_MAX_SHAPES shapes keeps them in a set, whose
    address in jit_shape has bit 1 set */
@@ -1009,7 +1009,7 @@ typedef struct JSFunctionBytecode {
     /* the most properties that an object had when this function returned it to new (up to
        32): the room for properties that new gives the next ones */
     uint8_t ctor_prop_room;
-#ifdef TUXPO_JIT
+#ifdef WIRCH_JIT
     uint16_t jit_calls; /* calls so far, until the JIT compiles it */
     /* feedback that changed after the code was compiled (a new shape at a site, a
        float where only integers were seen), and the compiles after the first: past
@@ -1506,7 +1506,7 @@ static JSAtom __JS_NewAtomInit(JSRuntime *rt, const char *str, int len,
                                int atom_type);
 static void JS_FreeAtomStruct(JSRuntime *rt, JSAtomStruct *p);
 static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b);
-#ifdef TUXPO_JIT
+#ifdef WIRCH_JIT
 static void js_jit_init(JSRuntime *rt);
 static void js_jit_free_rt(JSRuntime *rt);
 static void js_jit_free_code(JSRuntime *rt, JSFunctionBytecode *b);
@@ -1523,7 +1523,7 @@ static JSValue js_call_bound_function(JSContext *ctx, JSValueConst func_obj,
 static JSValue JS_CallInternal(JSContext *ctx, JSValueConst func_obj,
                                JSValueConst this_obj, JSValueConst new_target,
                                int argc, JSValueConst *argv, int flags);
-#ifdef TUXPO_JIT
+#ifdef WIRCH_JIT
 static JSValue js_jit_call_direct2(JSContext *caller_ctx, JSValueConst func_obj, JSValueConst this_obj,
                                    JSValueConst new_target, int argc, JSValueConst *argv,
                                    bool copy_argv, int flags);

@@ -1,4 +1,4 @@
-// Bun consumes the items when showing them; Tuxpo does not: Bun's count comes from an iterator that nobody showed
+// Bun consumes the items when showing them; Wirch does not: Bun's count comes from an iterator that nobody showed
 const bun = typeof Bun !== "undefined";
 const m = new Map([[1, 2], ["a", { b: 1 }], [3, 4]]), s = new Set([1, 2, 3]); const left = it => { let n = 0; for (const _ of it) n++; return n; };
 const R = (l, mk, f) => { const it = mk(); try { f(it); } catch (e) { console.log(l, e.name, e.message); } console.log(l, "left", bun ? left(mk()) - (/after$/.test(l) ? 1 : 0) : left(it)); };

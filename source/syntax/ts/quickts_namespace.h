@@ -20,7 +20,7 @@
  * Functions, classes, enums and nested namespaces are declared locally and
  * copied to the object, as tsc does.
  *
- * Included from core/compiler/literals.c, a part of tuxpo.c.
+ * Included from core/compiler/literals.c, a part of wirch.c.
  */
 
 static __exception int js_define_var(JSParseState *s, JSAtom name, int tok);

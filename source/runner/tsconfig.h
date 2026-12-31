@@ -14,7 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
-#include "tuxpo.h"
+#include "wirch.h"
 #ifndef _WIN32
 #include <unistd.h>
 #endif

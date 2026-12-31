@@ -22,7 +22,7 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
  * THE SOFTWARE.
  */
-#include "tuxpo.h"
+#include "wirch.h"
 #include <stdlib.h>
 #include <stdio.h>
 #include <stdarg.h>
@@ -606,7 +606,7 @@ static int get_bool_option(JSContext *ctx, bool *pbool,
 }
 
 // js_realloc_array_buffer to avoid a name conflict with
-// js_array_buffer_realloc from tuxpo.c in the amalgamation build
+// js_array_buffer_realloc from wirch.c in the amalgamation build
 static void *js_realloc_array_buffer(JSRuntime *rt, void *opaque, void *ptr,
                                      size_t size)
 {
@@ -1448,7 +1448,7 @@ static JSValue js_evalScript(JSContext *ctx, JSValueConst this_val,
         str = JS_ToCStringLen(ctx, &len, argv[0]);
         if (!str)
             return JS_EXCEPTION;
-        /* Tuxpo: { filename } names the source, for its stack, its
+        /* Wirch: { filename } names the source, for its stack, its
            relative imports and, in qjtx, its language (.ts, .d.ts, .tsx...) */
         if (argc >= 2) {
             obj = JS_GetPropertyStr(ctx, argv[1], "filename");

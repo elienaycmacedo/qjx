@@ -17,7 +17,7 @@
  * class: they run in the scope that holds the class, after it.
  * js_ts_legacy_decorate() in quickts_decorator_rt.h is __decorate.
  *
- * Included from core/compiler/literals.c, a part of tuxpo.c.
+ * Included from core/compiler/literals.c, a part of wirch.c.
  */
 
 typedef struct {

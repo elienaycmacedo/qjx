@@ -1,4 +1,4 @@
-// Runs Tuxpo's test suites, in the order a change is checked, and writes one log for them all.
+// Runs Wirch's test suites, in the order a change is checked, and writes one log for them all.
 // `zig build test` builds what the suites need, downloads their data to output/tmp/, and runs
 // this file with qjtx:
 //
@@ -9,7 +9,7 @@
 // output/log/test-<os>.log (bench-<os>.log for a run of bench alone), starts with the commit and
 // a summary, and the output of each step follows; the exit code is 1 when a step failed.
 //
-// bench builds another commit (TUXPO_BENCH_BASE, origin/main by default) in output/tmp/bench-base,
+// bench builds another commit (WIRCH_BENCH_BASE, origin/main by default) in output/tmp/bench-base,
 // runs suites/bench/run.js on both builds in the same rounds, and keeps the results in
 // output/log/bench-<os>.json.
 import * as std from "qjs:std";
@@ -31,8 +31,8 @@ for (let i = 1; i < scriptArgs.length; i++) {
 }
 // zig build can keep its configuration, and with it the path of the zig that ran it, from an
 // earlier run: on CI that zig was unpacked in a temporary folder that is gone. Then the zig of
-// the launcher (TUXPO_ZIG, set by build.sh and build.bat) or the one on the PATH runs instead.
-if (/[\\/]/.test(zig) && !exists(zig)) zig = std.getenv("TUXPO_ZIG") || "zig";
+// the launcher (WIRCH_ZIG, set by build.sh and build.bat) or the one on the PATH runs instead.
+if (/[\\/]/.test(zig) && !exists(zig)) zig = std.getenv("WIRCH_ZIG") || "zig";
 for (const s of steps) if (!ALL.includes(s)) { std.err.puts(`unknown step: ${s} (steps: ${ALL.join(" ")})\n`); std.exit(2); }
 for (const d of [logs, tmp]) if (!exists(d)) os.mkdir(d);
 
@@ -118,7 +118,7 @@ function capture(argv) {
 // bench: the base commit is checked out in a worktree and built there, then both builds run
 // suites/bench/run.js in the same rounds.
 function bench() {
-  const base = std.getenv("TUXPO_BENCH_BASE") ?? "origin/main", dir = join(tmp, "bench-base");
+  const base = std.getenv("WIRCH_BENCH_BASE") ?? "origin/main", dir = join(tmp, "bench-base");
   // a base from before the move to output/ has its executables in binary/, and qjs for qjts
   const baseExe = () => [join(dir, "output", "bin", "qjts" + EXE), join(dir, "binary", "qjs" + EXE)].find(exists);
   const built = step("bench-build", null, () => {
@@ -176,7 +176,7 @@ const commit = capture(["git", "rev-parse", "HEAD"]), branch = capture(["git", "
 const dirty = capture(["git", "status", "--porcelain", "--untracked-files=no"]);
 const system = (WIN ? capture(["cmd", "/c", "ver"]) : capture(["uname", "-srm"])) || os.platform;
 const log = [
-  "Tuxpo test run",
+  "Wirch test run",
   `commit:  ${commit} (${branch})`,
   ...(dirty ? ["         with local changes"] : []),
   `system:  ${system}`,
