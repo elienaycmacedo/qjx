@@ -940,6 +940,8 @@ typedef enum JSFunctionKindEnum {
 
 #ifdef TUXPO_JIT
 #define JS_JIT_POLY_SHAPE ((JSShape *)1)
+#define JS_JIT_FB_FLOAT 1 /* two numbers, one of them a float */
+#define JS_JIT_FB_OTHER 2 /* any other values */
 #endif
 
 typedef struct JSFunctionBytecode {
@@ -1009,6 +1011,9 @@ typedef struct JSFunctionBytecode {
     JSShape **jit_shape; /* JS_JIT_POLY_SHAPE where it saw two shapes */
     JSShape **jit_held;
     int jit_held_count;
+    /* per arithmetic or comparison site, at the offset just past its opcode: what it saw
+       besides two small integers (JS_JIT_FB_) */
+    uint8_t *jit_fb;
 #endif
 } JSFunctionBytecode;
 

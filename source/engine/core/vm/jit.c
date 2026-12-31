@@ -770,6 +770,8 @@ static void js_jit_free_code(JSRuntime *rt, JSFunctionBytecode *b)
         js_free_rt(rt, b->jit_shape);
         b->jit_shape = NULL;
     }
+    js_free_rt(rt, b->jit_fb);
+    b->jit_fb = NULL;
     for (int i = 0; i < b->jit_held_count; i++)
         js_free_shape(rt, b->jit_held[i]);
     js_free_rt(rt, b->jit_held);
@@ -1321,6 +1323,30 @@ static void jit_global_probe(JSJitGen *g, int pc_after, JSAtom atom, bool write,
     G_EMIT(MIR_MOV, G_REG(t5), G_MEM(t4, offsetof(JSObject, prop)));
     G_EMIT(MIR_MUL, G_REG(t3), G_REG(t6), G_INT(sizeof(JSProperty)));
     G_EMIT(MIR_ADD, G_REG(t5), G_REG(t5), G_REG(t3));
+}
+
+static no_inline void js_jit_note_num(JSRuntime *rt, JSFunctionBytecode *b, const uint8_t *pc,
+                                      JSValueConst a, JSValueConst c)
+{
+    int ta = JS_VALUE_GET_TAG(a), tc = JS_VALUE_GET_TAG(c);
+    bool na = ta == JS_TAG_INT || JS_TAG_IS_FLOAT64(ta), nc = tc == JS_TAG_INT || JS_TAG_IS_FLOAT64(tc);
+    size_t off = pc - b->byte_code_buf;
+
+    if (!b->jit_fb) {
+        b->jit_fb = js_mallocz_rt(rt, b->byte_code_len + 1);
+        if (!b->jit_fb)
+            return;
+    }
+    if (off <= (size_t)b->byte_code_len)
+        b->jit_fb[off] |= na && nc ? JS_JIT_FB_FLOAT : JS_JIT_FB_OTHER;
+}
+
+/* the type feedback of the operator at pos: 0 where the interpreter saw only
+   small integers there, or never ran it */
+static int jit_fb(JSJitGen *g, int pos)
+{
+    JSFunctionBytecode *b = g->b;
+    return b->jit_fb ? b->jit_fb[pos + 1] : 0;
 }
 
 /* keeps a reference to a shape that the machine code compares with, for as long as
@@ -2253,7 +2279,10 @@ static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *
                 G_EMIT(MIR_JMP, G_LAB(test));
                 MIR_append_insn(g->c, g->func, numbers);
             }
-            jit_load_numbers(g, level - 2, t1, t2, generic);
+            if (jit_fb(g, pos) & JS_JIT_FB_FLOAT)
+                jit_load_numbers(g, level - 2, t1, t2, generic);
+            else
+                G_EMIT(MIR_JMP, G_LAB(generic));
             G_EMIT(dcode, G_REG(t1), G_REG(g->d1), G_REG(g->d2));
             G_EMIT(MIR_JMP, G_LAB(test));
             MIR_append_insn(g->c, g->func, generic);
@@ -2299,11 +2328,16 @@ static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *
         if (op == OP_add || op == OP_sub || op == OP_mul ||
             op == OP_lt || op == OP_lte || op == OP_gt || op == OP_gte ||
             op == OP_eq || op == OP_neq || op == OP_strict_eq || op == OP_strict_neq) {
-            /* two numbers, ints or floats: in doubles, as the interpreter does */
+            /* two numbers, ints or floats: in doubles, as the interpreter does; only
+               where the interpreter saw a float here (type feedback), since the
+               code is long and a site of small integers never needs it */
             MIR_label_t generic = jit_new_label(g);
             G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(level - 2));
             G_EMIT(MIR_MOV, G_REG(t2), G_SLOT(level - 1));
-            jit_load_numbers(g, level - 2, t1, t2, generic);
+            if (jit_fb(g, pos) & JS_JIT_FB_FLOAT)
+                jit_load_numbers(g, level - 2, t1, t2, generic);
+            else
+                G_EMIT(MIR_JMP, G_LAB(generic));
             if (op == OP_add || op == OP_sub || op == OP_mul) {
                 G_EMIT(op == OP_add ? MIR_DADD : op == OP_sub ? MIR_DSUB : MIR_DMUL, G_REG(g->d1), G_REG(g->d1), G_REG(g->d2));
                 jit_store_float(g, level - 2, g->d1);
