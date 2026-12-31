@@ -72,6 +72,9 @@ static JSJitState *js_jit_now; /* MIR's error handler gets no context */
 static int js_jit_debug; /* TUXPO_JIT_DEBUG: a line on stderr for each compile */
 static uint32_t js_jit_exits[256]; /* with TUXPO_JIT_DEBUG: where the machine code hands over, by opcode */
 
+static void js_jit_find_htmldda(void);
+static int js_jit_free_inline = 1; /* TUXPO_JIT_FREE=call frees through a call, to compare */
+
 static void js_jit_count_exit(const uint8_t *pc)
 {
     if (unlikely(js_jit_debug))
@@ -617,6 +620,8 @@ static void js_jit_free_rt(JSRuntime *rt)
 {
     JSJitState *j = rt->jit;
 
+    if (js_jit_debug)
+        fprintf(stderr, "jit: %llu frames set up\n", (unsigned long long)js_jit_frames);
     if (!j)
         return;
     if (js_jit_debug) {
@@ -674,6 +679,8 @@ static JSJitState *js_jit_state(JSRuntime *rt)
     j->mir = MIR_init();
     MIR_set_error_func(j->mir, js_jit_error);
     MIR_gen_init(j->mir);
+    js_jit_find_htmldda();
+    js_jit_free_inline = !(getenv("TUXPO_JIT_FREE") && !strcmp(getenv("TUXPO_JIT_FREE"), "call"));
     MIR_gen_set_optimize_level(j->mir, getenv("TUXPO_JIT_O") ? atoi(getenv("TUXPO_JIT_O")) : 1);
     MIR_load_external(j->mir, "js_jit_dup", (void *)js_jit_dup);
     MIR_load_external(j->mir, "js_jit_free", (void *)js_jit_free);
@@ -917,15 +924,21 @@ static void jit_call_free(JSJitGen *g, MIR_reg_t reg)
                                                      MIR_new_ref_op(g->c, g->j->import_free),
                                                      G_REG(g->ctx), G_REG(reg)));
 #else
-    MIR_op_t rc;
-    jit_rc_addr(g, reg);
-    rc = MIR_new_mem_op(g->c, MIR_T_I32, JIT_RC_DISP, g->t3, 0, 1);
-    G_EMIT(MIR_SUBS, rc, rc, G_INT(1));
-    G_EMIT(MIR_MOV, G_REG(g->t3), rc);
-    G_EMIT(MIR_BGTS, G_LAB(skip), G_REG(g->t3), G_INT(0));
-    MIR_append_insn(g->c, g->func, MIR_new_call_insn(g->c, 4, MIR_new_ref_op(g->c, g->j->proto_free),
-                                                     MIR_new_ref_op(g->c, g->j->import_free_zero),
-                                                     G_REG(g->ctx), G_REG(reg)));
+    if (js_jit_free_inline) {
+        MIR_op_t rc;
+        jit_rc_addr(g, reg);
+        rc = MIR_new_mem_op(g->c, MIR_T_I32, JIT_RC_DISP, g->t3, 0, 1);
+        G_EMIT(MIR_SUBS, rc, rc, G_INT(1));
+        G_EMIT(MIR_MOV, G_REG(g->t3), rc);
+        G_EMIT(MIR_BGTS, G_LAB(skip), G_REG(g->t3), G_INT(0));
+        MIR_append_insn(g->c, g->func, MIR_new_call_insn(g->c, 4, MIR_new_ref_op(g->c, g->j->proto_free),
+                                                         MIR_new_ref_op(g->c, g->j->import_free_zero),
+                                                         G_REG(g->ctx), G_REG(reg)));
+    } else {
+        MIR_append_insn(g->c, g->func, MIR_new_call_insn(g->c, 4, MIR_new_ref_op(g->c, g->j->proto_free),
+                                                         MIR_new_ref_op(g->c, g->j->import_free),
+                                                         G_REG(g->ctx), G_REG(reg)));
+    }
 #endif
     MIR_append_insn(g->c, g->func, skip);
 }
@@ -1051,6 +1064,9 @@ static void jit_load_numbers(JSJitGen *g, int k, MIR_reg_t a, MIR_reg_t b, MIR_l
 static void jit_ic_probe(JSJitGen *g, MIR_reg_t obj, int pc_after, JSAtom atom, bool write, MIR_label_t miss)
 {
     MIR_reg_t t3 = g->t3, t4 = g->t4, t5 = g->t5, t6 = g->t6;
+    /* a read whose object does not have the property goes on to the site's
+       prototype cache (find_own_property_ic with proto) */
+    MIR_label_t own_miss = write ? miss : MIR_new_label(g->c), found = MIR_new_label(g->c);
 
     /* an object */
     G_EMIT(MIR_URSH, G_REG(t3), G_REG(obj), G_INT(48));
@@ -1066,7 +1082,7 @@ static void jit_ic_probe(JSJitGen *g, MIR_reg_t obj, int pc_after, JSAtom atom, 
     G_EMIT(MIR_RSH, G_REG(t4), G_REG(t4), G_INT(16));
     G_EMIT(MIR_MOV, G_REG(t5), G_MEM(t4, offsetof(JSObject, shape)));
     G_EMIT(MIR_MOV, G_REG(t3), MIR_new_mem_op(g->c, MIR_T_I32, offsetof(JSShape, prop_count), t5, 0, 1));
-    G_EMIT(MIR_UBGE, G_LAB(miss), G_REG(t6), G_REG(t3));
+    G_EMIT(MIR_UBGE, G_LAB(own_miss), G_REG(t6), G_REG(t3));
     /* the shape's property: after the hash table of prop_hash_mask + 1 words */
     G_EMIT(MIR_MOV, G_REG(t3), MIR_new_mem_op(g->c, MIR_T_U32, offsetof(JSShape, prop_hash_mask), t5, 0, 1));
     G_EMIT(MIR_ADD, G_REG(t3), G_REG(t3), G_INT(1));
@@ -1076,7 +1092,8 @@ static void jit_ic_probe(JSJitGen *g, MIR_reg_t obj, int pc_after, JSAtom atom, 
     G_EMIT(MIR_LSH, G_REG(t3), G_REG(t6), G_INT(3)); /* sizeof(JSShapeProperty) == 8 */
     G_EMIT(MIR_ADD, G_REG(t5), G_REG(t5), G_REG(t3));
     G_EMIT(MIR_MOV, G_REG(t3), MIR_new_mem_op(g->c, MIR_T_U32, offsetof(JSShapeProperty, atom), t5, 0, 1));
-    G_EMIT(MIR_BNE, G_LAB(miss), G_REG(t3), G_UINT(atom));
+    G_EMIT(MIR_BNE, G_LAB(own_miss), G_REG(t3), G_UINT(atom));
+    MIR_append_insn(g->c, g->func, found);
     /* the flags: the high 6 bits of the first word */
     G_EMIT(MIR_MOV, G_REG(t3), MIR_new_mem_op(g->c, MIR_T_U32, 0, t5, 0, 1));
     G_EMIT(MIR_URSH, G_REG(t3), G_REG(t3), G_INT(26));
@@ -1091,6 +1108,60 @@ static void jit_ic_probe(JSJitGen *g, MIR_reg_t obj, int pc_after, JSAtom atom, 
     G_EMIT(MIR_MOV, G_REG(t5), G_MEM(t4, offsetof(JSObject, prop)));
     G_EMIT(MIR_MUL, G_REG(t3), G_REG(t6), G_INT(sizeof(JSProperty)));
     G_EMIT(MIR_ADD, G_REG(t5), G_REG(t5), G_REG(t3));
+    if (!write) {
+        MIR_label_t done = MIR_new_label(g->c), way[JS_PIC_WAYS], hit = MIR_new_label(g->c);
+        int w;
+        G_EMIT(MIR_JMP, G_LAB(done));
+        MIR_append_insn(g->c, g->func, own_miss);
+        /* the byte 255 marks a site with prototype entries: their index, 1 + the
+           first entry, is in the two bytes 4 before the end of the instruction */
+        G_EMIT(MIR_BNE, G_LAB(miss), G_REG(t6), G_INT(254));
+        G_EMIT(MIR_MOV, G_REG(t3), G_UINT((uintptr_t)g->b));
+        G_EMIT(MIR_MOV, G_REG(t3), G_MEM(t3, offsetof(JSFunctionBytecode, ic)));
+        G_EMIT(MIR_MOV, G_REG(t6), MIR_new_mem_op(g->c, MIR_T_U16, pc_after - 4, t3, 0, 1));
+        G_EMIT(MIR_SUB, G_REG(t6), G_REG(t6), G_INT(1));
+        G_EMIT(MIR_MOV, G_REG(t3), G_UINT((uintptr_t)g->b));
+        G_EMIT(MIR_MOV, G_REG(t5), MIR_new_mem_op(g->c, MIR_T_U32, offsetof(JSFunctionBytecode, pic_count), t3, 0, 1));
+        G_EMIT(MIR_UBGE, G_LAB(miss), G_REG(t6), G_REG(t5));
+        G_EMIT(MIR_MOV, G_REG(t3), G_MEM(t3, offsetof(JSFunctionBytecode, pic)));
+        G_EMIT(MIR_MUL, G_REG(t6), G_REG(t6), G_INT(sizeof(JSPropIC)));
+        G_EMIT(MIR_ADD, G_REG(t6), G_REG(t6), G_REG(t3)); /* the site's first entry */
+        /* the entry for the object's shape */
+        G_EMIT(MIR_MOV, G_REG(t5), G_MEM(t4, offsetof(JSObject, shape)));
+        for (w = 0; w < JS_PIC_WAYS; w++) {
+            way[w] = MIR_new_label(g->c);
+            G_EMIT(MIR_MOV, G_REG(t3), G_MEM(t6, w * sizeof(JSPropIC) + offsetof(JSPropIC, shape)));
+            G_EMIT(MIR_BEQ, G_LAB(way[w]), G_REG(t3), G_REG(t5));
+        }
+        G_EMIT(MIR_JMP, G_LAB(miss));
+        for (w = 0; w < JS_PIC_WAYS; w++) {
+            MIR_append_insn(g->c, g->func, way[w]);
+            if (w)
+                G_EMIT(MIR_ADD, G_REG(t6), G_REG(t6), G_INT(w * sizeof(JSPropIC)));
+            G_EMIT(MIR_JMP, G_LAB(hit));
+        }
+        MIR_append_insn(g->c, g->func, hit);
+        /* a read entry, recorded before any prototype changed */
+        G_EMIT(MIR_MOV, G_REG(t3), G_MEM(t6, offsetof(JSPropIC, to)));
+        G_EMIT(MIR_BNE, G_LAB(miss), G_REG(t3), G_INT(0));
+        G_EMIT(MIR_MOV, G_REG(t3), G_MEM(g->ctx, offsetof(JSContext, rt)));
+        G_EMIT(MIR_MOV, G_REG(t3), MIR_new_mem_op(g->c, MIR_T_U32, offsetof(JSRuntime, proto_epoch), t3, 0, 1));
+        G_EMIT(MIR_MOV, G_REG(t5), MIR_new_mem_op(g->c, MIR_T_U32, offsetof(JSPropIC, epoch), t6, 0, 1));
+        G_EMIT(MIR_BNE, G_LAB(miss), G_REG(t3), G_REG(t5));
+        /* the holder and the property's index in it: then as an own property */
+        G_EMIT(MIR_MOV, G_REG(t4), G_MEM(t6, offsetof(JSPropIC, holder)));
+        G_EMIT(MIR_MOV, G_REG(t6), MIR_new_mem_op(g->c, MIR_T_U32, offsetof(JSPropIC, idx), t6, 0, 1));
+        G_EMIT(MIR_MOV, G_REG(t5), G_MEM(t4, offsetof(JSObject, shape)));
+        G_EMIT(MIR_MOV, G_REG(t3), MIR_new_mem_op(g->c, MIR_T_U32, offsetof(JSShape, prop_hash_mask), t5, 0, 1));
+        G_EMIT(MIR_ADD, G_REG(t3), G_REG(t3), G_INT(1));
+        G_EMIT(MIR_LSH, G_REG(t3), G_REG(t3), G_INT(2));
+        G_EMIT(MIR_ADD, G_REG(t5), G_REG(t5), G_REG(t3));
+        G_EMIT(MIR_ADD, G_REG(t5), G_REG(t5), G_INT(offsetof(JSShape, hash_table)));
+        G_EMIT(MIR_LSH, G_REG(t3), G_REG(t6), G_INT(3));
+        G_EMIT(MIR_ADD, G_REG(t5), G_REG(t5), G_REG(t3));
+        G_EMIT(MIR_JMP, G_LAB(found));
+        MIR_append_insn(g->c, g->func, done);
+    }
 }
 
 /* the counter of the backward branches: when it runs out, the poll of the
@@ -1172,6 +1243,39 @@ static int jit_var_op(const uint8_t *p, int *idx, int *kind)
 
 /* a comparison of two small integers, as the condition of a MIR branch that is
    taken when the comparison is false; 0 if the opcode is not one */
+/* where JSObject keeps its is_HTMLDDA bit, found at start-up (a bit-field has no offsetof) */
+static int js_jit_htmldda_off = -1, js_jit_htmldda_mask;
+
+static void js_jit_find_htmldda(void)
+{
+    JSObject o;
+    const uint8_t *bytes = (const uint8_t *)&o;
+    size_t i;
+    memset(&o, 0, sizeof(o));
+    o.is_HTMLDDA = 1;
+    for (i = 0; i < sizeof(o); i++) {
+        if (bytes[i]) {
+            js_jit_htmldda_off = (int)i;
+            js_jit_htmldda_mask = bytes[i];
+            return;
+        }
+    }
+}
+
+/* to generic if the object in reg is an IsHTMLDDA object; tmp is clobbered */
+static void jit_if_htmldda(JSJitGen *g, MIR_reg_t reg, MIR_reg_t tmp, MIR_label_t generic)
+{
+    if (js_jit_htmldda_off < 0) {
+        G_EMIT(MIR_JMP, G_LAB(generic));
+        return;
+    }
+    G_EMIT(MIR_LSH, G_REG(tmp), G_REG(reg), G_INT(16));
+    G_EMIT(MIR_RSH, G_REG(tmp), G_REG(tmp), G_INT(16));
+    G_EMIT(MIR_MOV, G_REG(tmp), MIR_new_mem_op(g->c, MIR_T_U8, js_jit_htmldda_off, tmp, 0, 1));
+    G_EMIT(MIR_AND, G_REG(tmp), G_REG(tmp), G_INT(js_jit_htmldda_mask));
+    G_EMIT(MIR_BNE, G_LAB(generic), G_REG(tmp), G_INT(0));
+}
+
 /* ==, !=, === and !== between values whose answer is their identity: integers,
    booleans, null, undefined and objects (null == undefined too). The answer, 0 or
    1, in res (t5 or t6); any other pair, as ints against booleans or a float, to
@@ -1192,12 +1296,26 @@ static void jit_eq_simple(JSJitGen *g, int op, MIR_reg_t a, MIR_reg_t b, MIR_reg
     G_EMIT(MIR_AND, G_REG(res), G_REG(res), G_INT(0xffff));
     G_EMIT(MIR_UBGT, G_LAB(generic), G_REG(res), G_INT(4));
     if (loose) {
+        MIR_label_t a_not_nullish = MIR_new_label(g->c), both = MIR_new_label(g->c), unequal = MIR_new_label(g->c);
         G_EMIT(MIR_BEQ, G_LAB(same), G_REG(t3), G_REG(t4));
-        /* null and undefined, in either order; any other mix needs the conversions */
-        G_EMIT(MIR_SUB, G_REG(t3), G_REG(t3), G_INT(JS_TAG_NULL));
-        G_EMIT(MIR_UBGT, G_LAB(generic), G_REG(t3), G_INT(JS_TAG_UNDEFINED - JS_TAG_NULL));
-        G_EMIT(MIR_SUB, G_REG(t4), G_REG(t4), G_INT(JS_TAG_NULL));
-        G_EMIT(MIR_UBGT, G_LAB(generic), G_REG(t4), G_INT(JS_TAG_UNDEFINED - JS_TAG_NULL));
+        /* null and undefined, in either order, are equal; an object is not equal to
+           either, unless it is an IsHTMLDDA object; any other mix needs the conversions */
+        G_EMIT(MIR_SUB, G_REG(res), G_REG(t3), G_INT(JS_TAG_NULL));
+        G_EMIT(MIR_UBGT, G_LAB(a_not_nullish), G_REG(res), G_INT(JS_TAG_UNDEFINED - JS_TAG_NULL));
+        G_EMIT(MIR_SUB, G_REG(res), G_REG(t4), G_INT(JS_TAG_NULL));
+        G_EMIT(MIR_UBLE, G_LAB(both), G_REG(res), G_INT(JS_TAG_UNDEFINED - JS_TAG_NULL));
+        G_EMIT(MIR_BNE, G_LAB(generic), G_REG(t4), G_INT((uint16_t)JS_TAG_OBJECT));
+        jit_if_htmldda(g, b, res, generic);
+        G_EMIT(MIR_JMP, G_LAB(unequal));
+        MIR_append_insn(g->c, g->func, a_not_nullish);
+        G_EMIT(MIR_BNE, G_LAB(generic), G_REG(t3), G_INT((uint16_t)JS_TAG_OBJECT));
+        G_EMIT(MIR_SUB, G_REG(res), G_REG(t4), G_INT(JS_TAG_NULL));
+        G_EMIT(MIR_UBGT, G_LAB(generic), G_REG(res), G_INT(JS_TAG_UNDEFINED - JS_TAG_NULL));
+        jit_if_htmldda(g, a, res, generic);
+        MIR_append_insn(g->c, g->func, unequal);
+        G_EMIT(MIR_MOV, G_REG(res), G_INT(neg));
+        G_EMIT(MIR_JMP, G_LAB(done));
+        MIR_append_insn(g->c, g->func, both);
         G_EMIT(MIR_MOV, G_REG(res), G_INT(!neg));
         G_EMIT(MIR_JMP, G_LAB(done));
     }
