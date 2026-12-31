@@ -1156,6 +1156,33 @@ static void jit_call_free(JSJitGen *g, MIR_reg_t reg)
     MIR_append_insn(g->c, g->func, skip);
 }
 
+/* jumps to miss unless the value in obj is an array; its JSObject in t5 */
+static void jit_array_probe(JSJitGen *g, MIR_reg_t obj, MIR_label_t miss)
+{
+    G_EMIT(MIR_URSH, G_REG(g->t3), G_REG(obj), G_INT(48));
+    G_EMIT(MIR_BNE, G_LAB(miss), G_REG(g->t3), G_INT((uint16_t)JS_TAG_OBJECT));
+    G_EMIT(MIR_LSH, G_REG(g->t5), G_REG(obj), G_INT(16));
+    G_EMIT(MIR_RSH, G_REG(g->t5), G_REG(g->t5), G_INT(16));
+    G_EMIT(MIR_MOV, G_REG(g->t3),
+           MIR_new_mem_op(g->c, MIR_T_U16, offsetof(JSObject, class_id), g->t5, 0, 1));
+    G_EMIT(MIR_BNE, G_LAB(miss), G_REG(g->t3), G_INT(JS_CLASS_ARRAY));
+}
+
+/* jumps to miss unless obj is an array and idx a small integer below its count,
+   which are the elements in u.array.u.values (as the interpreter takes them);
+   the address of those values in t5 */
+static void jit_element_probe(JSJitGen *g, MIR_reg_t obj, MIR_reg_t idx, MIR_label_t miss)
+{
+    G_EMIT(MIR_URSH, G_REG(g->t3), G_REG(idx), G_INT(32));
+    G_EMIT(MIR_BNE, G_LAB(miss), G_REG(g->t3), G_INT(0));
+    jit_array_probe(g, obj, miss);
+    G_EMIT(MIR_MOV, G_REG(g->t3),
+           MIR_new_mem_op(g->c, MIR_T_U32, offsetof(JSObject, u.array.count), g->t5, 0, 1));
+    /* idx holds the int32 as an unsigned 32-bit number: a negative one is above any count */
+    G_EMIT(MIR_UBGE, G_LAB(miss), G_REG(idx), G_REG(g->t3));
+    G_EMIT(MIR_MOV, G_REG(g->t5), G_MEM(g->t5, offsetof(JSObject, u.array.u.values)));
+}
+
 /* bails out at pos unless both values are small integers */
 static void jit_need_ints(JSJitGen *g, MIR_reg_t a, MIR_reg_t b2, MIR_label_t bail)
 {
@@ -2198,9 +2225,63 @@ static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *
     case OP_div: case OP_mod: case OP_pow: case OP_shr:
     case OP_neg: case OP_plus: case OP_not: case OP_lnot:
     case OP_instanceof: case OP_typeof:
-    case OP_object: case OP_get_length: case OP_get_array_el: case OP_put_array_el:
+    case OP_object:
         jit_helper(g, JIT_H_GENERIC, level, next, 1, G_INT(op), G_INT(0));
         break;
+    case OP_get_length: {
+        /* an array: its length is its first property */
+        MIR_label_t miss = jit_new_label(g), out = jit_new_label(g);
+        G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(level - 1));
+        jit_array_probe(g, t1, miss);
+        G_EMIT(MIR_MOV, G_REG(g->t5), G_MEM(g->t5, offsetof(JSObject, prop)));
+        G_EMIT(MIR_MOV, G_REG(g->t6), G_MEM(g->t5, offsetof(JSProperty, u.value)));
+        jit_call_dup(g, g->t6);
+        G_EMIT(MIR_MOV, G_SLOT(level - 1), G_REG(g->t6));
+        jit_free_slot(g, t1, level - 1);
+        G_EMIT(MIR_JMP, G_LAB(out));
+        MIR_append_insn(g->c, g->func, miss);
+        jit_helper(g, JIT_H_GENERIC, level, next, 1, G_INT(op), G_INT(0));
+        MIR_append_insn(g->c, g->func, out);
+        break;
+    }
+    case OP_get_array_el: {
+        /* an element of an array, at a small integer below its count */
+        MIR_label_t miss = jit_new_label(g), out = jit_new_label(g);
+        G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(level - 2));
+        G_EMIT(MIR_MOV, G_REG(t2), G_SLOT(level - 1));
+        jit_element_probe(g, t1, t2, miss);
+        G_EMIT(MIR_MOV, G_REG(g->t6), MIR_new_mem_op(g->c, MIR_T_I64, 0, g->t5, t2, sizeof(JSValue)));
+        jit_call_dup(g, g->t6);
+        G_EMIT(MIR_MOV, G_SLOT(level - 2), G_REG(g->t6));
+        jit_free_slot(g, t1, level - 2);
+        G_EMIT(MIR_JMP, G_LAB(out));
+        MIR_append_insn(g->c, g->func, miss);
+        jit_helper(g, JIT_H_GENERIC, level, next, 1, G_INT(op), G_INT(0));
+        MIR_append_insn(g->c, g->func, out);
+        break;
+    }
+    case OP_put_array_el: {
+        MIR_label_t miss = jit_new_label(g), out = jit_new_label(g);
+        MIR_op_t el;
+        G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(level - 3));
+        G_EMIT(MIR_MOV, G_REG(t2), G_SLOT(level - 2));
+        jit_element_probe(g, t1, t2, miss);
+        el = MIR_new_mem_op(g->c, MIR_T_I64, 0, g->t5, t2, sizeof(JSValue));
+        G_EMIT(MIR_MOV, G_REG(t2), el);
+        G_EMIT(MIR_MOV, G_REG(g->t6), G_SLOT(level - 1));
+        if (g->kind[level - 1] & JK_BORROWED)
+            jit_call_dup(g, g->t6);
+        /* the element's address again: t2 now holds the old value */
+        G_EMIT(MIR_MOV, G_REG(g->t4), G_SLOT(level - 2));
+        G_EMIT(MIR_MOV, MIR_new_mem_op(g->c, MIR_T_I64, 0, g->t5, g->t4, sizeof(JSValue)), G_REG(g->t6));
+        jit_call_free(g, t2);
+        jit_free_slot(g, t1, level - 3);
+        G_EMIT(MIR_JMP, G_LAB(out));
+        MIR_append_insn(g->c, g->func, miss);
+        jit_helper(g, JIT_H_GENERIC, level, next, 1, G_INT(op), G_INT(0));
+        MIR_append_insn(g->c, g->func, out);
+        break;
+    }
     case OP_special_object:
         if (p[1] > OP_SPECIAL_OBJECT_HOME_OBJECT && p[1] != OP_SPECIAL_OBJECT_MAPPED_ARGUMENTS)
             goto bail_now;
