@@ -1011,6 +1011,10 @@ typedef struct JSFunctionBytecode {
     uint8_t ctor_prop_room;
 #ifdef TUXPO_JIT
     uint16_t jit_calls; /* calls so far, until the JIT compiles it */
+    /* feedback that changed after the code was compiled (a new shape at a site, a
+       float where only integers were seen), and the compiles after the first: past
+       JS_JIT_RECOMPILE_CHANGES the code is made again, at most JS_JIT_RECOMPILES times */
+    uint8_t jit_changes, jit_recompiles;
     void *jit; /* its JSJitCode, (void *)1 if it cannot be compiled, or NULL */
     /* type feedback for the JIT, only while it is on: per site of an own-property inline
        cache (at the offset of its cache byte), the hashed shape of the object that last

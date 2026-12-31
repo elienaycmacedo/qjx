@@ -77,7 +77,11 @@ typedef struct JSJitCode {
     uint32_t *entry_pc; /* the offset of each entry; entry 0 is the start */
     uint16_t *entry_level; /* the depth of the stack there */
     JSJitArena *arena;
+    struct JSJitCode *older; /* code that this one replaced, which may still be running */
 } JSJitCode;
+
+#define JS_JIT_RECOMPILE_CHANGES 2
+#define JS_JIT_RECOMPILES 3
 
 typedef struct JSJitState {
     JSJitArena *cur; /* where the next function goes */
@@ -514,6 +518,16 @@ static int64_t js_jit_op_generic(JSContext *ctx, JSInterpFrame *f, JSValue *sp, 
 
     if (unlikely(js_jit_debug))
         js_jit_generic[op & 255]++;
+    /* the machine code goes on teaching the feedback what its fast paths miss */
+    switch (op) {
+    case OP_add: case OP_sub: case OP_mul: case OP_div:
+    case OP_lt: case OP_lte: case OP_gt: case OP_gte:
+    case OP_eq: case OP_neq: case OP_strict_eq: case OP_strict_neq:
+        js_jit_note_num(ctx->rt, b, pc, sp[-2], sp[-1]);
+        break;
+    default:
+        break;
+    }
     switch (op) {
     case OP_add:
         sf->cur_pc = pc;
@@ -922,11 +936,25 @@ static void js_jit_free_rt(JSRuntime *rt)
 #endif
 }
 
+static void js_jit_free_one(JSRuntime *rt, JSJitCode *c);
+static void js_jit_free_feedback(JSRuntime *rt, JSFunctionBytecode *b);
+
 static void js_jit_free_code(JSRuntime *rt, JSFunctionBytecode *b)
 {
     JSJitCode *c = b->jit;
 
-    if (c && c != (void *)1) {
+    while (c && c != (void *)1) {
+        JSJitCode *older = c->older;
+        js_jit_free_one(rt, c);
+        c = older;
+    }
+    b->jit = NULL;
+    js_jit_free_feedback(rt, b);
+}
+
+static void js_jit_free_one(JSRuntime *rt, JSJitCode *c)
+{
+    {
         JSJitArena *a = c->arena;
         JSJitState *j = rt->jit;
         js_free_rt(rt, c->entry_pc);
@@ -944,7 +972,10 @@ static void js_jit_free_code(JSRuntime *rt, JSFunctionBytecode *b)
             }
         }
     }
-    b->jit = NULL;
+}
+
+static void js_jit_free_feedback(JSRuntime *rt, JSFunctionBytecode *b)
+{
     if (b->jit_shape) {
         for (int i = 0; i <= b->byte_code_len; i++) {
             JSShape *sh = b->jit_shape[i];
@@ -1623,8 +1654,13 @@ static no_inline void js_jit_note_num(JSRuntime *rt, JSFunctionBytecode *b, cons
         if (!b->jit_fb)
             return;
     }
-    if (off <= (size_t)b->byte_code_len)
-        b->jit_fb[off] |= na && nc ? JS_JIT_FB_FLOAT : JS_JIT_FB_OTHER;
+    if (off <= (size_t)b->byte_code_len) {
+        int bit = na && nc ? JS_JIT_FB_FLOAT : JS_JIT_FB_OTHER;
+        /* a float where the code has no float path: worth a new compile */
+        if (bit == JS_JIT_FB_FLOAT && !(b->jit_fb[off] & bit) && (uintptr_t)b->jit > 1 && b->jit_changes < 255)
+            b->jit_changes++;
+        b->jit_fb[off] |= bit;
+    }
 }
 
 /* the type feedback of the operator at pos: 0 where the interpreter saw only
@@ -3351,8 +3387,28 @@ static JSJitCode *js_jit_get(JSContext *ctx, JSFunctionBytecode *b)
 
     if (c == (void *)1)
         return NULL;
-    if (c)
-        return c;
+    if (c) {
+        if (likely(b->jit_changes < JS_JIT_RECOMPILE_CHANGES || b->jit_recompiles >= JS_JIT_RECOMPILES))
+            return c;
+        /* the feedback changed under the code: a new compile, with the old code kept
+           until the function goes, since a call may still be running in it */
+        {
+            JSJitCode *nc;
+            b->jit_changes = 0;
+            b->jit_recompiles++;
+            b->jit = NULL;
+            nc = js_jit_compile(ctx, b);
+            if (!nc) {
+                b->jit = c;
+                return c;
+            }
+            nc->older = c;
+            b->jit = nc;
+            if (js_jit_debug)
+                fprintf(stderr, "jit: %s recompiled (%d)\n", JS_AtomGetStr(ctx, (char[64]){0}, 64, b->func_name), b->jit_recompiles);
+            return nc;
+        }
+    }
     if (!js_jit_eligible(b)) {
         b->jit = (void *)1;
         return NULL;
@@ -3390,6 +3446,8 @@ static uint8_t *js_jit_call(JSContext *ctx, JSInterpFrame *f, JSValue *var_buf)
            script or an eval only when it is hot, at a loop: it runs once */
         if ((ctx->rt->jit_mode == 1 || b->func_name == JS_ATOM__eval_) && ++b->jit_calls < JS_JIT_CALLS)
             return NULL;
+        c = js_jit_get(ctx, b);
+    } else if (unlikely(b->jit_changes >= JS_JIT_RECOMPILE_CHANGES)) {
         c = js_jit_get(ctx, b);
     }
     if (!c || c == (void *)1)

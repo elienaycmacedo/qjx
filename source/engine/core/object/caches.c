@@ -79,6 +79,8 @@ static void js_jit_note_shape(JSRuntime *rt, JSFunctionBytecode *b, size_t off, 
     JSJitShapeSet *set;
     int i;
 
+    if (cur != JS_JIT_POLY_SHAPE && cur != sh && (uintptr_t)b->jit > 1 && b->jit_changes < 255)
+        b->jit_changes++;
     if (!cur) {
         b->jit_shape[off] = js_dup_shape(sh);
     } else if (cur == JS_JIT_POLY_SHAPE || cur == sh) {
