@@ -445,6 +445,60 @@ jsop_ic_probe(JSContext *ctx, JSFunctionBytecode *b, const uint8_t *pc,
 
 static __attribute__((noinline)) JS_OP_FN(jsop_put_field_full);
 
+/* put_field, get_field and get_field2 when the property is not a plain data
+   property or the value is not an object: the generic path, with no probe */
+static __attribute__((noinline)) JS_OP_FN(jsop_put_field_slow)
+{
+    JSFunctionBytecode *b = f->b;
+    JSAtom atom = get_u32(pc);
+    JSValue obj = sp[-2];
+    int ret;
+
+    pc += 4;
+    f->sf->cur_pc = pc;
+    if (JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT &&
+        JS_VALUE_GET_OBJ(obj)->class_id == JS_CLASS_OBJECT)
+        ret = put_field_slow(ctx, b, pc, obj, atom, sp[-1]);
+    else
+        ret = JS_SetPropertyInternal2(ctx, obj, atom, sp[-1], obj,
+                                      JS_PROP_THROW_STRICT);
+    jsop_free(ctx, obj);
+    sp -= 2;
+    if (unlikely(ret < 0))
+        JS_THROW();
+    BREAK;
+}
+
+static __attribute__((noinline)) JS_OP_FN(jsop_get_field_slow)
+{
+    JSAtom atom = get_u32(pc);
+    JSValue val;
+
+    pc += 4;
+    f->sf->cur_pc = pc;
+    val = JS_GetPropertyInternal(ctx, sp[-1], atom, sp[-1], false);
+    if (unlikely(JS_IsException(val)))
+        JS_THROW();
+    jsop_free(ctx, sp[-1]);
+    sp[-1] = val;
+    BREAK;
+}
+
+static __attribute__((noinline)) JS_OP_FN(jsop_get_field2_slow)
+{
+    JSAtom atom = get_u32(pc);
+    JSValue val;
+
+    pc += 4;
+    f->sf->cur_pc = pc;
+    val = JS_GetPropertyInternal(ctx, sp[-1], atom, sp[-1], false);
+    if (unlikely(JS_IsException(val)))
+        JS_THROW();
+    *sp++ = val;
+    BREAK;
+}
+
+
 /* put_field when the site's cache has the addition for the object's shape */
 static __attribute__((noinline)) JS_OP_FN(jsop_put_field_add)
 {
@@ -2069,7 +2123,7 @@ static JS_OP_FN(jsop_get_var_undef)
     JS_FULL(jsop_get_var_undef);
 }
 
-static JS_OP_FN(jsop_put_var)
+static __attribute__((noinline)) JS_OP_FN(jsop_put_var_full)
 {
     JSRuntime *rt = ctx->rt;
     JSContext *caller_ctx = f->caller_ctx;
@@ -2106,8 +2160,38 @@ static JS_OP_FN(jsop_put_var)
             sp--;
             if (unlikely(ret < 0))
                 JS_THROW();
+            if (opcode == OP_put_var)
+                get_global_var_ic_record(ctx, b, pc, atom);
         }
         BREAK;
+}
+
+static JS_OP_FN(jsop_put_var)
+{
+    /* a plain write to a writable data property of the global object that no
+       lexical variable hides, at a site whose cache knows its slot */
+    JSFunctionBytecode *b = f->b;
+
+    if (likely(b->ic && pc[-1] == OP_put_var && ctx->rt->lhs_frame != f->sf)) {
+        unsigned g = b->ic[pc + 4 - b->byte_code_buf];
+        JSAtom atom = get_u32(pc);
+        JSObject *p = JS_VALUE_GET_OBJ(ctx->global_obj);
+        JSShape *sh = p->shape;
+        JSObject *lex = JS_VALUE_GET_OBJ(ctx->global_var_obj);
+        JSProperty *pr;
+        if (g - 1 < (unsigned)sh->prop_count) {
+            JSShapeProperty *prs = &get_shape_prop(sh)[g - 1];
+            if (prs->atom == atom &&
+                (prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE | JS_PROP_LENGTH)) == JS_PROP_WRITABLE &&
+                (lex->shape->prop_count == 0 || !find_own_property(&pr, lex, atom))) {
+                jsop_set_value(ctx, &p->prop[g - 1].u.value, sp[-1]);
+                sp--;
+                pc += 4;
+                BREAK;
+            }
+        }
+    }
+    JS_FULL(jsop_put_var);
 }
 
 static JS_OP_FN(jsop_check_define_var)
@@ -4955,6 +5039,10 @@ static JS_OP_FN(jsop_get_field)
             pc += 4;
             BREAK;
         }
+        if (prs)
+            __attribute__((musttail)) return jsop_get_field_slow(ctx, sp, pc, f, var_buf);
+    } else {
+        __attribute__((musttail)) return jsop_get_field_slow(ctx, sp, pc, f, var_buf);
     }
     JS_FULL(jsop_get_field);
 }
@@ -5105,6 +5193,10 @@ static JS_OP_FN(jsop_get_field2)
             pc += 4;
             BREAK;
         }
+        if (prs)
+            __attribute__((musttail)) return jsop_get_field2_slow(ctx, sp, pc, f, var_buf);
+    } else {
+        __attribute__((musttail)) return jsop_get_field2_slow(ctx, sp, pc, f, var_buf);
     }
     JS_FULL(jsop_get_field2);
 }
@@ -5201,7 +5293,9 @@ static JS_OP_FN(jsop_put_field)
             pc += 4;
             BREAK;
         }
-        if (!prs) {
+        if (prs)
+            __attribute__((musttail)) return jsop_put_field_slow(ctx, sp, pc, f, var_buf);
+        {
             /* a cached addition: the shape matches the one the site saw, so the
                property is not there and the prototypes have no setter for it */
             JSFunctionBytecode *b = f->b;
@@ -5213,6 +5307,8 @@ static JS_OP_FN(jsop_put_field)
                 p->class_id == JS_CLASS_OBJECT)
                 __attribute__((musttail)) return jsop_put_field_add(ctx, sp, pc, f, var_buf);
         }
+    } else {
+        __attribute__((musttail)) return jsop_put_field_slow(ctx, sp, pc, f, var_buf);
     }
     JS_FULL(jsop_put_field);
 }
@@ -6164,7 +6260,7 @@ static JS_OP_FN(jsop_add)
         BREAK;
 }
 
-static JS_OP_FN(jsop_add_loc)
+static __attribute__((noinline)) JS_OP_FN(jsop_add_loc_full)
 {
     JSRuntime *rt = ctx->rt;
     JSContext *caller_ctx = f->caller_ctx;
@@ -6244,6 +6340,22 @@ static JS_OP_FN(jsop_add_loc)
             }
         }
         BREAK;
+}
+
+static JS_OP_FN(jsop_add_loc)
+{
+    JSValue *pv = &var_buf[*pc];
+
+    if (likely(JS_VALUE_IS_BOTH_INT(*pv, sp[-1]))) {
+        int64_t r = (int64_t)JS_VALUE_GET_INT(*pv) + JS_VALUE_GET_INT(sp[-1]);
+        if (likely((int)r == r)) {
+            *pv = js_int32(r);
+            sp--;
+            pc += 1;
+            BREAK;
+        }
+    }
+    JS_FULL(jsop_add_loc);
 }
 
 static JS_OP_FN(jsop_plus)
@@ -6333,7 +6445,7 @@ static JS_OP_FN(jsop_neg)
         BREAK;
 }
 
-static JS_OP_FN(jsop_inc)
+static __attribute__((noinline)) JS_OP_FN(jsop_inc_full)
 {
     JSRuntime *rt = ctx->rt;
     JSContext *caller_ctx = f->caller_ctx;
@@ -6372,7 +6484,18 @@ static JS_OP_FN(jsop_inc)
         BREAK;
 }
 
-static JS_OP_FN(jsop_dec)
+static JS_OP_FN(jsop_inc)
+{
+    JSValue op1 = sp[-1];
+
+    if (likely(JS_VALUE_GET_TAG(op1) == JS_TAG_INT && JS_VALUE_GET_INT(op1) != INT32_MAX)) {
+        sp[-1] = js_int32(JS_VALUE_GET_INT(op1) + 1);
+        BREAK;
+    }
+    JS_FULL(jsop_inc);
+}
+
+static __attribute__((noinline)) JS_OP_FN(jsop_dec_full)
 {
     JSRuntime *rt = ctx->rt;
     JSContext *caller_ctx = f->caller_ctx;
@@ -6411,7 +6534,18 @@ static JS_OP_FN(jsop_dec)
         BREAK;
 }
 
-static JS_OP_FN(jsop_post_inc)
+static JS_OP_FN(jsop_dec)
+{
+    JSValue op1 = sp[-1];
+
+    if (likely(JS_VALUE_GET_TAG(op1) == JS_TAG_INT && JS_VALUE_GET_INT(op1) != INT32_MIN)) {
+        sp[-1] = js_int32(JS_VALUE_GET_INT(op1) - 1);
+        BREAK;
+    }
+    JS_FULL(jsop_dec);
+}
+
+static __attribute__((noinline)) JS_OP_FN(jsop_post_inc_full)
 {
     JSRuntime *rt = ctx->rt;
     JSContext *caller_ctx = f->caller_ctx;
@@ -6451,7 +6585,19 @@ static JS_OP_FN(jsop_post_inc)
         BREAK;
 }
 
-static JS_OP_FN(jsop_post_dec)
+static JS_OP_FN(jsop_post_inc)
+{
+    JSValue op1 = sp[-1];
+
+    if (likely(JS_VALUE_GET_TAG(op1) == JS_TAG_INT && JS_VALUE_GET_INT(op1) != INT32_MAX)) {
+        sp[0] = js_int32(JS_VALUE_GET_INT(op1) + 1);
+        sp++;
+        BREAK;
+    }
+    JS_FULL(jsop_post_inc);
+}
+
+static __attribute__((noinline)) JS_OP_FN(jsop_post_dec_full)
 {
     JSRuntime *rt = ctx->rt;
     JSContext *caller_ctx = f->caller_ctx;
@@ -6491,7 +6637,19 @@ static JS_OP_FN(jsop_post_dec)
         BREAK;
 }
 
-static JS_OP_FN(jsop_inc_loc)
+static JS_OP_FN(jsop_post_dec)
+{
+    JSValue op1 = sp[-1];
+
+    if (likely(JS_VALUE_GET_TAG(op1) == JS_TAG_INT && JS_VALUE_GET_INT(op1) != INT32_MIN)) {
+        sp[0] = js_int32(JS_VALUE_GET_INT(op1) - 1);
+        sp++;
+        BREAK;
+    }
+    JS_FULL(jsop_post_dec);
+}
+
+static __attribute__((noinline)) JS_OP_FN(jsop_inc_loc_full)
 {
     JSRuntime *rt = ctx->rt;
     JSContext *caller_ctx = f->caller_ctx;
@@ -6538,7 +6696,19 @@ static JS_OP_FN(jsop_inc_loc)
         BREAK;
 }
 
-static JS_OP_FN(jsop_dec_loc)
+static JS_OP_FN(jsop_inc_loc)
+{
+    JSValue op1 = var_buf[*pc];
+
+    if (likely(JS_VALUE_GET_TAG(op1) == JS_TAG_INT && JS_VALUE_GET_INT(op1) != INT32_MAX)) {
+        var_buf[*pc] = js_int32(JS_VALUE_GET_INT(op1) + 1);
+        pc += 1;
+        BREAK;
+    }
+    JS_FULL(jsop_inc_loc);
+}
+
+static __attribute__((noinline)) JS_OP_FN(jsop_dec_loc_full)
 {
     JSRuntime *rt = ctx->rt;
     JSContext *caller_ctx = f->caller_ctx;
@@ -6583,6 +6753,18 @@ static JS_OP_FN(jsop_dec_loc)
             }
         }
         BREAK;
+}
+
+static JS_OP_FN(jsop_dec_loc)
+{
+    JSValue op1 = var_buf[*pc];
+
+    if (likely(JS_VALUE_GET_TAG(op1) == JS_TAG_INT && JS_VALUE_GET_INT(op1) != INT32_MIN)) {
+        var_buf[*pc] = js_int32(JS_VALUE_GET_INT(op1) - 1);
+        pc += 1;
+        BREAK;
+    }
+    JS_FULL(jsop_dec_loc);
 }
 
 static JS_OP_FN(jsop_not)
