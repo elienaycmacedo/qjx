@@ -104,6 +104,9 @@ static void js_jit_free_zero(JSContext *ctx, JSValue v)
     js_free_value_rt(ctx->rt, v);
 }
 
+/* where the machine code goes on with a return after a tail call */
+static const uint8_t js_jit_return_op = OP_return;
+
 /* the interrupt poll of the backward branches: -1 with an exception pending */
 static int64_t js_jit_poll(JSContext *ctx)
 {
@@ -1227,6 +1230,26 @@ static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *
     case OP_call_method:
         jit_helper(g, JIT_H_CALL, level, next, 2, G_INT(get_u16(p + 1)), G_INT(1));
         break;
+    case OP_tail_call:
+    case OP_tail_call_method: {
+        /* a call, then return: the interpreter's tail call when the stack is deep */
+        int argc = get_u16(p + 1), method = op == OP_tail_call_method;
+        if (g->b->is_strict_mode) {
+            MIR_label_t ok = MIR_new_label(g->c);
+            G_EMIT(MIR_MOV, G_REG(g->t3), G_MEM(g->f, offsetof(JSInterpFrame, local_buf)));
+            G_EMIT(MIR_MOV, G_REG(g->t4), G_MEM(g->ctx, offsetof(JSContext, rt)));
+            G_EMIT(MIR_MOV, G_REG(g->t4), G_MEM(g->t4, offsetof(JSRuntime, tail_limit)));
+            G_EMIT(MIR_UBGE, G_LAB(ok), G_REG(g->t3), G_REG(g->t4));
+            jit_bail(g, pos, level);
+            MIR_append_insn(g->c, g->func, ok);
+        }
+        jit_helper(g, JIT_H_CALL, level, next, 2, G_INT(argc), G_INT(method));
+        G_EMIT(MIR_ADD, G_REG(g->t4), G_REG(g->stack),
+               G_INT((int64_t)(level - argc - method) * sizeof(JSValue)));
+        G_EMIT(MIR_MOV, G_MEM(g->f, offsetof(JSInterpFrame, jit_sp)), G_REG(g->t4));
+        MIR_append_insn(g->c, g->func, MIR_new_ret_insn(g->c, 1, G_UINT((uintptr_t)&js_jit_return_op)));
+        break;
+    }
     case OP_get_field:
     case OP_get_field2: {
         MIR_label_t miss = MIR_new_label(g->c), out = MIR_new_label(g->c);
@@ -1758,6 +1781,8 @@ static JSJitCode *js_jit_compile(JSContext *ctx, JSFunctionBytecode *b)
         MIR_op_t *ops = js_malloc_rt(rt, sizeof(MIR_op_t) * (n_entries + 1));
         if (!ops)
             goto fail;
+        /* entry 0, the call, without the indirect jump */
+        G_EMIT(MIR_BEQ, G_LAB(labels[code->entry_pc[0]]), G_REG(g->entry), G_INT(0));
         ops[0] = G_REG(g->entry);
         for (i = 0; i < n_entries; i++)
             ops[i + 1] = G_LAB(labels[code->entry_pc[i]]);
@@ -1819,10 +1844,23 @@ static JSJitCode *js_jit_get(JSContext *ctx, JSFunctionBytecode *b)
         b->jit = (void *)1;
         return NULL;
     }
+    if (js_jit_debug) {
+        /* TUXPO_JIT_ONLY=name compiles only the functions of that name, to find the one that loses */
+        /* or TUXPO_JIT_ONLY=#n only the n-th function that comes to be compiled, counting from 0 */
+        static int count;
+        const char *only = getenv("TUXPO_JIT_ONLY");
+        char buf[64];
+        int n = count++;
+        if (only && (only[0] == '#' ? atoi(only + 1) != n
+                                    : strcmp(only, JS_AtomGetStr(ctx, buf, sizeof(buf), b->func_name)) != 0)) {
+            b->jit = (void *)1;
+            return NULL;
+        }
+    }
     c = js_jit_compile(ctx, b);
     b->jit = c ? (void *)c : (void *)1;
     if (js_jit_debug)
-        fprintf(stderr, "jit: %s len=%d %s %s\n", JS_AtomGetStr(ctx, (char[64]){0}, 64, b->func_name), b->byte_code_len,
+        fprintf(stderr, "jit: %s line=%d len=%d %s %s\n", JS_AtomGetStr(ctx, (char[64]){0}, 64, b->func_name), b->line_num, b->byte_code_len,
                 c ? "compiled" : "failed", c ? "" : ((JSJitState *)ctx->rt->jit ? ((JSJitState *)ctx->rt->jit)->message : "no state"));
     return c;
 }

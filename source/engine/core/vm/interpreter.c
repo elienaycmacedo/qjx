@@ -237,6 +237,7 @@ static JS_OP_FN(js_op_step);
 static const JSOpHandler js_op_table[256];
 #ifdef TUXPO_JIT
 static uint8_t *js_jit_call(JSContext *ctx, JSInterpFrame *f, JSValue *var_buf);
+static no_inline JSValue js_op_finish(JSContext *ctx, JSValue *sp, JSInterpFrame *f, JSValue ret_val);
 static JS_OP_FN(jsop_jit_osr);
 #endif
 
@@ -391,6 +392,10 @@ static JSValue js_call_frame(JSContext *caller_ctx, JSValueConst func_obj,
         if (jit_pc) {
             if (unlikely(fr.throwing))
                 return js_op_step(ctx, fr.jit_sp, jit_pc, &fr, var_buf);
+            if (likely(*jit_pc == OP_return))
+                return js_op_finish(ctx, fr.jit_sp - 1, &fr, fr.jit_sp[-1]);
+            if (*jit_pc == OP_return_undef)
+                return js_op_finish(ctx, fr.jit_sp, &fr, JS_UNDEFINED);
             return js_op_table[*jit_pc](ctx, fr.jit_sp, jit_pc + 1, &fr, var_buf);
         }
     }
