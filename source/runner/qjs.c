@@ -1889,7 +1889,7 @@ done:
     /* the process ends here: the system takes the memory back at once, where freeing the
        runtime object by object (and its last GC) was a third of the time of a short run.
        -d, -T and WIRCH_FREE_AT_EXIT keep the full teardown, which finds leaks */
-    if (!dump_memory && !trace_memory && !empty_run && !getenv("WIRCH_FREE_AT_EXIT")) {
+    if (!dump_memory && !trace_memory && !getenv("WIRCH_FREE_AT_EXIT")) {
         fflush(stdout);
         fflush(stderr);
         return 0;
