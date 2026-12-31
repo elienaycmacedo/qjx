@@ -384,6 +384,93 @@ static JSValue js_call_frame(JSContext *caller_ctx, JSValueConst func_obj,
 /* an exception in a handler: js_op_step unwinds to the nearest catch, or returns */
 #define JS_THROW() do { f->throwing = true; __attribute__((musttail)) return js_op_step(ctx, sp, pc, f, var_buf); } while (0)
 
+/* the handlers free values through these: the call to the slow path keeps
+   every register, so a handler that frees a value on its fast path does not
+   have to save the interpreter state around the call */
+static void __attribute__((noinline, preserve_most)) jsop_free_slow(JSRuntime *rt, JSValue v)
+{
+    js_free_value_rt(rt, v);
+}
+
+static inline __attribute__((always_inline)) void jsop_free(JSContext *ctx, JSValue v)
+{
+    if (JS_VALUE_HAS_REF_COUNT(v)) {
+        void *p = JS_VALUE_GET_PTR(v);
+        if (unlikely(JS_REF_COUNT_DEC(p) <= 0))
+            jsop_free_slow(ctx->rt, v);
+    }
+}
+
+static inline __attribute__((always_inline)) void jsop_set_value(JSContext *ctx, JSValue *pval, JSValue new_val)
+{
+    JSValue old_val = *pval;
+    *pval = new_val;
+    jsop_free(ctx, old_val);
+}
+
+/* the inline cache probe of the fast handlers: a hit in the site's own slot,
+   or, for reads, in its prototype cache; never a lookup */
+static inline __attribute__((always_inline)) JSShapeProperty *
+jsop_ic_probe(JSContext *ctx, JSFunctionBytecode *b, const uint8_t *pc,
+              JSProperty **ppr, JSObject *p, JSAtom atom, bool proto)
+{
+    JSShape *sh = p->shape;
+    size_t off = pc - b->byte_code_buf;
+    unsigned g;
+
+    if (unlikely(!b->ic))
+        return NULL;
+    g = b->ic[off];
+    if (likely(g - 1 < (unsigned)sh->prop_count)) {
+        JSShapeProperty *pr = &get_shape_prop(sh)[g - 1];
+        if (likely(pr->atom == atom)) {
+            *ppr = &p->prop[g - 1];
+            return pr;
+        }
+        return NULL;
+    }
+    if (proto && g == 255) {
+        JSPropIC *e = pic_get(b, off);
+        if (e && (e = pic_find(e, sh)) && !e->to &&
+            e->epoch == ctx->rt->proto_epoch) {
+            JSObject *h = e->holder;
+            *ppr = &h->prop[e->idx];
+            return &get_shape_prop(h->shape)[e->idx];
+        }
+    }
+    return NULL;
+}
+
+#define JS_FULL(name) do { __attribute__((musttail)) return name##_full(ctx, sp, pc, f, var_buf); } while (0)
+
+static __attribute__((noinline)) JS_OP_FN(jsop_put_field_full);
+
+/* put_field when the site's cache has the addition for the object's shape */
+static __attribute__((noinline)) JS_OP_FN(jsop_put_field_add)
+{
+    JSFunctionBytecode *b = f->b;
+    JSValue obj = sp[-2];
+    JSObject *p = JS_VALUE_GET_OBJ(obj);
+    JSPropIC *e = pic_find(pic_get(b, pc + 4 - b->byte_code_buf), p->shape);
+
+    if (likely(pic_add(ctx, p, e, sp[-1]))) {
+        jsop_free(ctx, obj);
+        sp -= 2;
+        pc += 4;
+        BREAK;
+    }
+    JS_FULL(jsop_put_field);
+}
+
+/* the branches jump here when the interrupt counter runs out: pc is already
+   the target of the branch */
+static __attribute__((noinline)) JS_OP_FN(jsop_poll)
+{
+    if (__js_poll_interrupts(ctx))
+        JS_THROW();
+    BREAK;
+}
+
 static JS_OP_FN(jsop_push_i32)
 {
     JSRuntime *rt = ctx->rt;
@@ -665,7 +752,7 @@ static JS_OP_FN(jsop_get_length)
                 if (unlikely(JS_IsException(val)))
                     JS_THROW();
             }
-            JS_FreeValue(ctx, sp[-1]);
+            jsop_free(ctx, sp[-1]);
             sp[-1] = val;
         }
         BREAK;
@@ -744,7 +831,7 @@ static JS_OP_FN(jsop_null)
         BREAK;
 }
 
-static JS_OP_FN(jsop_push_this)
+static __attribute__((noinline)) JS_OP_FN(jsop_push_this_full)
 {
     JSRuntime *rt = ctx->rt;
     JSContext *caller_ctx = f->caller_ctx;
@@ -785,6 +872,17 @@ static JS_OP_FN(jsop_push_this)
             *sp++ = val;
         }
         BREAK;
+}
+
+static JS_OP_FN(jsop_push_this)
+{
+    JSValueConst this_obj = f->this_obj;
+
+    if (likely(JS_VALUE_GET_TAG(this_obj) == JS_TAG_OBJECT || f->b->is_strict_mode)) {
+        *sp++ = js_dup(this_obj);
+        BREAK;
+    }
+    JS_FULL(jsop_push_this);
 }
 
 static JS_OP_FN(jsop_push_false)
@@ -1000,7 +1098,7 @@ static JS_OP_FN(jsop_drop)
     JSValue *pval, ret_val;
     int opcode = pc[-1], i;
 
-        JS_FreeValue(ctx, sp[-1]);
+        jsop_free(ctx, sp[-1]);
         sp--;
         BREAK;
 }
@@ -1025,7 +1123,7 @@ static JS_OP_FN(jsop_nip)
     JSValue *pval, ret_val;
     int opcode = pc[-1], i;
 
-        JS_FreeValue(ctx, sp[-2]);
+        jsop_free(ctx, sp[-2]);
         sp[-2] = sp[-1];
         sp--;
         BREAK;
@@ -1051,7 +1149,7 @@ static JS_OP_FN(jsop_nip1)
     JSValue *pval, ret_val;
     int opcode = pc[-1], i;
 
-        JS_FreeValue(ctx, sp[-3]);
+        jsop_free(ctx, sp[-3]);
         sp[-3] = sp[-2];
         sp[-2] = sp[-1];
         sp--;
@@ -1614,9 +1712,9 @@ static JS_OP_FN(jsop_apply_arguments)
             }
             if (unlikely(JS_IsException(ret_val)))
                 JS_THROW();
-            JS_FreeValue(ctx, sp[-3]);
-            JS_FreeValue(ctx, sp[-2]);
-            JS_FreeValue(ctx, sp[-1]);
+            jsop_free(ctx, sp[-3]);
+            jsop_free(ctx, sp[-2]);
+            jsop_free(ctx, sp[-1]);
             sp -= 3;
             *sp++ = ret_val;
         }
@@ -1679,8 +1777,8 @@ static JS_OP_FN(jsop_add_brand)
 
         if (JS_AddBrand(ctx, sp[-2], sp[-1]) < 0)
             JS_THROW();
-        JS_FreeValue(ctx, sp[-2]);
-        JS_FreeValue(ctx, sp[-1]);
+        jsop_free(ctx, sp[-2]);
+        jsop_free(ctx, sp[-1]);
         sp -= 2;
         BREAK;
 }
@@ -1813,8 +1911,8 @@ static JS_OP_FN(jsop_apply_eval)
             free_arg_list(ctx, tab, len);
             if (unlikely(JS_IsException(ret_val)))
                 JS_THROW();
-            JS_FreeValue(ctx, sp[-2]);
-            JS_FreeValue(ctx, sp[-1]);
+            jsop_free(ctx, sp[-2]);
+            jsop_free(ctx, sp[-1]);
             sp -= 2;
             *sp++ = ret_val;
         }
@@ -1876,7 +1974,7 @@ static JS_OP_FN(jsop_get_super)
             proto = JS_GetPrototype(ctx, sp[-1]);
             if (JS_IsException(proto))
                 JS_THROW();
-            JS_FreeValue(ctx, sp[-1]);
+            jsop_free(ctx, sp[-1]);
             sp[-1] = proto;
         }
         BREAK;
@@ -1908,15 +2006,15 @@ static JS_OP_FN(jsop_import)
             val = js_dynamic_import(ctx, sp[-2], sp[-1], *pc++);
             if (JS_IsException(val))
                 JS_THROW();
-            JS_FreeValue(ctx, sp[-2]);
-            JS_FreeValue(ctx, sp[-1]);
+            jsop_free(ctx, sp[-2]);
+            jsop_free(ctx, sp[-1]);
             sp--;
             sp[-1] = val;
         }
         BREAK;
 }
 
-static JS_OP_FN(jsop_get_var_undef)
+static __attribute__((noinline)) JS_OP_FN(jsop_get_var_undef_full)
 {
     JSRuntime *rt = ctx->rt;
     JSContext *caller_ctx = f->caller_ctx;
@@ -1955,6 +2053,20 @@ static JS_OP_FN(jsop_get_var_undef)
             get_global_var_ic_record(ctx, b, pc, atom);
         }
         BREAK;
+}
+
+static JS_OP_FN(jsop_get_var_undef)
+{
+    JSFunctionBytecode *b = f->b;
+    JSValue val;
+
+    if (likely(b->ic) &&
+        get_global_var_ic(ctx, b->ic[pc + 4 - b->byte_code_buf], get_u32(pc), &val)) {
+        *sp++ = val;
+        pc += 4;
+        BREAK;
+    }
+    JS_FULL(jsop_get_var_undef);
 }
 
 static JS_OP_FN(jsop_put_var)
@@ -2104,7 +2216,7 @@ static JS_OP_FN(jsop_define_func)
             pc += 5;
             if (JS_DefineGlobalFunction(ctx, atom, sp[-1], flags))
                 JS_THROW();
-            JS_FreeValue(ctx, sp[-1]);
+            jsop_free(ctx, sp[-1]);
             sp--;
         }
         BREAK;
@@ -2164,7 +2276,7 @@ static JS_OP_FN(jsop_put_loc)
             int idx;
             idx = get_u16(pc);
             pc += 2;
-            set_value(ctx, &var_buf[idx], sp[-1]);
+            jsop_set_value(ctx, &var_buf[idx], sp[-1]);
             sp--;
         }
         BREAK;
@@ -2194,7 +2306,7 @@ static JS_OP_FN(jsop_set_loc)
             int idx;
             idx = get_u16(pc);
             pc += 2;
-            set_value(ctx, &var_buf[idx], js_dup(sp[-1]));
+            jsop_set_value(ctx, &var_buf[idx], js_dup(sp[-1]));
         }
         BREAK;
 }
@@ -2253,7 +2365,7 @@ static JS_OP_FN(jsop_put_arg)
             int idx;
             idx = get_u16(pc);
             pc += 2;
-            set_value(ctx, &arg_buf[idx], sp[-1]);
+            jsop_set_value(ctx, &arg_buf[idx], sp[-1]);
             sp--;
         }
         BREAK;
@@ -2283,7 +2395,7 @@ static JS_OP_FN(jsop_set_arg)
             int idx;
             idx = get_u16(pc);
             pc += 2;
-            set_value(ctx, &arg_buf[idx], js_dup(sp[-1]));
+            jsop_set_value(ctx, &arg_buf[idx], js_dup(sp[-1]));
         }
         BREAK;
 }
@@ -2331,7 +2443,7 @@ static JS_OP_FN(jsop_put_loc8)
     JSValue *pval, ret_val;
     int opcode = pc[-1], i;
 
-        set_value(ctx, &var_buf[*pc++], *--sp); BREAK;
+        jsop_set_value(ctx, &var_buf[*pc++], *--sp); BREAK;
 }
 
 static JS_OP_FN(jsop_set_loc8)
@@ -2354,7 +2466,7 @@ static JS_OP_FN(jsop_set_loc8)
     JSValue *pval, ret_val;
     int opcode = pc[-1], i;
 
-        set_value(ctx, &var_buf[*pc++], js_dup(sp[-1])); BREAK;
+        jsop_set_value(ctx, &var_buf[*pc++], js_dup(sp[-1])); BREAK;
 
     // Observation: get_loc0 and get_loc1 are individually very
     // frequent opcodes _and_ they are very often paired together,
@@ -2498,7 +2610,7 @@ static JS_OP_FN(jsop_put_loc0)
     JSValue *pval, ret_val;
     int opcode = pc[-1], i;
 
-        set_value(ctx, &var_buf[0], *--sp); BREAK;
+        jsop_set_value(ctx, &var_buf[0], *--sp); BREAK;
 }
 
 static JS_OP_FN(jsop_put_loc1)
@@ -2521,7 +2633,7 @@ static JS_OP_FN(jsop_put_loc1)
     JSValue *pval, ret_val;
     int opcode = pc[-1], i;
 
-        set_value(ctx, &var_buf[1], *--sp); BREAK;
+        jsop_set_value(ctx, &var_buf[1], *--sp); BREAK;
 }
 
 static JS_OP_FN(jsop_put_loc2)
@@ -2544,7 +2656,7 @@ static JS_OP_FN(jsop_put_loc2)
     JSValue *pval, ret_val;
     int opcode = pc[-1], i;
 
-        set_value(ctx, &var_buf[2], *--sp); BREAK;
+        jsop_set_value(ctx, &var_buf[2], *--sp); BREAK;
 }
 
 static JS_OP_FN(jsop_put_loc3)
@@ -2567,7 +2679,7 @@ static JS_OP_FN(jsop_put_loc3)
     JSValue *pval, ret_val;
     int opcode = pc[-1], i;
 
-        set_value(ctx, &var_buf[3], *--sp); BREAK;
+        jsop_set_value(ctx, &var_buf[3], *--sp); BREAK;
 }
 
 static JS_OP_FN(jsop_set_loc0)
@@ -2590,7 +2702,7 @@ static JS_OP_FN(jsop_set_loc0)
     JSValue *pval, ret_val;
     int opcode = pc[-1], i;
 
-        set_value(ctx, &var_buf[0], js_dup(sp[-1])); BREAK;
+        jsop_set_value(ctx, &var_buf[0], js_dup(sp[-1])); BREAK;
 }
 
 static JS_OP_FN(jsop_set_loc1)
@@ -2613,7 +2725,7 @@ static JS_OP_FN(jsop_set_loc1)
     JSValue *pval, ret_val;
     int opcode = pc[-1], i;
 
-        set_value(ctx, &var_buf[1], js_dup(sp[-1])); BREAK;
+        jsop_set_value(ctx, &var_buf[1], js_dup(sp[-1])); BREAK;
 }
 
 static JS_OP_FN(jsop_set_loc2)
@@ -2636,7 +2748,7 @@ static JS_OP_FN(jsop_set_loc2)
     JSValue *pval, ret_val;
     int opcode = pc[-1], i;
 
-        set_value(ctx, &var_buf[2], js_dup(sp[-1])); BREAK;
+        jsop_set_value(ctx, &var_buf[2], js_dup(sp[-1])); BREAK;
 }
 
 static JS_OP_FN(jsop_set_loc3)
@@ -2659,7 +2771,7 @@ static JS_OP_FN(jsop_set_loc3)
     JSValue *pval, ret_val;
     int opcode = pc[-1], i;
 
-        set_value(ctx, &var_buf[3], js_dup(sp[-1])); BREAK;
+        jsop_set_value(ctx, &var_buf[3], js_dup(sp[-1])); BREAK;
 }
 
 static JS_OP_FN(jsop_get_arg0)
@@ -2774,7 +2886,7 @@ static JS_OP_FN(jsop_put_arg0)
     JSValue *pval, ret_val;
     int opcode = pc[-1], i;
 
-        set_value(ctx, &arg_buf[0], *--sp); BREAK;
+        jsop_set_value(ctx, &arg_buf[0], *--sp); BREAK;
 }
 
 static JS_OP_FN(jsop_put_arg1)
@@ -2797,7 +2909,7 @@ static JS_OP_FN(jsop_put_arg1)
     JSValue *pval, ret_val;
     int opcode = pc[-1], i;
 
-        set_value(ctx, &arg_buf[1], *--sp); BREAK;
+        jsop_set_value(ctx, &arg_buf[1], *--sp); BREAK;
 }
 
 static JS_OP_FN(jsop_put_arg2)
@@ -2820,7 +2932,7 @@ static JS_OP_FN(jsop_put_arg2)
     JSValue *pval, ret_val;
     int opcode = pc[-1], i;
 
-        set_value(ctx, &arg_buf[2], *--sp); BREAK;
+        jsop_set_value(ctx, &arg_buf[2], *--sp); BREAK;
 }
 
 static JS_OP_FN(jsop_put_arg3)
@@ -2843,7 +2955,7 @@ static JS_OP_FN(jsop_put_arg3)
     JSValue *pval, ret_val;
     int opcode = pc[-1], i;
 
-        set_value(ctx, &arg_buf[3], *--sp); BREAK;
+        jsop_set_value(ctx, &arg_buf[3], *--sp); BREAK;
 }
 
 static JS_OP_FN(jsop_set_arg0)
@@ -2866,7 +2978,7 @@ static JS_OP_FN(jsop_set_arg0)
     JSValue *pval, ret_val;
     int opcode = pc[-1], i;
 
-        set_value(ctx, &arg_buf[0], js_dup(sp[-1])); BREAK;
+        jsop_set_value(ctx, &arg_buf[0], js_dup(sp[-1])); BREAK;
 }
 
 static JS_OP_FN(jsop_set_arg1)
@@ -2889,7 +3001,7 @@ static JS_OP_FN(jsop_set_arg1)
     JSValue *pval, ret_val;
     int opcode = pc[-1], i;
 
-        set_value(ctx, &arg_buf[1], js_dup(sp[-1])); BREAK;
+        jsop_set_value(ctx, &arg_buf[1], js_dup(sp[-1])); BREAK;
 }
 
 static JS_OP_FN(jsop_set_arg2)
@@ -2912,7 +3024,7 @@ static JS_OP_FN(jsop_set_arg2)
     JSValue *pval, ret_val;
     int opcode = pc[-1], i;
 
-        set_value(ctx, &arg_buf[2], js_dup(sp[-1])); BREAK;
+        jsop_set_value(ctx, &arg_buf[2], js_dup(sp[-1])); BREAK;
 }
 
 static JS_OP_FN(jsop_set_arg3)
@@ -2935,7 +3047,7 @@ static JS_OP_FN(jsop_set_arg3)
     JSValue *pval, ret_val;
     int opcode = pc[-1], i;
 
-        set_value(ctx, &arg_buf[3], js_dup(sp[-1])); BREAK;
+        jsop_set_value(ctx, &arg_buf[3], js_dup(sp[-1])); BREAK;
 }
 
 static JS_OP_FN(jsop_get_var_ref0)
@@ -3050,7 +3162,7 @@ static JS_OP_FN(jsop_put_var_ref0)
     JSValue *pval, ret_val;
     int opcode = pc[-1], i;
 
-        set_value(ctx, var_refs[0]->pvalue, *--sp); BREAK;
+        jsop_set_value(ctx, var_refs[0]->pvalue, *--sp); BREAK;
 }
 
 static JS_OP_FN(jsop_put_var_ref1)
@@ -3073,7 +3185,7 @@ static JS_OP_FN(jsop_put_var_ref1)
     JSValue *pval, ret_val;
     int opcode = pc[-1], i;
 
-        set_value(ctx, var_refs[1]->pvalue, *--sp); BREAK;
+        jsop_set_value(ctx, var_refs[1]->pvalue, *--sp); BREAK;
 }
 
 static JS_OP_FN(jsop_put_var_ref2)
@@ -3096,7 +3208,7 @@ static JS_OP_FN(jsop_put_var_ref2)
     JSValue *pval, ret_val;
     int opcode = pc[-1], i;
 
-        set_value(ctx, var_refs[2]->pvalue, *--sp); BREAK;
+        jsop_set_value(ctx, var_refs[2]->pvalue, *--sp); BREAK;
 }
 
 static JS_OP_FN(jsop_put_var_ref3)
@@ -3119,7 +3231,7 @@ static JS_OP_FN(jsop_put_var_ref3)
     JSValue *pval, ret_val;
     int opcode = pc[-1], i;
 
-        set_value(ctx, var_refs[3]->pvalue, *--sp); BREAK;
+        jsop_set_value(ctx, var_refs[3]->pvalue, *--sp); BREAK;
 }
 
 static JS_OP_FN(jsop_set_var_ref0)
@@ -3142,7 +3254,7 @@ static JS_OP_FN(jsop_set_var_ref0)
     JSValue *pval, ret_val;
     int opcode = pc[-1], i;
 
-        set_value(ctx, var_refs[0]->pvalue, js_dup(sp[-1])); BREAK;
+        jsop_set_value(ctx, var_refs[0]->pvalue, js_dup(sp[-1])); BREAK;
 }
 
 static JS_OP_FN(jsop_set_var_ref1)
@@ -3165,7 +3277,7 @@ static JS_OP_FN(jsop_set_var_ref1)
     JSValue *pval, ret_val;
     int opcode = pc[-1], i;
 
-        set_value(ctx, var_refs[1]->pvalue, js_dup(sp[-1])); BREAK;
+        jsop_set_value(ctx, var_refs[1]->pvalue, js_dup(sp[-1])); BREAK;
 }
 
 static JS_OP_FN(jsop_set_var_ref2)
@@ -3188,7 +3300,7 @@ static JS_OP_FN(jsop_set_var_ref2)
     JSValue *pval, ret_val;
     int opcode = pc[-1], i;
 
-        set_value(ctx, var_refs[2]->pvalue, js_dup(sp[-1])); BREAK;
+        jsop_set_value(ctx, var_refs[2]->pvalue, js_dup(sp[-1])); BREAK;
 }
 
 static JS_OP_FN(jsop_set_var_ref3)
@@ -3211,7 +3323,7 @@ static JS_OP_FN(jsop_set_var_ref3)
     JSValue *pval, ret_val;
     int opcode = pc[-1], i;
 
-        set_value(ctx, var_refs[3]->pvalue, js_dup(sp[-1])); BREAK;
+        jsop_set_value(ctx, var_refs[3]->pvalue, js_dup(sp[-1])); BREAK;
 }
 
 static JS_OP_FN(jsop_get_var_ref)
@@ -3270,7 +3382,7 @@ static JS_OP_FN(jsop_put_var_ref)
             int idx;
             idx = get_u16(pc);
             pc += 2;
-            set_value(ctx, var_refs[idx]->pvalue, sp[-1]);
+            jsop_set_value(ctx, var_refs[idx]->pvalue, sp[-1]);
             sp--;
         }
         BREAK;
@@ -3300,7 +3412,7 @@ static JS_OP_FN(jsop_set_var_ref)
             int idx;
             idx = get_u16(pc);
             pc += 2;
-            set_value(ctx, var_refs[idx]->pvalue, js_dup(sp[-1]));
+            jsop_set_value(ctx, var_refs[idx]->pvalue, js_dup(sp[-1]));
         }
         BREAK;
 }
@@ -3369,7 +3481,7 @@ static JS_OP_FN(jsop_put_var_ref_check)
                 JS_ThrowReferenceErrorUninitialized2(ctx, b, idx, true);
                 JS_THROW();
             }
-            set_value(ctx, var_refs[idx]->pvalue, sp[-1]);
+            jsop_set_value(ctx, var_refs[idx]->pvalue, sp[-1]);
             sp--;
         }
         BREAK;
@@ -3403,7 +3515,7 @@ static JS_OP_FN(jsop_put_var_ref_check_init)
                 JS_ThrowReferenceErrorUninitialized2(ctx, b, idx, true);
                 JS_THROW();
             }
-            set_value(ctx, var_refs[idx]->pvalue, sp[-1]);
+            jsop_set_value(ctx, var_refs[idx]->pvalue, sp[-1]);
             sp--;
         }
         BREAK;
@@ -3433,7 +3545,7 @@ static JS_OP_FN(jsop_set_loc_uninitialized)
             int idx;
             idx = get_u16(pc);
             pc += 2;
-            set_value(ctx, &var_buf[idx], JS_UNINITIALIZED);
+            jsop_set_value(ctx, &var_buf[idx], JS_UNINITIALIZED);
         }
         BREAK;
 }
@@ -3502,7 +3614,7 @@ static JS_OP_FN(jsop_put_loc_check)
                                                      false);
                 JS_THROW();
             }
-            set_value(ctx, &var_buf[idx], sp[-1]);
+            jsop_set_value(ctx, &var_buf[idx], sp[-1]);
             sp--;
         }
         BREAK;
@@ -3537,7 +3649,7 @@ static JS_OP_FN(jsop_put_loc_check_init)
                                        "'super()' can't be called more than once in a constructor.");
                 JS_THROW();
             }
-            set_value(ctx, &var_buf[idx], sp[-1]);
+            jsop_set_value(ctx, &var_buf[idx], sp[-1]);
             sp--;
         }
         BREAK;
@@ -3676,8 +3788,8 @@ static JS_OP_FN(jsop_goto)
     int opcode = pc[-1], i;
 
         pc += (int32_t)get_u32(pc);
-        if (unlikely(js_poll_interrupts(ctx)))
-            JS_THROW();
+        if (unlikely(--ctx->interrupt_counter <= 0))
+            __attribute__((musttail)) return jsop_poll(ctx, sp, pc, f, var_buf);
         BREAK;
 }
 
@@ -3702,8 +3814,8 @@ static JS_OP_FN(jsop_goto16)
     int opcode = pc[-1], i;
 
         pc += (int16_t)get_u16(pc);
-        if (unlikely(js_poll_interrupts(ctx)))
-            JS_THROW();
+        if (unlikely(--ctx->interrupt_counter <= 0))
+            __attribute__((musttail)) return jsop_poll(ctx, sp, pc, f, var_buf);
         BREAK;
 }
 
@@ -3728,8 +3840,8 @@ static JS_OP_FN(jsop_goto8)
     int opcode = pc[-1], i;
 
         pc += (int8_t)pc[0];
-        if (unlikely(js_poll_interrupts(ctx)))
-            JS_THROW();
+        if (unlikely(--ctx->interrupt_counter <= 0))
+            __attribute__((musttail)) return jsop_poll(ctx, sp, pc, f, var_buf);
         BREAK;
 }
 
@@ -3764,7 +3876,7 @@ static JS_OP_FN(jsop_if_true)
             } else if (JS_VALUE_GET_TAG(op1) == JS_TAG_OBJECT &&
                        !JS_VALUE_GET_OBJ(op1)->is_HTMLDDA) {
                 res = 1;
-                JS_FreeValue(ctx, op1);
+                jsop_free(ctx, op1);
             } else {
                 res = JS_ToBoolFree(ctx, op1);
             }
@@ -3772,8 +3884,8 @@ static JS_OP_FN(jsop_if_true)
             if (res) {
                 pc += (int32_t)get_u32(pc - 4) - 4;
             }
-            if (unlikely(js_poll_interrupts(ctx)))
-                JS_THROW();
+            if (unlikely(--ctx->interrupt_counter <= 0))
+                __attribute__((musttail)) return jsop_poll(ctx, sp, pc, f, var_buf);
         }
         BREAK;
 }
@@ -3809,7 +3921,7 @@ static JS_OP_FN(jsop_if_false)
             } else if (JS_VALUE_GET_TAG(op1) == JS_TAG_OBJECT &&
                        !JS_VALUE_GET_OBJ(op1)->is_HTMLDDA) {
                 res = 1;
-                JS_FreeValue(ctx, op1);
+                jsop_free(ctx, op1);
             } else {
                 res = JS_ToBoolFree(ctx, op1);
             }
@@ -3817,13 +3929,13 @@ static JS_OP_FN(jsop_if_false)
             if (!res) {
                 pc += (int32_t)get_u32(pc - 4) - 4;
             }
-            if (unlikely(js_poll_interrupts(ctx)))
-                JS_THROW();
+            if (unlikely(--ctx->interrupt_counter <= 0))
+                __attribute__((musttail)) return jsop_poll(ctx, sp, pc, f, var_buf);
         }
         BREAK;
 }
 
-static JS_OP_FN(jsop_if_true8)
+static __attribute__((noinline)) JS_OP_FN(jsop_if_true8_full)
 {
     JSRuntime *rt = ctx->rt;
     JSContext *caller_ctx = f->caller_ctx;
@@ -3854,7 +3966,7 @@ static JS_OP_FN(jsop_if_true8)
             } else if (JS_VALUE_GET_TAG(op1) == JS_TAG_OBJECT &&
                        !JS_VALUE_GET_OBJ(op1)->is_HTMLDDA) {
                 res = 1;
-                JS_FreeValue(ctx, op1);
+                jsop_free(ctx, op1);
             } else {
                 res = JS_ToBoolFree(ctx, op1);
             }
@@ -3862,13 +3974,29 @@ static JS_OP_FN(jsop_if_true8)
             if (res) {
                 pc += (int8_t)pc[-1] - 1;
             }
-            if (unlikely(js_poll_interrupts(ctx)))
-                JS_THROW();
+            if (unlikely(--ctx->interrupt_counter <= 0))
+                __attribute__((musttail)) return jsop_poll(ctx, sp, pc, f, var_buf);
         }
         BREAK;
 }
 
-static JS_OP_FN(jsop_cmp_if_false8)
+static JS_OP_FN(jsop_if_true8)
+{
+    JSValue op1 = sp[-1];
+
+    if (likely((uint32_t)JS_VALUE_GET_TAG(op1) <= JS_TAG_UNDEFINED)) {
+        sp--;
+        pc += 1;
+        if (JS_VALUE_GET_INT(op1))
+            pc += (int8_t)pc[-1] - 1;
+        if (unlikely(--ctx->interrupt_counter <= 0))
+            __attribute__((musttail)) return jsop_poll(ctx, sp, pc, f, var_buf);
+        BREAK;
+    }
+    JS_FULL(jsop_if_true8);
+}
+
+static __attribute__((noinline)) JS_OP_FN(jsop_cmp_if_false8_full)
 {
     JSRuntime *rt = ctx->rt;
     JSContext *caller_ctx = f->caller_ctx;
@@ -3915,8 +4043,8 @@ static JS_OP_FN(jsop_cmp_if_false8)
                 else
                     res = js_eq_nullish(op1, op2, eq);
                 res ^= cmp == OP_neq || cmp == OP_strict_neq;
-                JS_FreeValue(ctx, op1);
-                JS_FreeValue(ctx, op2);
+                jsop_free(ctx, op1);
+                jsop_free(ctx, op2);
             } else {
                 sf->cur_pc = pc;
                 res = js_cmp_slow(ctx, sp, cmp);
@@ -3928,13 +4056,35 @@ static JS_OP_FN(jsop_cmp_if_false8)
             sp -= 2;
             if (!res)
                 pc += (int8_t)pc[-1] - 1;
-            if (unlikely(js_poll_interrupts(ctx)))
-                JS_THROW();
+            if (unlikely(--ctx->interrupt_counter <= 0))
+                __attribute__((musttail)) return jsop_poll(ctx, sp, pc, f, var_buf);
         }
         BREAK;
 }
 
-static JS_OP_FN(jsop_if_false8)
+static JS_OP_FN(jsop_cmp_if_false8)
+{
+    JSValue op1 = sp[-2], op2 = sp[-1];
+
+    if (likely(JS_VALUE_IS_BOTH_INT(op1, op2))) {
+        int cmp = pc[0], res;
+        int32_t a = JS_VALUE_GET_INT(op1), b = JS_VALUE_GET_INT(op2);
+        if (cmp == OP_lt)
+            res = a < b;
+        else
+            res = (js_cmp_int_mask[cmp - OP_lt] >> ((a > b) - (a < b) + 1)) & 1;
+        sp -= 2;
+        pc += 2;
+        if (!res)
+            pc += (int8_t)pc[-1] - 1;
+        if (unlikely(--ctx->interrupt_counter <= 0))
+            __attribute__((musttail)) return jsop_poll(ctx, sp, pc, f, var_buf);
+        BREAK;
+    }
+    JS_FULL(jsop_cmp_if_false8);
+}
+
+static __attribute__((noinline)) JS_OP_FN(jsop_if_false8_full)
 {
     JSRuntime *rt = ctx->rt;
     JSContext *caller_ctx = f->caller_ctx;
@@ -3965,7 +4115,7 @@ static JS_OP_FN(jsop_if_false8)
             } else if (JS_VALUE_GET_TAG(op1) == JS_TAG_OBJECT &&
                        !JS_VALUE_GET_OBJ(op1)->is_HTMLDDA) {
                 res = 1;
-                JS_FreeValue(ctx, op1);
+                jsop_free(ctx, op1);
             } else {
                 res = JS_ToBoolFree(ctx, op1);
             }
@@ -3973,10 +4123,26 @@ static JS_OP_FN(jsop_if_false8)
             if (!res) {
                 pc += (int8_t)pc[-1] - 1;
             }
-            if (unlikely(js_poll_interrupts(ctx)))
-                JS_THROW();
+            if (unlikely(--ctx->interrupt_counter <= 0))
+                __attribute__((musttail)) return jsop_poll(ctx, sp, pc, f, var_buf);
         }
         BREAK;
+}
+
+static JS_OP_FN(jsop_if_false8)
+{
+    JSValue op1 = sp[-1];
+
+    if (likely((uint32_t)JS_VALUE_GET_TAG(op1) <= JS_TAG_UNDEFINED)) {
+        sp--;
+        pc += 1;
+        if (!JS_VALUE_GET_INT(op1))
+            pc += (int8_t)pc[-1] - 1;
+        if (unlikely(--ctx->interrupt_counter <= 0))
+            __attribute__((musttail)) return jsop_poll(ctx, sp, pc, f, var_buf);
+        BREAK;
+    }
+    JS_FULL(jsop_if_false8);
 }
 
 static JS_OP_FN(jsop_catch)
@@ -4294,13 +4460,13 @@ static JS_OP_FN(jsop_iterator_close)
 
         /* iter_obj next catch_offset -> */
         sp--; /* drop the catch offset to avoid getting caught by exception */
-        JS_FreeValue(ctx, sp[-1]); /* drop the next method */
+        jsop_free(ctx, sp[-1]); /* drop the next method */
         sp--;
         if (!JS_IsUndefined(sp[-1])) {
             sf->cur_pc = pc;
             if (JS_IteratorClose(ctx, sp[-1], false))
                 JS_THROW();
-            JS_FreeValue(ctx, sp[-1]);
+            jsop_free(ctx, sp[-1]);
         }
         sp--;
         BREAK;
@@ -4332,11 +4498,11 @@ static JS_OP_FN(jsop_nip_catch)
             ret_val = *--sp;
             while (sp > stack_buf &&
                    JS_VALUE_GET_TAG(sp[-1]) != JS_TAG_CATCH_OFFSET) {
-                JS_FreeValue(ctx, *--sp);
+                jsop_free(ctx, *--sp);
             }
             if (unlikely(sp == stack_buf)) {
                 JS_ThrowInternalError(ctx, "nip_catch");
-                JS_FreeValue(ctx, ret_val);
+                jsop_free(ctx, ret_val);
                 JS_THROW();
             }
             sp[-1] = ret_val;
@@ -4414,8 +4580,8 @@ static JS_OP_FN(jsop_using_dispose)
                     JSValue se;
                     se = js_new_suppressed_error(ctx, new_error,
                                                  error_state);
-                    JS_FreeValue(ctx, new_error);
-                    JS_FreeValue(ctx, error_state);
+                    jsop_free(ctx, new_error);
+                    jsop_free(ctx, error_state);
                     if (JS_IsException(se)) {
                         sp[-1] = JS_GetException(ctx);
                     } else {
@@ -4425,7 +4591,7 @@ static JS_OP_FN(jsop_using_dispose)
                     sp[-1] = new_error;
                 }
             } else {
-                JS_FreeValue(ctx, ret);
+                jsop_free(ctx, ret);
             }
         }
         BREAK;
@@ -4504,8 +4670,8 @@ static JS_OP_FN(jsop_using_dispose_merge)
             if (!JS_IsUninitialized(error_state)) {
                 JSValue se = js_new_suppressed_error(ctx, new_error,
                                                      error_state);
-                JS_FreeValue(ctx, new_error);
-                JS_FreeValue(ctx, error_state);
+                jsop_free(ctx, new_error);
+                jsop_free(ctx, error_state);
                 if (JS_IsException(se)) {
                     sp[-1] = JS_GetException(ctx);
                 } else {
@@ -4609,7 +4775,7 @@ static JS_OP_FN(jsop_iterator_next)
             ret = JS_Call(ctx, sp[-3], sp[-4], 1, vc(sp - 1));
             if (JS_IsException(ret))
                 JS_THROW();
-            JS_FreeValue(ctx, sp[-1]);
+            jsop_free(ctx, sp[-1]);
             sp[-1] = ret;
         }
         BREAK;
@@ -4659,7 +4825,7 @@ static JS_OP_FN(jsop_iterator_call)
                 }
                 if (JS_IsException(ret))
                     JS_THROW();
-                JS_FreeValue(ctx, sp[-1]);
+                jsop_free(ctx, sp[-1]);
                 sp[-1] = ret;
                 ret_flag = false;
             }
@@ -4704,7 +4870,7 @@ static JS_OP_FN(jsop_lnot)
         BREAK;
 }
 
-static JS_OP_FN(jsop_get_field)
+static __attribute__((noinline)) JS_OP_FN(jsop_get_field_full)
 {
     JSRuntime *rt = ctx->rt;
     JSContext *caller_ctx = f->caller_ctx;
@@ -4769,13 +4935,31 @@ static JS_OP_FN(jsop_get_field)
                 if (unlikely(JS_IsException(val)))
                     JS_THROW();
             }
-            JS_FreeValue(ctx, sp[-1]);
+            jsop_free(ctx, sp[-1]);
             sp[-1] = val;
         }
         BREAK;
 }
 
-static JS_OP_FN(jsop_get_loc_field)
+static JS_OP_FN(jsop_get_field)
+{
+    JSValue obj = sp[-1];
+
+    if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT)) {
+        JSProperty *pr;
+        JSShapeProperty *prs = jsop_ic_probe(ctx, f->b, pc + 4, &pr,
+                                             JS_VALUE_GET_OBJ(obj), get_u32(pc), true);
+        if (likely(prs && !(prs->flags & JS_PROP_TMASK))) {
+            sp[-1] = js_dup(pr->u.value);
+            jsop_free(ctx, obj);
+            pc += 4;
+            BREAK;
+        }
+    }
+    JS_FULL(jsop_get_field);
+}
+
+static __attribute__((noinline)) JS_OP_FN(jsop_get_loc_field_full)
 {
     JSRuntime *rt = ctx->rt;
     JSContext *caller_ctx = f->caller_ctx;
@@ -4821,7 +5005,24 @@ static JS_OP_FN(jsop_get_loc_field)
         BREAK;
 }
 
-static JS_OP_FN(jsop_get_field2)
+static JS_OP_FN(jsop_get_loc_field)
+{
+    JSValue obj = (pc[-1] == OP_get_loc_field ? var_buf : f->arg_buf)[pc[4]];
+
+    if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT)) {
+        JSProperty *pr;
+        JSShapeProperty *prs = jsop_ic_probe(ctx, f->b, pc + 5, &pr,
+                                             JS_VALUE_GET_OBJ(obj), get_u32(pc), true);
+        if (likely(prs && !(prs->flags & JS_PROP_TMASK))) {
+            *sp++ = js_dup(pr->u.value);
+            pc += 5;
+            BREAK;
+        }
+    }
+    JS_FULL(jsop_get_loc_field);
+}
+
+static __attribute__((noinline)) JS_OP_FN(jsop_get_field2_full)
 {
     JSRuntime *rt = ctx->rt;
     JSContext *caller_ctx = f->caller_ctx;
@@ -4891,7 +5092,24 @@ static JS_OP_FN(jsop_get_field2)
         BREAK;
 }
 
-static JS_OP_FN(jsop_put_field)
+static JS_OP_FN(jsop_get_field2)
+{
+    JSValue obj = sp[-1];
+
+    if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT)) {
+        JSProperty *pr;
+        JSShapeProperty *prs = jsop_ic_probe(ctx, f->b, pc + 4, &pr,
+                                             JS_VALUE_GET_OBJ(obj), get_u32(pc), true);
+        if (likely(prs && !(prs->flags & JS_PROP_TMASK))) {
+            *sp++ = js_dup(pr->u.value);
+            pc += 4;
+            BREAK;
+        }
+    }
+    JS_FULL(jsop_get_field2);
+}
+
+static __attribute__((noinline)) JS_OP_FN(jsop_put_field_full)
 {
     JSRuntime *rt = ctx->rt;
     JSContext *caller_ctx = f->caller_ctx;
@@ -4934,7 +5152,7 @@ static JS_OP_FN(jsop_put_field)
                         e->epoch == rt->proto_epoch && p->extensible &&
                         p->class_id == JS_CLASS_OBJECT &&
                         pic_add(ctx, p, e, sp[-1])) {
-                        JS_FreeValue(ctx, obj);
+                        jsop_free(ctx, obj);
                         sp -= 2;
                         BREAK;
                     }
@@ -4943,11 +5161,11 @@ static JS_OP_FN(jsop_put_field)
                 if (likely((prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE |
                                           JS_PROP_LENGTH)) == JS_PROP_WRITABLE)) {
                     /* fast path */
-                    set_value(ctx, &pr->u.value, sp[-1]);
+                    jsop_set_value(ctx, &pr->u.value, sp[-1]);
                 } else {
                     goto put_field_slow_path;
                 }
-                JS_FreeValue(ctx, obj);
+                jsop_free(ctx, obj);
                 sp -= 2;
             } else {
             put_field_slow_path:
@@ -4958,13 +5176,45 @@ static JS_OP_FN(jsop_put_field)
                 else
                     ret = JS_SetPropertyInternal2(ctx, obj, atom, sp[-1], obj,
                                                   JS_PROP_THROW_STRICT);
-                JS_FreeValue(ctx, obj);
+                jsop_free(ctx, obj);
                 sp -= 2;
                 if (unlikely(ret < 0))
                     JS_THROW();
             }
         }
         BREAK;
+}
+
+static JS_OP_FN(jsop_put_field)
+{
+    JSValue obj = sp[-2];
+
+    if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT)) {
+        JSProperty *pr;
+        JSShapeProperty *prs = jsop_ic_probe(ctx, f->b, pc + 4, &pr,
+                                             JS_VALUE_GET_OBJ(obj), get_u32(pc), false);
+        if (likely(prs && (prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE |
+                                         JS_PROP_LENGTH)) == JS_PROP_WRITABLE)) {
+            jsop_set_value(ctx, &pr->u.value, sp[-1]);
+            jsop_free(ctx, obj);
+            sp -= 2;
+            pc += 4;
+            BREAK;
+        }
+        if (!prs) {
+            /* a cached addition: the shape matches the one the site saw, so the
+               property is not there and the prototypes have no setter for it */
+            JSFunctionBytecode *b = f->b;
+            JSObject *p = JS_VALUE_GET_OBJ(obj);
+            JSPropIC *e;
+            if (b->ic && (e = pic_get(b, pc + 4 - b->byte_code_buf)) &&
+                (e = pic_find(e, p->shape)) && e->to &&
+                e->epoch == ctx->rt->proto_epoch && p->extensible &&
+                p->class_id == JS_CLASS_OBJECT)
+                __attribute__((musttail)) return jsop_put_field_add(ctx, sp, pc, f, var_buf);
+        }
+    }
+    JS_FULL(jsop_put_field);
 }
 
 static JS_OP_FN(jsop_private_symbol)
@@ -5025,8 +5275,8 @@ static JS_OP_FN(jsop_get_private_field)
             JSValue val;
             sf->cur_pc = pc;
             val = JS_GetPrivateField(ctx, sp[-2], sp[-1]);
-            JS_FreeValue(ctx, sp[-1]);
-            JS_FreeValue(ctx, sp[-2]);
+            jsop_free(ctx, sp[-1]);
+            jsop_free(ctx, sp[-2]);
             sp[-2] = val;
             sp--;
             if (unlikely(JS_IsException(val)))
@@ -5059,8 +5309,8 @@ static JS_OP_FN(jsop_put_private_field)
             int ret;
             sf->cur_pc = pc;
             ret = JS_SetPrivateField(ctx, sp[-3], sp[-1], sp[-2]);
-            JS_FreeValue(ctx, sp[-3]);
-            JS_FreeValue(ctx, sp[-1]);
+            jsop_free(ctx, sp[-3]);
+            jsop_free(ctx, sp[-1]);
             sp -= 3;
             if (unlikely(ret < 0))
                 JS_THROW();
@@ -5091,7 +5341,7 @@ static JS_OP_FN(jsop_define_private_field)
         {
             int ret;
             ret = JS_DefinePrivateField(ctx, sp[-3], sp[-2], sp[-1]);
-            JS_FreeValue(ctx, sp[-2]);
+            jsop_free(ctx, sp[-2]);
             sp -= 2;
             if (unlikely(ret < 0))
                 JS_THROW();
@@ -5223,7 +5473,7 @@ static JS_OP_FN(jsop_set_proto)
                 if (JS_SetPrototypeInternal(ctx, sp[-2], proto, true) < 0)
                     JS_THROW();
             }
-            JS_FreeValue(ctx, proto);
+            jsop_free(ctx, proto);
             sp--;
         }
         BREAK;
@@ -5321,10 +5571,10 @@ static JS_OP_FN(jsop_define_method)
                 ret = JS_DefineProperty(ctx, obj, atom, value,
                                         getter, setter, flags);
             }
-            JS_FreeValue(ctx, sp[-1]);
+            jsop_free(ctx, sp[-1]);
             if (is_computed) {
                 JS_FreeAtom(ctx, atom);
-                JS_FreeValue(ctx, sp[-2]);
+                jsop_free(ctx, sp[-2]);
             }
             sp -= 1 + is_computed;
             if (unlikely(ret < 0))
@@ -5368,7 +5618,7 @@ static JS_OP_FN(jsop_define_class)
         BREAK;
 }
 
-static JS_OP_FN(jsop_get_array_el)
+static __attribute__((noinline)) JS_OP_FN(jsop_get_array_el_full)
 {
     JSRuntime *rt = ctx->rt;
     JSContext *caller_ctx = f->caller_ctx;
@@ -5399,13 +5649,13 @@ static JS_OP_FN(jsop_get_array_el)
                 if (likely(p->class_id == JS_CLASS_ARRAY &&
                            idx < p->u.array.count)) {
                     val = js_dup(p->u.array.u.values[idx]);
-                    JS_FreeValue(ctx, sp[-2]);
+                    jsop_free(ctx, sp[-2]);
                     sp[-2] = val;
                     sp--;
                     BREAK;
                 }
                 if (js_get_fast_array_element(ctx, p, idx, &val)) {
-                    JS_FreeValue(ctx, sp[-2]);
+                    jsop_free(ctx, sp[-2]);
                     sp[-2] = val;
                     sp--;
                     BREAK;
@@ -5413,13 +5663,30 @@ static JS_OP_FN(jsop_get_array_el)
             }
             sf->cur_pc = pc;
             val = JS_GetPropertyValue(ctx, sp[-2], sp[-1]);
-            JS_FreeValue(ctx, sp[-2]);
+            jsop_free(ctx, sp[-2]);
             sp[-2] = val;
             sp--;
             if (unlikely(JS_IsException(val)))
                 JS_THROW();
         }
         BREAK;
+}
+
+static JS_OP_FN(jsop_get_array_el)
+{
+    if (likely(JS_VALUE_GET_TAG(sp[-2]) == JS_TAG_OBJECT &&
+               JS_VALUE_GET_TAG(sp[-1]) == JS_TAG_INT)) {
+        JSObject *p = JS_VALUE_GET_OBJ(sp[-2]);
+        uint32_t idx = JS_VALUE_GET_INT(sp[-1]);
+        if (likely(p->class_id == JS_CLASS_ARRAY && idx < p->u.array.count)) {
+            JSValue obj = sp[-2];
+            sp[-2] = js_dup(p->u.array.u.values[idx]);
+            sp--;
+            jsop_free(ctx, obj);
+            BREAK;
+        }
+    }
+    JS_FULL(jsop_get_array_el);
 }
 
 static JS_OP_FN(jsop_get_array_el2)
@@ -5556,9 +5823,9 @@ static JS_OP_FN(jsop_get_super_value)
             JS_FreeAtom(ctx, atom);
             if (unlikely(JS_IsException(val)))
                 JS_THROW();
-            JS_FreeValue(ctx, sp[-1]);
-            JS_FreeValue(ctx, sp[-2]);
-            JS_FreeValue(ctx, sp[-3]);
+            jsop_free(ctx, sp[-1]);
+            jsop_free(ctx, sp[-2]);
+            jsop_free(ctx, sp[-3]);
             sp[-3] = val;
             sp -= 2;
         }
@@ -5598,8 +5865,8 @@ static JS_OP_FN(jsop_put_array_el)
                     p = JS_VALUE_GET_OBJ(sp[-3]);
                     if (likely(p->class_id == JS_CLASS_ARRAY &&
                                idx < (uint32_t)p->u.array.count)) {
-                        set_value(ctx, &p->u.array.u.values[idx], val);
-                        JS_FreeValue(ctx, sp[-3]);
+                        jsop_set_value(ctx, &p->u.array.u.values[idx], val);
+                        jsop_free(ctx, sp[-3]);
                         sp -= 3;
                         BREAK;
                     }
@@ -5619,7 +5886,7 @@ static JS_OP_FN(jsop_put_array_el)
                                 p->u.array.count = new_len;
                                 if (new_len > array_len)
                                     p->prop[0].u.value = js_int32(new_len);
-                                JS_FreeValue(ctx, sp[-3]);
+                                jsop_free(ctx, sp[-3]);
                                 sp -= 3;
                                 BREAK;
                             }
@@ -5629,7 +5896,7 @@ static JS_OP_FN(jsop_put_array_el)
             }
             sf->cur_pc = pc;
             ret = JS_SetPropertyValue(ctx, sp[-3], sp[-2], sp[-1], JS_PROP_THROW_STRICT);
-            JS_FreeValue(ctx, sp[-3]);
+            jsop_free(ctx, sp[-3]);
             sp -= 3;
             if (unlikely(ret < 0))
                 JS_THROW();
@@ -5686,7 +5953,7 @@ static JS_OP_FN(jsop_put_ref_value)
                     JS_THROW();
             }
             ret = JS_SetPropertyValue(ctx, sp[-3], sp[-2], sp[-1], flags);
-            JS_FreeValue(ctx, sp[-3]);
+            jsop_free(ctx, sp[-3]);
             sp -= 3;
             if (unlikely(ret < 0))
                 JS_THROW();
@@ -5730,9 +5997,9 @@ static JS_OP_FN(jsop_put_super_value)
                                           sp[-1], sp[-4],
                                           JS_PROP_THROW_STRICT);
             JS_FreeAtom(ctx, atom);
-            JS_FreeValue(ctx, sp[-4]);
-            JS_FreeValue(ctx, sp[-3]);
-            JS_FreeValue(ctx, sp[-2]);
+            jsop_free(ctx, sp[-4]);
+            jsop_free(ctx, sp[-3]);
+            jsop_free(ctx, sp[-2]);
             sp -= 4;
             if (ret < 0)
                 JS_THROW();
@@ -5795,7 +6062,7 @@ static JS_OP_FN(jsop_append)
             sf->cur_pc = pc;
             if (js_append_enumerate(ctx, sp))
                 JS_THROW();
-            JS_FreeValue(ctx, *--sp);
+            jsop_free(ctx, *--sp);
         }
         BREAK;
 }
@@ -5962,7 +6229,7 @@ static JS_OP_FN(jsop_add_loc)
                 op1 = JS_ConcatString(ctx, js_dup(*pv), op1);
                 if (JS_IsException(op1))
                     JS_THROW();
-                set_value(ctx, pv, op1);
+                jsop_set_value(ctx, pv, op1);
             } else {
                 JSValue ops[2];
                 /* In case of exception, js_add_slow frees ops[0]
@@ -5973,7 +6240,7 @@ static JS_OP_FN(jsop_add_loc)
                 sp--;
                 if (js_add_slow(ctx, ops + 2))
                     JS_THROW();
-                set_value(ctx, pv, ops[0]);
+                jsop_set_value(ctx, pv, ops[0]);
             }
         }
         BREAK;
@@ -6265,7 +6532,7 @@ static JS_OP_FN(jsop_inc_loc)
                 op1 = js_dup(op1);
                 if (js_unary_arith_slow(ctx, &op1 + 1, OP_inc))
                     JS_THROW();
-                set_value(ctx, &var_buf[idx], op1);
+                jsop_set_value(ctx, &var_buf[idx], op1);
             }
         }
         BREAK;
@@ -6312,7 +6579,7 @@ static JS_OP_FN(jsop_dec_loc)
                 op1 = js_dup(op1);
                 if (js_unary_arith_slow(ctx, &op1 + 1, OP_dec))
                     JS_THROW();
-                set_value(ctx, &var_buf[idx], op1);
+                jsop_set_value(ctx, &var_buf[idx], op1);
             }
         }
         BREAK;
@@ -6621,13 +6888,13 @@ static JS_OP_FN(jsop_lt)
             } else if (0 && JS_VALUE_GET_TAG(op1) == JS_TAG_OBJECT &&
                        JS_VALUE_GET_TAG(op2) == JS_TAG_OBJECT) {
                 sp[-2] = js_bool((JS_VALUE_GET_OBJ(op1) == JS_VALUE_GET_OBJ(op2)) < 1);
-                JS_FreeValue(ctx, op1);
-                JS_FreeValue(ctx, op2);
+                jsop_free(ctx, op1);
+                jsop_free(ctx, op2);
                 sp--;
             } else if (0 && js_cmp_nullish(op1, op2, 0)) {
                 sp[-2] = js_bool(js_eq_nullish(op1, op2, 0) < 1);
-                JS_FreeValue(ctx, op1);
-                JS_FreeValue(ctx, op2);
+                jsop_free(ctx, op1);
+                jsop_free(ctx, op2);
                 sp--;
             } else {
                 sf->cur_pc = pc;
@@ -6675,13 +6942,13 @@ static JS_OP_FN(jsop_lte)
             } else if (0 && JS_VALUE_GET_TAG(op1) == JS_TAG_OBJECT &&
                        JS_VALUE_GET_TAG(op2) == JS_TAG_OBJECT) {
                 sp[-2] = js_bool((JS_VALUE_GET_OBJ(op1) == JS_VALUE_GET_OBJ(op2)) <= 1);
-                JS_FreeValue(ctx, op1);
-                JS_FreeValue(ctx, op2);
+                jsop_free(ctx, op1);
+                jsop_free(ctx, op2);
                 sp--;
             } else if (0 && js_cmp_nullish(op1, op2, 0)) {
                 sp[-2] = js_bool(js_eq_nullish(op1, op2, 0) <= 1);
-                JS_FreeValue(ctx, op1);
-                JS_FreeValue(ctx, op2);
+                jsop_free(ctx, op1);
+                jsop_free(ctx, op2);
                 sp--;
             } else {
                 sf->cur_pc = pc;
@@ -6729,13 +6996,13 @@ static JS_OP_FN(jsop_gt)
             } else if (0 && JS_VALUE_GET_TAG(op1) == JS_TAG_OBJECT &&
                        JS_VALUE_GET_TAG(op2) == JS_TAG_OBJECT) {
                 sp[-2] = js_bool((JS_VALUE_GET_OBJ(op1) == JS_VALUE_GET_OBJ(op2)) > 1);
-                JS_FreeValue(ctx, op1);
-                JS_FreeValue(ctx, op2);
+                jsop_free(ctx, op1);
+                jsop_free(ctx, op2);
                 sp--;
             } else if (0 && js_cmp_nullish(op1, op2, 0)) {
                 sp[-2] = js_bool(js_eq_nullish(op1, op2, 0) > 1);
-                JS_FreeValue(ctx, op1);
-                JS_FreeValue(ctx, op2);
+                jsop_free(ctx, op1);
+                jsop_free(ctx, op2);
                 sp--;
             } else {
                 sf->cur_pc = pc;
@@ -6783,13 +7050,13 @@ static JS_OP_FN(jsop_gte)
             } else if (0 && JS_VALUE_GET_TAG(op1) == JS_TAG_OBJECT &&
                        JS_VALUE_GET_TAG(op2) == JS_TAG_OBJECT) {
                 sp[-2] = js_bool((JS_VALUE_GET_OBJ(op1) == JS_VALUE_GET_OBJ(op2)) >= 1);
-                JS_FreeValue(ctx, op1);
-                JS_FreeValue(ctx, op2);
+                jsop_free(ctx, op1);
+                jsop_free(ctx, op2);
                 sp--;
             } else if (0 && js_cmp_nullish(op1, op2, 0)) {
                 sp[-2] = js_bool(js_eq_nullish(op1, op2, 0) >= 1);
-                JS_FreeValue(ctx, op1);
-                JS_FreeValue(ctx, op2);
+                jsop_free(ctx, op1);
+                jsop_free(ctx, op2);
                 sp--;
             } else {
                 sf->cur_pc = pc;
@@ -6837,13 +7104,13 @@ static JS_OP_FN(jsop_eq)
             } else if (1 && JS_VALUE_GET_TAG(op1) == JS_TAG_OBJECT &&
                        JS_VALUE_GET_TAG(op2) == JS_TAG_OBJECT) {
                 sp[-2] = js_bool((JS_VALUE_GET_OBJ(op1) == JS_VALUE_GET_OBJ(op2)) == 1);
-                JS_FreeValue(ctx, op1);
-                JS_FreeValue(ctx, op2);
+                jsop_free(ctx, op1);
+                jsop_free(ctx, op2);
                 sp--;
             } else if (1 && js_cmp_nullish(op1, op2, 1)) {
                 sp[-2] = js_bool(js_eq_nullish(op1, op2, 1) == 1);
-                JS_FreeValue(ctx, op1);
-                JS_FreeValue(ctx, op2);
+                jsop_free(ctx, op1);
+                jsop_free(ctx, op2);
                 sp--;
             } else {
                 sf->cur_pc = pc;
@@ -6891,13 +7158,13 @@ static JS_OP_FN(jsop_neq)
             } else if (1 && JS_VALUE_GET_TAG(op1) == JS_TAG_OBJECT &&
                        JS_VALUE_GET_TAG(op2) == JS_TAG_OBJECT) {
                 sp[-2] = js_bool((JS_VALUE_GET_OBJ(op1) == JS_VALUE_GET_OBJ(op2)) != 1);
-                JS_FreeValue(ctx, op1);
-                JS_FreeValue(ctx, op2);
+                jsop_free(ctx, op1);
+                jsop_free(ctx, op2);
                 sp--;
             } else if (1 && js_cmp_nullish(op1, op2, 1)) {
                 sp[-2] = js_bool(js_eq_nullish(op1, op2, 1) != 1);
-                JS_FreeValue(ctx, op1);
-                JS_FreeValue(ctx, op2);
+                jsop_free(ctx, op1);
+                jsop_free(ctx, op2);
                 sp--;
             } else {
                 sf->cur_pc = pc;
@@ -6945,13 +7212,13 @@ static JS_OP_FN(jsop_strict_eq)
             } else if (2 && JS_VALUE_GET_TAG(op1) == JS_TAG_OBJECT &&
                        JS_VALUE_GET_TAG(op2) == JS_TAG_OBJECT) {
                 sp[-2] = js_bool((JS_VALUE_GET_OBJ(op1) == JS_VALUE_GET_OBJ(op2)) == 1);
-                JS_FreeValue(ctx, op1);
-                JS_FreeValue(ctx, op2);
+                jsop_free(ctx, op1);
+                jsop_free(ctx, op2);
                 sp--;
             } else if (2 && js_cmp_nullish(op1, op2, 2)) {
                 sp[-2] = js_bool(js_eq_nullish(op1, op2, 2) == 1);
-                JS_FreeValue(ctx, op1);
-                JS_FreeValue(ctx, op2);
+                jsop_free(ctx, op1);
+                jsop_free(ctx, op2);
                 sp--;
             } else {
                 sf->cur_pc = pc;
@@ -6999,13 +7266,13 @@ static JS_OP_FN(jsop_strict_neq)
             } else if (2 && JS_VALUE_GET_TAG(op1) == JS_TAG_OBJECT &&
                        JS_VALUE_GET_TAG(op2) == JS_TAG_OBJECT) {
                 sp[-2] = js_bool((JS_VALUE_GET_OBJ(op1) == JS_VALUE_GET_OBJ(op2)) != 1);
-                JS_FreeValue(ctx, op1);
-                JS_FreeValue(ctx, op2);
+                jsop_free(ctx, op1);
+                jsop_free(ctx, op2);
                 sp--;
             } else if (2 && js_cmp_nullish(op1, op2, 2)) {
                 sp[-2] = js_bool(js_eq_nullish(op1, op2, 2) != 1);
-                JS_FreeValue(ctx, op1);
-                JS_FreeValue(ctx, op2);
+                jsop_free(ctx, op1);
+                jsop_free(ctx, op2);
                 sp--;
             } else {
                 sf->cur_pc = pc;
@@ -7123,7 +7390,7 @@ static JS_OP_FN(jsop_typeof)
 
             op1 = sp[-1];
             atom = js_operator_typeof(ctx, op1);
-            JS_FreeValue(ctx, op1);
+            jsop_free(ctx, op1);
             sp[-1] = JS_AtomToString(ctx, atom);
         }
         BREAK;
@@ -7221,7 +7488,7 @@ static JS_OP_FN(jsop_to_object)
             ret_val = JS_ToObject(ctx, sp[-1]);
             if (JS_IsException(ret_val))
                 JS_THROW();
-            JS_FreeValue(ctx, sp[-1]);
+            jsop_free(ctx, sp[-1]);
             sp[-1] = ret_val;
         }
         BREAK;
@@ -7257,7 +7524,7 @@ static JS_OP_FN(jsop_to_propkey)
             ret_val = JS_ToPropertyKey(ctx, sp[-1]);
             if (JS_IsException(ret_val))
                 JS_THROW();
-            JS_FreeValue(ctx, sp[-1]);
+            jsop_free(ctx, sp[-1]);
             sp[-1] = ret_val;
             break;
         }
@@ -7300,7 +7567,7 @@ static JS_OP_FN(jsop_to_propkey2)
             ret_val = JS_ToPropertyKey(ctx, sp[-1]);
             if (JS_IsException(ret_val))
                 JS_THROW();
-            JS_FreeValue(ctx, sp[-1]);
+            jsop_free(ctx, sp[-1]);
             sp[-1] = ret_val;
             break;
         }
@@ -7367,7 +7634,7 @@ static JS_OP_FN(jsop_with_get_var)
                         if (unlikely(JS_IsException(val)))
                             JS_THROW();
                     }
-                    set_value(ctx, &sp[-1], val);
+                    jsop_set_value(ctx, &sp[-1], val);
                     break;
                 case OP_with_put_var:
                     ret = JS_HasProperty(ctx, obj, atom);
@@ -7379,7 +7646,7 @@ static JS_OP_FN(jsop_with_get_var)
                         JS_THROW();
                     ret = JS_SetPropertyInternal(ctx, obj, atom, sp[-2],
                                                  JS_PROP_THROW_STRICT);
-                    JS_FreeValue(ctx, sp[-1]);
+                    jsop_free(ctx, sp[-1]);
                     sp -= 2;
                     if (unlikely(ret < 0))
                         JS_THROW();
@@ -7388,7 +7655,7 @@ static JS_OP_FN(jsop_with_get_var)
                     ret = JS_DeleteProperty(ctx, obj, atom, 0);
                     if (unlikely(ret < 0))
                         JS_THROW();
-                    JS_FreeValue(ctx, sp[-1]);
+                    jsop_free(ctx, sp[-1]);
                     sp[-1] = js_bool(ret);
                     break;
                 case OP_with_make_ref:
@@ -7413,7 +7680,7 @@ static JS_OP_FN(jsop_with_get_var)
                     }
                     if (!is_with) {
                         /* not an object environment record */
-                        JS_FreeValue(ctx, sp[-1]);
+                        jsop_free(ctx, sp[-1]);
                         sp[-1] = JS_UNDEFINED;
                     }
                     *sp++ = val;
@@ -7423,7 +7690,7 @@ static JS_OP_FN(jsop_with_get_var)
                     val = JS_GetProperty(ctx, obj, atom);
                     if (unlikely(JS_IsException(val)))
                         JS_THROW();
-                    JS_FreeValue(ctx, sp[-1]);
+                    jsop_free(ctx, sp[-1]);
                     sp[-1] = JS_UNDEFINED;
                     *sp++ = val;
                     break;
@@ -7432,7 +7699,7 @@ static JS_OP_FN(jsop_with_get_var)
             } else {
             no_with:
                 /* if not jumping, drop the object argument */
-                JS_FreeValue(ctx, sp[-1]);
+                jsop_free(ctx, sp[-1]);
                 sp--;
             }
         }
@@ -7475,7 +7742,7 @@ static no_inline JSValue js_op_finish(JSContext *ctx, JSValue *sp, JSInterpFrame
     }
     /* free the local variables and stack */
     for(pval = f->local_buf; pval < sp; pval++) {
-        JS_FreeValue(ctx, *pval);
+        jsop_free(ctx, *pval);
     }
     rt->current_stack_frame = sf->prev_frame;
     return ret_val;
@@ -7516,7 +7783,7 @@ static JS_OP_FN(jsop_call_constructor)
             if (unlikely(JS_IsException(ret_val)))
                 JS_THROW();
             for(i = -2; i < call_argc; i++)
-                JS_FreeValue(ctx, call_argv[i]);
+                jsop_free(ctx, call_argv[i]);
             sp -= call_argc + 2;
             *sp++ = ret_val;
         }
@@ -7921,7 +8188,7 @@ static JS_OP_FN(jsop_is_undefined_or_null)
             JS_VALUE_GET_TAG(sp[-1]) == JS_TAG_NULL) {
             { sp[-1] = JS_TRUE; BREAK; }
         } else {
-            { JS_FreeValue(ctx, sp[-1]); sp[-1] = JS_FALSE; BREAK; }
+            { jsop_free(ctx, sp[-1]); sp[-1] = JS_FALSE; BREAK; }
         }
 }
 
@@ -7949,7 +8216,7 @@ static JS_OP_FN(jsop_is_undefined)
         if (JS_VALUE_GET_TAG(sp[-1]) == JS_TAG_UNDEFINED) {
             { sp[-1] = JS_TRUE; BREAK; }
         } else {
-            { JS_FreeValue(ctx, sp[-1]); sp[-1] = JS_FALSE; BREAK; }
+            { jsop_free(ctx, sp[-1]); sp[-1] = JS_FALSE; BREAK; }
         }
 }
 
@@ -7977,7 +8244,7 @@ static JS_OP_FN(jsop_is_null)
         if (JS_VALUE_GET_TAG(sp[-1]) == JS_TAG_NULL) {
             { sp[-1] = JS_TRUE; BREAK; }
         } else {
-            { JS_FreeValue(ctx, sp[-1]); sp[-1] = JS_FALSE; BREAK; }
+            { jsop_free(ctx, sp[-1]); sp[-1] = JS_FALSE; BREAK; }
         }
         /* XXX: could merge to a single opcode */
 }
@@ -8005,9 +8272,9 @@ static JS_OP_FN(jsop_typeof_is_undefined)
 
         /* different from OP_is_undefined because of isHTMLDDA */
         if (js_operator_typeof(ctx, sp[-1]) == JS_ATOM_undefined) {
-            { JS_FreeValue(ctx, sp[-1]); sp[-1] = JS_TRUE; BREAK; }
+            { jsop_free(ctx, sp[-1]); sp[-1] = JS_TRUE; BREAK; }
         } else {
-            { JS_FreeValue(ctx, sp[-1]); sp[-1] = JS_FALSE; BREAK; }
+            { jsop_free(ctx, sp[-1]); sp[-1] = JS_FALSE; BREAK; }
         }
 }
 
@@ -8033,9 +8300,9 @@ static JS_OP_FN(jsop_typeof_is_function)
     JSValue *call_argv;
 
         if (js_operator_typeof(ctx, sp[-1]) == JS_ATOM_function) {
-            { JS_FreeValue(ctx, sp[-1]); sp[-1] = JS_TRUE; BREAK; }
+            { jsop_free(ctx, sp[-1]); sp[-1] = JS_TRUE; BREAK; }
         } else {
-            { JS_FreeValue(ctx, sp[-1]); sp[-1] = JS_FALSE; BREAK; }
+            { jsop_free(ctx, sp[-1]); sp[-1] = JS_FALSE; BREAK; }
         }
 }
 
@@ -8059,7 +8326,7 @@ static JS_OP_FN(jsop_call)
     if (unlikely(JS_IsException(ret_val)))
         JS_THROW();
     for(i = -1; i < call_argc; i++)
-        JS_FreeValue(ctx, call_argv[i]);
+        jsop_free(ctx, call_argv[i]);
     sp -= call_argc + 1;
     *sp++ = ret_val;
     BREAK;
@@ -8081,7 +8348,7 @@ static JS_OP_FN(jsop_call_method)
     if (unlikely(JS_IsException(ret_val)))
         JS_THROW();
     for(i = -2; i < call_argc; i++)
-        JS_FreeValue(ctx, call_argv[i]);
+        jsop_free(ctx, call_argv[i]);
     sp -= call_argc + 2;
     *sp++ = ret_val;
     BREAK;
@@ -8153,7 +8420,7 @@ static JS_OP_FN(js_op_step)
                 if (opcode == OP_tail_call)
                     goto done;
                 for(i = -1; i < call_argc; i++)
-                    JS_FreeValue(ctx, call_argv[i]);
+                    jsop_free(ctx, call_argv[i]);
                 sp -= call_argc + 1;
                 *sp++ = ret_val;
             }
@@ -8170,7 +8437,7 @@ static JS_OP_FN(js_op_step)
                 if (unlikely(JS_IsException(ret_val)))
                     goto exception;
                 for(i = -2; i < call_argc; i++)
-                    JS_FreeValue(ctx, call_argv[i]);
+                    jsop_free(ctx, call_argv[i]);
                 sp -= call_argc + 2;
                 *sp++ = ret_val;
             }
@@ -8200,7 +8467,7 @@ static JS_OP_FN(js_op_step)
                 if (opcode == OP_tail_call_method)
                     goto done;
                 for(i = -2; i < call_argc; i++)
-                    JS_FreeValue(ctx, call_argv[i]);
+                    jsop_free(ctx, call_argv[i]);
                 sp -= call_argc + 2;
                 *sp++ = ret_val;
             }
@@ -8238,9 +8505,9 @@ static JS_OP_FN(js_op_step)
                 ret_val = js_function_apply(ctx, sp[-3], 2, vc(&sp[-2]), magic);
                 if (unlikely(JS_IsException(ret_val)))
                     goto exception;
-                JS_FreeValue(ctx, sp[-3]);
-                JS_FreeValue(ctx, sp[-2]);
-                JS_FreeValue(ctx, sp[-1]);
+                jsop_free(ctx, sp[-3]);
+                jsop_free(ctx, sp[-2]);
+                jsop_free(ctx, sp[-1]);
                 sp -= 3;
                 *sp++ = ret_val;
             }
@@ -8284,7 +8551,7 @@ static JS_OP_FN(js_op_step)
                 if (JS_IsException(super))
                     goto exception;
                 ret = JS_CallConstructor2(ctx, super, new_target, argc, argv);
-                JS_FreeValue(ctx, super);
+                jsop_free(ctx, super);
                 if (JS_IsException(ret))
                     goto exception;
                 *sp++ = ret;
@@ -8322,7 +8589,7 @@ static JS_OP_FN(js_op_step)
                 if (unlikely(JS_IsException(ret_val)))
                     goto exception;
                 for(i = -1; i < call_argc; i++)
-                    JS_FreeValue(ctx, call_argv[i]);
+                    jsop_free(ctx, call_argv[i]);
                 sp -= call_argc + 1;
                 *sp++ = ret_val;
             }
@@ -8520,12 +8787,12 @@ static JS_OP_FN(js_op_step)
                 goto free_and_set_false;
             }
         free_and_set_true:
-            JS_FreeValue(ctx, sp[-1]);
+            jsop_free(ctx, sp[-1]);
         set_true:
             sp[-1] = JS_TRUE;
             BREAK;
         free_and_set_false:
-            JS_FreeValue(ctx, sp[-1]);
+            jsop_free(ctx, sp[-1]);
             sp[-1] = JS_FALSE;
             BREAK;
         CASE(OP_invalid):
@@ -8547,12 +8814,12 @@ static JS_OP_FN(js_op_step)
     if (!JS_IsUncatchableError(rt->current_exception)) {
         while (sp > stack_buf) {
             JSValue val = *--sp;
-            JS_FreeValue(ctx, val);
+            jsop_free(ctx, val);
             if (JS_VALUE_GET_TAG(val) == JS_TAG_CATCH_OFFSET) {
                 int pos = JS_VALUE_GET_INT(val);
                 if (pos == 0) {
                     /* enumerator: close it with a throw */
-                    JS_FreeValue(ctx, sp[-1]); /* drop the next method */
+                    jsop_free(ctx, sp[-1]); /* drop the next method */
                     sp--;
                     JS_IteratorClose(ctx, sp[-1], true);
                 } else {
@@ -8583,7 +8850,7 @@ static JS_OP_FN(js_op_step)
         }
         /* free the local variables and stack */
         for(pval = local_buf; pval < sp; pval++) {
-            JS_FreeValue(ctx, *pval);
+            jsop_free(ctx, *pval);
         }
     }
     rt->current_stack_frame = sf->prev_frame;
