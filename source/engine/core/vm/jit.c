@@ -90,6 +90,7 @@ typedef struct JSJitState {
     int module_count;
     MIR_item_t proto_dup, proto_free, proto_poll, import_dup, import_free, import_poll;
     MIR_item_t proto_bool, import_bool, import_free_zero;
+    MIR_item_t proto_ff, proto_fff; /* double (double) and double (double, double): Math's C functions */
     MIR_item_t proto_h[7], import_h[16]; /* the helpers, by number of arguments and by number */
 } JSJitState;
 
@@ -1839,6 +1840,127 @@ static MIR_insn_code_t jit_cmp_set(int cmp)
 }
 
 /* translates the instruction at pos; returns 0 if it fell through to the next one */
+/* the double in d as a number JSValue in slot k, as js_number() makes it: an
+   int when d is one (not -0), a float otherwise */
+static void jit_store_number(JSJitGen *g, int k, MIR_reg_t d)
+{
+    MIR_label_t is_float = jit_new_label(g), done = jit_new_label(g);
+
+    G_EMIT(MIR_D2I, G_REG(g->t4), G_REG(d));
+    G_EMIT(MIR_EXT32, G_REG(g->t3), G_REG(g->t4));
+    G_EMIT(MIR_BNE, G_LAB(is_float), G_REG(g->t3), G_REG(g->t4));
+    G_EMIT(MIR_I2D, G_REG(g->d2), G_REG(g->t4));
+    G_EMIT(MIR_DBNE, G_LAB(is_float), G_REG(g->d2), G_REG(d));
+    {
+        MIR_label_t not_zero = jit_new_label(g);
+        G_EMIT(MIR_BNE, G_LAB(not_zero), G_REG(g->t4), G_INT(0));
+        /* zero: -0 stays a float */
+        G_EMIT(MIR_DMOV, G_DSLOT(k), G_REG(d));
+        G_EMIT(MIR_MOV, G_REG(g->t3), G_MSLOT(k));
+        G_EMIT(MIR_BLT, G_LAB(is_float), G_REG(g->t3), G_INT(0));
+        MIR_append_insn(g->c, g->func, not_zero);
+    }
+    G_EMIT(MIR_UEXT32, G_REG(g->t4), G_REG(g->t4));
+    G_EMIT(MIR_MOV, G_SLOT(k), G_REG(g->t4));
+    G_EMIT(MIR_JMP, G_LAB(done));
+    MIR_append_insn(g->c, g->func, is_float);
+    jit_store_float(g, k, d);
+    MIR_append_insn(g->c, g->func, done);
+}
+
+static JSValue js_math_min_max(JSContext *ctx, JSValueConst this_val,
+                               int argc, JSValueConst *argv, int magic);
+
+/* a call (method: this under the function) with argc arguments. A C function of
+   numbers, as most of Math is (cproto f_f or f_f_f, with number arguments), is
+   called directly with doubles, and Math.min or Math.max of two ints is done
+   here; anything else goes to js_jit_op_call(). These C functions cannot throw,
+   look at the stack or allocate, so the frame that the call would push is not
+   needed. */
+static void jit_call(JSJitGen *g, int level, int next, int argc, int method)
+{
+    MIR_reg_t t1 = g->t1, t2 = g->t2;
+    int fk = level - argc - 1, first = fk - method;
+
+    if (argc == 1 || argc == 2) {
+        MIR_label_t generic = jit_new_label(g), out = jit_new_label(g), minmax = jit_new_label(g);
+        G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(fk));
+        G_EMIT(MIR_URSH, G_REG(g->t3), G_REG(t1), G_INT(48));
+        G_EMIT(MIR_BNE, G_LAB(generic), G_REG(g->t3), G_INT((uint16_t)JS_TAG_OBJECT));
+        G_EMIT(MIR_LSH, G_REG(g->t5), G_REG(t1), G_INT(16));
+        G_EMIT(MIR_RSH, G_REG(g->t5), G_REG(g->t5), G_INT(16));
+        G_EMIT(MIR_MOV, G_REG(g->t3),
+               MIR_new_mem_op(g->c, MIR_T_U16, offsetof(JSObject, class_id), g->t5, 0, 1));
+        G_EMIT(MIR_BNE, G_LAB(generic), G_REG(g->t3), G_INT(JS_CLASS_C_FUNCTION));
+        G_EMIT(MIR_MOV, G_REG(g->t3),
+               MIR_new_mem_op(g->c, MIR_T_U8, offsetof(JSObject, u.cfunc.cproto), g->t5, 0, 1));
+        G_EMIT(MIR_MOV, G_REG(g->t6), G_MEM(g->t5, offsetof(JSObject, u.cfunc.c_function)));
+        if (argc == 2)
+            G_EMIT(MIR_BEQ, G_LAB(minmax), G_REG(g->t3), G_INT(JS_CFUNC_generic_magic));
+        G_EMIT(MIR_BNE, G_LAB(generic), G_REG(g->t3), G_INT(argc == 1 ? JS_CFUNC_f_f : JS_CFUNC_f_f_f));
+        /* the arguments as doubles; a slot of raw bits gets its value back on the way out */
+        G_EMIT(MIR_MOV, G_REG(t2), G_SLOT(level - argc));
+        if (argc == 1) {
+            jit_load_number(g, level - 1, t2, g->d1, generic);
+            MIR_append_insn(g->c, g->func, MIR_new_call_insn(g->c, 4, MIR_new_ref_op(g->c, g->j->proto_ff),
+                                                             G_REG(g->t6), G_REG(g->d1), G_REG(g->d1)));
+        } else {
+            G_EMIT(MIR_MOV, G_REG(g->t4), G_SLOT(level - 1));
+            G_EMIT(MIR_MOV, G_REG(t1), G_REG(g->t4));
+            jit_load_numbers(g, level - 2, t2, t1, generic);
+            MIR_append_insn(g->c, g->func, MIR_new_call_insn(g->c, 5, MIR_new_ref_op(g->c, g->j->proto_fff),
+                                                             G_REG(g->t6), G_REG(g->d1), G_REG(g->d1), G_REG(g->d2)));
+        }
+        /* the function and this: numbers need no free */
+        G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(fk));
+        jit_free_slot(g, t1, fk);
+        if (method) {
+            G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(first));
+            jit_free_slot(g, t1, first);
+        }
+        jit_store_number(g, first, g->d1);
+        G_EMIT(MIR_JMP, G_LAB(out));
+        if (argc == 2) {
+            /* Math.min and Math.max of two ints */
+            MIR_append_insn(g->c, g->func, minmax);
+            G_EMIT(MIR_BNE, G_LAB(generic), G_REG(g->t6), G_UINT((uintptr_t)js_math_min_max));
+            G_EMIT(MIR_MOV, G_REG(t2), G_SLOT(level - 2));
+            G_EMIT(MIR_MOV, G_REG(g->t4), G_SLOT(level - 1));
+            jit_need_ints(g, t2, g->t4, generic);
+            G_EMIT(MIR_EXT32, G_REG(t2), G_REG(t2));
+            G_EMIT(MIR_EXT32, G_REG(g->t4), G_REG(g->t4));
+            G_EMIT(MIR_MOV, G_REG(g->t3),
+                   MIR_new_mem_op(g->c, MIR_T_I16, offsetof(JSObject, u.cfunc.magic), g->t5, 0, 1));
+            {
+                MIR_label_t is_max = jit_new_label(g), keep = jit_new_label(g);
+                G_EMIT(MIR_BNE, G_LAB(is_max), G_REG(g->t3), G_INT(0));
+                G_EMIT(MIR_BLE, G_LAB(keep), G_REG(t2), G_REG(g->t4));
+                G_EMIT(MIR_MOV, G_REG(t2), G_REG(g->t4));
+                G_EMIT(MIR_JMP, G_LAB(keep));
+                MIR_append_insn(g->c, g->func, is_max);
+                G_EMIT(MIR_BGE, G_LAB(keep), G_REG(t2), G_REG(g->t4));
+                G_EMIT(MIR_MOV, G_REG(t2), G_REG(g->t4));
+                MIR_append_insn(g->c, g->func, keep);
+            }
+            G_EMIT(MIR_UEXT32, G_REG(t2), G_REG(t2));
+            G_EMIT(MIR_MOV, G_REG(g->t4), G_REG(t2));
+            G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(fk));
+            jit_free_slot(g, t1, fk);
+            if (method) {
+                G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(first));
+                jit_free_slot(g, t1, first);
+            }
+            G_EMIT(MIR_MOV, G_SLOT(first), G_REG(g->t4));
+            G_EMIT(MIR_JMP, G_LAB(out));
+        }
+        MIR_append_insn(g->c, g->func, generic);
+        jit_helper(g, JIT_H_CALL, level, next, 2, G_INT(argc), G_INT(method));
+        MIR_append_insn(g->c, g->func, out);
+        return;
+    }
+    jit_helper(g, JIT_H_CALL, level, next, 2, G_INT(argc), G_INT(method));
+}
+
 static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *poll_bail, int *poll_target)
 {
     const uint8_t *p = g->b->byte_code_buf + pos;
@@ -1952,13 +2074,13 @@ static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *
         g->out_kind = JK_PRIM | JK_BOOL;
         break;
     case OP_call0: case OP_call1: case OP_call2: case OP_call3:
-        jit_helper(g, JIT_H_CALL, level, next, 2, G_INT(op - OP_call0), G_INT(0));
+        jit_call(g, level, next, op - OP_call0, 0);
         break;
     case OP_call:
-        jit_helper(g, JIT_H_CALL, level, next, 2, G_INT(get_u16(p + 1)), G_INT(0));
+        jit_call(g, level, next, get_u16(p + 1), 0);
         break;
     case OP_call_method:
-        jit_helper(g, JIT_H_CALL, level, next, 2, G_INT(get_u16(p + 1)), G_INT(1));
+        jit_call(g, level, next, get_u16(p + 1), 1);
         break;
     case OP_tail_call:
     case OP_tail_call_method: {
@@ -2711,6 +2833,11 @@ static JSJitCode *js_jit_compile(JSContext *ctx, JSFunctionBytecode *b)
         j->proto_bool = MIR_new_proto(g->c, "p_bool", 1, &rt64, 2, MIR_T_P, "c", MIR_T_I64, "v");
     }
     j->import_bool = MIR_new_import(g->c, "js_jit_to_bool");
+    {
+        MIR_type_t rd = MIR_T_D;
+        j->proto_ff = MIR_new_proto(g->c, "p_ff", 1, &rd, 1, MIR_T_D, "x");
+        j->proto_fff = MIR_new_proto(g->c, "p_fff", 1, &rd, 2, MIR_T_D, "x", MIR_T_D, "y");
+    }
     {
         static const char *const arg_names[6] = { "a0", "a1", "a2", "a3", "a4", "a5" };
         MIR_type_t rt64 = MIR_T_I64;
