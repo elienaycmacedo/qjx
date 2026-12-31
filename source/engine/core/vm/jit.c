@@ -1453,13 +1453,29 @@ static void jit_need_not_ints(JSJitGen *g, MIR_reg_t a, MIR_reg_t b2, MIR_label_
    bytes of Uint8Array and Uint8ClampedArray, i32, f32, f64), with the address of
    its data in t5; anything else to miss */
 static void jit_typed_probe(JSJitGen *g, MIR_reg_t idx, MIR_label_t miss, MIR_label_t u8, MIR_label_t u8c,
-                            MIR_label_t i32, MIR_label_t f32, MIR_label_t f64)
+                            MIR_label_t i32, MIR_label_t f32, MIR_label_t f64, bool write)
 {
     /* the class is in t3; u.array.count is a field of every object, meaningful
        only for the classes below */
     G_EMIT(MIR_MOV, G_REG(g->t4),
            MIR_new_mem_op(g->c, MIR_T_U32, offsetof(JSObject, u.array.count), g->t5, 0, 1));
     G_EMIT(MIR_UBGE, G_LAB(miss), G_REG(idx), G_REG(g->t4));
+    if (write) {
+        /* the classes below are typed arrays (idx below a count of 0 never got here
+           for others): a write to an immutable buffer throws, in the helper */
+        MIR_label_t typed = jit_new_label(g);
+        G_EMIT(MIR_BEQ, G_LAB(typed), G_REG(g->t3), G_INT(JS_CLASS_FLOAT64_ARRAY));
+        G_EMIT(MIR_BEQ, G_LAB(typed), G_REG(g->t3), G_INT(JS_CLASS_INT32_ARRAY));
+        G_EMIT(MIR_BEQ, G_LAB(typed), G_REG(g->t3), G_INT(JS_CLASS_UINT8_ARRAY));
+        G_EMIT(MIR_BEQ, G_LAB(typed), G_REG(g->t3), G_INT(JS_CLASS_UINT8C_ARRAY));
+        G_EMIT(MIR_BNE, G_LAB(miss), G_REG(g->t3), G_INT(JS_CLASS_FLOAT32_ARRAY));
+        MIR_append_insn(g->c, g->func, typed);
+        G_EMIT(MIR_MOV, G_REG(g->t4), G_MEM(g->t5, offsetof(JSObject, u.typed_array)));
+        G_EMIT(MIR_MOV, G_REG(g->t4), G_MEM(g->t4, offsetof(JSTypedArray, buffer)));
+        G_EMIT(MIR_MOV, G_REG(g->t4), G_MEM(g->t4, offsetof(JSObject, u.array_buffer)));
+        G_EMIT(MIR_MOV, G_REG(g->t4), MIR_new_mem_op(g->c, MIR_T_U8, offsetof(JSArrayBuffer, immutable), g->t4, 0, 1));
+        G_EMIT(MIR_BNE, G_LAB(miss), G_REG(g->t4), G_INT(0));
+    }
     G_EMIT(MIR_MOV, G_REG(g->t5), G_MEM(g->t5, offsetof(JSObject, u.array.u.ptr)));
     G_EMIT(MIR_BEQ, G_LAB(f64), G_REG(g->t3), G_INT(JS_CLASS_FLOAT64_ARRAY));
     G_EMIT(MIR_BEQ, G_LAB(i32), G_REG(g->t3), G_INT(JS_CLASS_INT32_ARRAY));
@@ -2852,7 +2868,7 @@ static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *
         G_EMIT(MIR_JMP, G_LAB(out));
         /* typed arrays, as js_get_fast_array_element() reads them */
         MIR_append_insn(g->c, g->func, typed);
-        jit_typed_probe(g, t2, miss, u8, u8, i32, f32, f64);
+        jit_typed_probe(g, t2, miss, u8, u8, i32, f32, f64, false);
         MIR_append_insn(g->c, g->func, u8);
         G_EMIT(MIR_MOV, G_REG(g->t6), MIR_new_mem_op(g->c, MIR_T_U8, 0, g->t5, t2, 1));
         G_EMIT(MIR_MOV, G_SLOT(level - 2), G_REG(g->t6));
@@ -2898,7 +2914,7 @@ static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *
         G_EMIT(MIR_JMP, G_LAB(out));
         /* typed arrays, for a number value (Uint8ClampedArray rounds: the helper) */
         MIR_append_insn(g->c, g->func, typed);
-        jit_typed_probe(g, t2, miss, u8, miss, i32, f32, f64);
+        jit_typed_probe(g, t2, miss, u8, miss, i32, f32, f64, true);
         MIR_append_insn(g->c, g->func, u8);
         G_EMIT(MIR_MOV, G_REG(g->t6), G_SLOT(level - 1));
         jit_to_int32(g, level - 1, g->t6, miss);
