@@ -481,11 +481,52 @@ static int64_t js_jit_op_generic(JSContext *ctx, JSInterpFrame *f, JSValue *sp, 
         sp[-1] = js_bool(!res);
         return 0;
     }
-    case OP_instanceof:
+    case OP_instanceof: {
+        /* x instanceof F, for an ordinary function F whose prototype is
+           Function.prototype and that has no @@hasInstance of its own: the method
+           is then Function.prototype[@@hasInstance], which cannot be changed (not
+           writable, not configurable), so its steps (OrdinaryHasInstance) are done
+           here without the two lookups and the call */
+        JSValue fv = sp[-1], v = sp[-2];
+        if (JS_VALUE_GET_TAG(fv) == JS_TAG_OBJECT) {
+            JSObject *fp = JS_VALUE_GET_OBJ(fv), *proto, *q;
+            JSProperty *pr;
+            JSShapeProperty *prs;
+            if (fp->class_id == JS_CLASS_BYTECODE_FUNCTION &&
+                fp->shape->proto == JS_VALUE_GET_OBJ(ctx->function_proto) &&
+                !find_own_property(&pr, fp, JS_ATOM_Symbol_hasInstance) &&
+                (prs = find_own_property(&pr, fp, JS_ATOM_prototype)) &&
+                !(prs->flags & JS_PROP_TMASK) &&
+                JS_VALUE_GET_TAG(pr->u.value) == JS_TAG_OBJECT) {
+                int res = 0;
+                proto = JS_VALUE_GET_OBJ(pr->u.value);
+                if (JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT) {
+                    for (q = JS_VALUE_GET_OBJ(v)->shape->proto; q; q = q->shape->proto) {
+                        if (q == proto) {
+                            res = 1;
+                            break;
+                        }
+                    }
+                    /* a proxy on the way (its own shape has no prototype): the slow path */
+                    if (!res) {
+                        for (q = JS_VALUE_GET_OBJ(v); q->shape->proto; q = q->shape->proto)
+                            ;
+                        if (q->class_id == JS_CLASS_PROXY)
+                            goto instanceof_slow;
+                    }
+                }
+                JS_FreeValue(ctx, v);
+                JS_FreeValue(ctx, fv);
+                sp[-2] = js_bool(res);
+                return 0;
+            }
+        }
+    instanceof_slow:
         sf->cur_pc = pc;
         if (js_operator_instanceof(ctx, sp))
             goto exception;
         return 0;
+    }
     case OP_typeof: {
         JSValue op1 = sp[-1];
         JSAtom atom = js_operator_typeof(ctx, op1);
