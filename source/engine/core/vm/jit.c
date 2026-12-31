@@ -2255,13 +2255,16 @@ static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *
         if (next < g->b->byte_code_len && g->jt[next])
             jit_own_slots_now(g, level);
         break;
-    case OP_get_field:
+    case OP_get_field: case OP_get_length: case OP_lnot:
     case OP_drop: case OP_is_null: case OP_is_undefined: case OP_is_undefined_or_null:
     case OP_if_false: case OP_if_true: case OP_if_false8: case OP_if_true8:
         jit_own_slots_now(g, level - 1);
         break;
     case OP_eq: case OP_neq: case OP_strict_eq: case OP_strict_neq:
     case OP_lt: case OP_lte: case OP_gt: case OP_gte: case OP_cmp_if_false8:
+    case OP_add: case OP_sub: case OP_mul: case OP_div:
+    case OP_and: case OP_or: case OP_xor: case OP_shl: case OP_sar:
+    case OP_get_array_el:
         jit_own_slots_now(g, level - 2);
         break;
     default:
