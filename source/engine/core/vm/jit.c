@@ -78,7 +78,12 @@ typedef struct JSJitCode {
     uint16_t *entry_level; /* the depth of the stack there */
     JSJitArena *arena;
     struct JSJitCode *older; /* code that this one replaced, which may still be running */
+    int level; /* MIR's optimization level it was made at */
 } JSJitCode;
+
+/* calls of a function after its first compile that make it hot: compiled again at
+   MIR's level 2, which takes longer and makes better code */
+#define JS_JIT_HOT_CALLS 2000
 
 #define JS_JIT_RECOMPILE_CHANGES 2
 #define JS_JIT_RECOMPILES 3
@@ -91,6 +96,8 @@ typedef struct JSJitState {
        need 16-byte alignment, which js_malloc() does not give) */
     jmp_buf *error;
     char message[256];
+    int level; /* MIR's optimization level of the arenas; the next compile's in next_level */
+    int next_level;
     int module_count;
     MIR_item_t proto_dup, proto_free, proto_poll, import_dup, import_free, import_poll;
     MIR_item_t proto_bool, import_bool, import_free_zero;
@@ -220,6 +227,8 @@ static int64_t js_jit_poll(JSContext *ctx)
    handler would throw from; the machine code then gives the exception to the
    interpreter (js_op_step), which unwinds as it always does. */
 
+static JSJitCode *js_jit_get(JSContext *ctx, JSFunctionBytecode *b);
+
 /* a call from machine code of a function that has machine code too: the frame of
    js_call_frame() without its other cases, and straight into the callee's code */
 static JSValue js_jit_call_direct(JSContext *caller_ctx, JSValueConst func_obj, JSValueConst this_obj,
@@ -230,6 +239,13 @@ static JSValue js_jit_call_direct(JSContext *caller_ctx, JSValueConst func_obj, 
     JSFunctionBytecode *b = p->u.func.function_bytecode;
     JSJitCode *c = b->jit;
     JSStackFrame sf_s, *sf = &sf_s;
+    /* a new compile when the feedback changed or the function got hot (as js_jit_call()) */
+    if (unlikely(b->jit_changes >= JS_JIT_RECOMPILE_CHANGES) ||
+        (c->level < 2 && ++b->jit_calls >= JS_JIT_HOT_CALLS)) {
+        c = js_jit_get(caller_ctx, b);
+        if (!c)
+            return JS_CallInternal(caller_ctx, func_obj, this_obj, JS_UNDEFINED, argc, argv, 0);
+    }
     JSInterpFrame fr;
     JSValue *local_buf, *var_buf, *stack_buf, *arg_buf;
     int arg_allocated_size, i;
@@ -1024,6 +1040,9 @@ static JSJitState *js_jit_state(JSRuntime *rt)
         return NULL;
     js_jit_find_htmldda();
     js_jit_free_inline = !(getenv("TUXPO_JIT_FREE") && !strcmp(getenv("TUXPO_JIT_FREE"), "call"));
+    /* TUXPO_JIT_O sets the level of the first compile (1 by default); a hot
+       function gets level 2 */
+    j->level = getenv("TUXPO_JIT_O") ? atoi(getenv("TUXPO_JIT_O")) : 1;
     rt->jit = j;
     return j;
 }
@@ -1039,7 +1058,7 @@ static JSJitArena *js_jit_new_arena(JSRuntime *rt, JSJitState *j)
     a->mir = m = MIR_init2(NULL, getenv("TUXPO_JIT_DEFAULT_ALLOC") ? NULL : js_jit_code_alloc());
     MIR_set_error_func(m, js_jit_error);
     MIR_gen_init(m);
-    MIR_gen_set_optimize_level(m, getenv("TUXPO_JIT_O") ? atoi(getenv("TUXPO_JIT_O")) : 1);
+    MIR_gen_set_optimize_level(m, j->level);
     MIR_load_external(m, "js_jit_dup", (void *)js_jit_dup);
     MIR_load_external(m, "js_jit_free", (void *)js_jit_free);
     MIR_load_external(m, "js_jit_free_zero", (void *)js_jit_free_zero);
@@ -3348,8 +3367,13 @@ static JSJitCode *js_jit_compile(JSContext *ctx, JSFunctionBytecode *b)
     if (js_jit_debug && getenv("TUXPO_JIT_DUMP"))
         MIR_output_item(g->c, stderr, g->func);
     MIR_load_module(g->c, DLIST_TAIL(MIR_module_t, *MIR_get_module_list(g->c)));
+    code->level = j->next_level > j->level ? j->next_level : j->level;
+    if (code->level != j->level)
+        MIR_gen_set_optimize_level(g->c, code->level);
     MIR_link(g->c, MIR_set_gen_interface, NULL);
     code->fn = MIR_gen(g->c, g->func);
+    if (code->level != j->level)
+        MIR_gen_set_optimize_level(g->c, j->level);
     code->arena = j->cur;
     j->cur->live++;
     if (!code->fn)
@@ -3388,16 +3412,26 @@ static JSJitCode *js_jit_get(JSContext *ctx, JSFunctionBytecode *b)
     if (c == (void *)1)
         return NULL;
     if (c) {
-        if (likely(b->jit_changes < JS_JIT_RECOMPILE_CHANGES || b->jit_recompiles >= JS_JIT_RECOMPILES))
+        bool hot = c->level < 2 && b->jit_calls >= JS_JIT_HOT_CALLS;
+        if (likely(!hot && (b->jit_changes < JS_JIT_RECOMPILE_CHANGES || b->jit_recompiles >= JS_JIT_RECOMPILES)))
             return c;
         /* the feedback changed under the code: a new compile, with the old code kept
            until the function goes, since a call may still be running in it */
         {
             JSJitCode *nc;
+            JSJitState *j = ctx->rt->jit;
             b->jit_changes = 0;
-            b->jit_recompiles++;
+            if (!hot)
+                b->jit_recompiles++;
             b->jit = NULL;
+            /* a hot function, or one that was hot already, at level 2 */
+            if (j && (hot || c->level >= 2))
+                j->next_level = 2;
             nc = js_jit_compile(ctx, b);
+            if (j)
+                j->next_level = 0;
+            if (hot)
+                c->level = 2; /* not again, even if this compile failed */
             if (!nc) {
                 b->jit = c;
                 return c;
@@ -3405,7 +3439,7 @@ static JSJitCode *js_jit_get(JSContext *ctx, JSFunctionBytecode *b)
             nc->older = c;
             b->jit = nc;
             if (js_jit_debug)
-                fprintf(stderr, "jit: %s recompiled (%d)\n", JS_AtomGetStr(ctx, (char[64]){0}, 64, b->func_name), b->jit_recompiles);
+                fprintf(stderr, "jit: %s recompiled at level %d (%d)\n", JS_AtomGetStr(ctx, (char[64]){0}, 64, b->func_name), nc->level, b->jit_recompiles);
             return nc;
         }
     }
@@ -3447,7 +3481,8 @@ static uint8_t *js_jit_call(JSContext *ctx, JSInterpFrame *f, JSValue *var_buf)
         if ((ctx->rt->jit_mode == 1 || b->func_name == JS_ATOM__eval_) && ++b->jit_calls < JS_JIT_CALLS)
             return NULL;
         c = js_jit_get(ctx, b);
-    } else if (unlikely(b->jit_changes >= JS_JIT_RECOMPILE_CHANGES)) {
+    } else if (unlikely(b->jit_changes >= JS_JIT_RECOMPILE_CHANGES) ||
+               (c != (void *)1 && c->level < 2 && ++b->jit_calls >= JS_JIT_HOT_CALLS)) {
         c = js_jit_get(ctx, b);
     }
     if (!c || c == (void *)1)
