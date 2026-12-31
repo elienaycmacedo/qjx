@@ -77,7 +77,16 @@ typedef struct JSJitCode {
     uint32_t *entry_pc; /* the offset of each entry; entry 0 is the start */
     uint16_t *entry_level; /* the depth of the stack there */
     JSJitArena *arena;
+    struct JSJitCode *older; /* code that this one replaced, which may still be running */
+    int level; /* MIR's optimization level it was made at */
 } JSJitCode;
+
+/* calls of a function after its first compile that make it hot: compiled again at
+   MIR's level 2, which takes longer and makes better code */
+#define JS_JIT_HOT_CALLS 2000
+
+#define JS_JIT_RECOMPILE_CHANGES 2
+#define JS_JIT_RECOMPILES 3
 
 typedef struct JSJitState {
     JSJitArena *cur; /* where the next function goes */
@@ -87,9 +96,12 @@ typedef struct JSJitState {
        need 16-byte alignment, which js_malloc() does not give) */
     jmp_buf *error;
     char message[256];
+    int level; /* MIR's optimization level of the arenas; the next compile's in next_level */
+    int next_level;
     int module_count;
     MIR_item_t proto_dup, proto_free, proto_poll, import_dup, import_free, import_poll;
     MIR_item_t proto_bool, import_bool, import_free_zero;
+    MIR_item_t proto_ff, proto_fff; /* double (double) and double (double, double): Math's C functions */
     MIR_item_t proto_h[7], import_h[16]; /* the helpers, by number of arguments and by number */
 } JSJitState;
 
@@ -215,15 +227,128 @@ static int64_t js_jit_poll(JSContext *ctx)
    handler would throw from; the machine code then gives the exception to the
    interpreter (js_op_step), which unwinds as it always does. */
 
+static JSJitCode *js_jit_get(JSContext *ctx, JSFunctionBytecode *b);
+
+/* a call from machine code of a function that has machine code too: the frame of
+   js_call_frame() without its other cases, and straight into the callee's code */
+static JSValue js_jit_call_direct2(JSContext *caller_ctx, JSValueConst func_obj, JSValueConst this_obj,
+                                   JSValueConst new_target, int argc, JSValueConst *argv,
+                                   bool copy_argv, int flags);
+
+static JSValue js_jit_call_direct(JSContext *caller_ctx, JSValueConst func_obj, JSValueConst this_obj,
+                                  int argc, JSValueConst *argv, bool copy_argv)
+{
+    return js_jit_call_direct2(caller_ctx, func_obj, this_obj, JS_UNDEFINED, argc, argv, copy_argv, 0);
+}
+
+/* the same, for a constructor too (flags JS_CALL_FLAG_CONSTRUCTOR, with new_target) */
+static JSValue js_jit_call_direct2(JSContext *caller_ctx, JSValueConst func_obj, JSValueConst this_obj,
+                                   JSValueConst new_target, int argc, JSValueConst *argv,
+                                   bool copy_argv, int flags)
+{
+    JSRuntime *rt = caller_ctx->rt;
+    JSObject *p = JS_VALUE_GET_OBJ(func_obj);
+    JSFunctionBytecode *b = p->u.func.function_bytecode;
+    JSJitCode *c = b->jit;
+    JSStackFrame sf_s, *sf = &sf_s;
+    /* a new compile when the feedback changed or the function got hot (as js_jit_call()) */
+    if (unlikely(b->jit_changes >= JS_JIT_RECOMPILE_CHANGES) ||
+        (c->level < 2 && ++b->jit_calls >= JS_JIT_HOT_CALLS)) {
+        c = js_jit_get(caller_ctx, b);
+        if (!c)
+            return JS_CallInternal(caller_ctx, func_obj, this_obj, new_target, argc, argv, flags);
+    }
+    JSInterpFrame fr;
+    JSValue *local_buf, *var_buf, *stack_buf, *arg_buf;
+    int arg_allocated_size, i;
+    size_t alloca_size;
+    JSContext *ctx;
+    uint8_t *pc;
+
+    if (js_poll_interrupts(caller_ctx))
+        return JS_EXCEPTION;
+    /* the arguments in place, as js_call_frame() takes a caller's stack, unless the
+       caller keeps them (JS_CALL_FLAG_COPY_ARGV) */
+    arg_allocated_size = copy_argv || argc < b->arg_count ? b->arg_count : 0;
+    alloca_size = sizeof(JSValue) * (arg_allocated_size + b->var_count + b->stack_size) +
+        sizeof(JSVarRef *) * b->var_ref_count;
+    if (js_check_stack_overflow(rt, alloca_size))
+        return JS_ThrowStackOverflow(caller_ctx);
+    sf->is_strict_mode = b->is_strict_mode;
+    sf->is_constructor = (flags & JS_CALL_FLAG_CONSTRUCTOR) != 0;
+    arg_buf = (JSValue *)argv;
+    sf->arg_count = argc;
+    sf->argc = argc;
+    sf->argv = argv;
+    sf->cur_func = unsafe_unconst(func_obj);
+    local_buf = alloca(alloca_size);
+    if (unlikely(arg_allocated_size)) {
+        arg_buf = local_buf;
+        int n = min_int(argc, b->arg_count);
+        for (i = 0; i < n; i++)
+            arg_buf[i] = js_dup(argv[i]);
+        for (; i < b->arg_count; i++)
+            arg_buf[i] = JS_UNDEFINED;
+        sf->arg_count = b->arg_count;
+    }
+    var_buf = local_buf + arg_allocated_size;
+    sf->var_buf = var_buf;
+    sf->arg_buf = arg_buf;
+    for (i = 0; i < b->var_count; i++)
+        var_buf[i] = JS_UNDEFINED;
+    stack_buf = var_buf + b->var_count;
+    sf->var_refs = (JSVarRef **)(stack_buf + b->stack_size);
+    sf->var_ref_count = b->var_ref_count;
+    for (i = 0; i < b->var_ref_count; i++)
+        sf->var_refs[i] = NULL;
+    sf->cur_gc_obj = NULL;
+    sf->cur_pc = NULL;
+    sf->prev_frame = rt->current_stack_frame;
+    rt->current_stack_frame = sf;
+    ctx = b->realm;
+
+    fr.caller_ctx = caller_ctx;
+    fr.func_obj = func_obj;
+    fr.this_obj = this_obj;
+    fr.new_target = new_target;
+    fr.argc = argc;
+    fr.argv = argv;
+    fr.flags = flags;
+    fr.b = b;
+    fr.sf = sf;
+    fr.local_buf = local_buf;
+    fr.stack_buf = stack_buf;
+    fr.arg_buf = arg_buf;
+    fr.var_refs = p->u.func.var_refs;
+    fr.throwing = false;
+    pc = c->fn(ctx, &fr, var_buf, 0);
+    js_jit_count_exit(pc);
+    if (unlikely(fr.throwing))
+        return js_op_step(ctx, fr.jit_sp, pc, &fr, var_buf);
+    if (likely(*pc == OP_return))
+        return js_op_finish(ctx, fr.jit_sp - 1, &fr, fr.jit_sp[-1]);
+    if (*pc == OP_return_undef)
+        return js_op_finish(ctx, fr.jit_sp, &fr, JS_UNDEFINED);
+    return js_op_table[*pc](ctx, fr.jit_sp, pc + 1, &fr, var_buf);
+}
+
 static int64_t js_jit_op_call(JSContext *ctx, JSInterpFrame *f, JSValue *sp, uint8_t *pc,
                               int64_t argc, int64_t method)
 {
-    JSValue *argv = sp - argc, ret;
+    JSValue *argv = sp - argc, ret, fv = argv[-1];
     int i, first = method ? -2 : -1;
 
     f->sf->cur_pc = pc;
-    ret = JS_CallInternal(ctx, argv[-1], method ? argv[-2] : JS_UNDEFINED,
-                          JS_UNDEFINED, argc, vc(argv), 0);
+    if (JS_VALUE_GET_TAG(fv) == JS_TAG_OBJECT &&
+        JS_VALUE_GET_OBJ(fv)->class_id == JS_CLASS_BYTECODE_FUNCTION &&
+        (uintptr_t)JS_VALUE_GET_OBJ(fv)->u.func.function_bytecode->jit > 1) {
+        ret = js_jit_call_direct(ctx, fv, method ? argv[-2] : JS_UNDEFINED, argc, vc(argv), false);
+        if (js_is_tail_call(ret))
+            ret = js_do_tail_call(ctx);
+    } else {
+        ret = JS_CallInternal(ctx, fv, method ? argv[-2] : JS_UNDEFINED,
+                              JS_UNDEFINED, argc, vc(argv), 0);
+    }
     if (unlikely(JS_IsException(ret))) {
         f->jit_sp = sp;
         return 1;
@@ -424,6 +549,16 @@ static int64_t js_jit_op_generic(JSContext *ctx, JSInterpFrame *f, JSValue *sp, 
 
     if (unlikely(js_jit_debug))
         js_jit_generic[op & 255]++;
+    /* the machine code goes on teaching the feedback what its fast paths miss */
+    switch (op) {
+    case OP_add: case OP_sub: case OP_mul: case OP_div:
+    case OP_lt: case OP_lte: case OP_gt: case OP_gte:
+    case OP_eq: case OP_neq: case OP_strict_eq: case OP_strict_neq:
+        js_jit_note_num(ctx->rt, b, pc, sp[-2], sp[-1]);
+        break;
+    default:
+        break;
+    }
     switch (op) {
     case OP_add:
         sf->cur_pc = pc;
@@ -480,11 +615,52 @@ static int64_t js_jit_op_generic(JSContext *ctx, JSInterpFrame *f, JSValue *sp, 
         sp[-1] = js_bool(!res);
         return 0;
     }
-    case OP_instanceof:
+    case OP_instanceof: {
+        /* x instanceof F, for an ordinary function F whose prototype is
+           Function.prototype and that has no @@hasInstance of its own: the method
+           is then Function.prototype[@@hasInstance], which cannot be changed (not
+           writable, not configurable), so its steps (OrdinaryHasInstance) are done
+           here without the two lookups and the call */
+        JSValue fv = sp[-1], v = sp[-2];
+        if (JS_VALUE_GET_TAG(fv) == JS_TAG_OBJECT) {
+            JSObject *fp = JS_VALUE_GET_OBJ(fv), *proto, *q;
+            JSProperty *pr;
+            JSShapeProperty *prs;
+            if (fp->class_id == JS_CLASS_BYTECODE_FUNCTION &&
+                fp->shape->proto == JS_VALUE_GET_OBJ(ctx->function_proto) &&
+                !find_own_property(&pr, fp, JS_ATOM_Symbol_hasInstance) &&
+                (prs = find_own_property(&pr, fp, JS_ATOM_prototype)) &&
+                !(prs->flags & JS_PROP_TMASK) &&
+                JS_VALUE_GET_TAG(pr->u.value) == JS_TAG_OBJECT) {
+                int res = 0;
+                proto = JS_VALUE_GET_OBJ(pr->u.value);
+                if (JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT) {
+                    for (q = JS_VALUE_GET_OBJ(v)->shape->proto; q; q = q->shape->proto) {
+                        if (q == proto) {
+                            res = 1;
+                            break;
+                        }
+                    }
+                    /* a proxy on the way (its own shape has no prototype): the slow path */
+                    if (!res) {
+                        for (q = JS_VALUE_GET_OBJ(v); q->shape->proto; q = q->shape->proto)
+                            ;
+                        if (q->class_id == JS_CLASS_PROXY)
+                            goto instanceof_slow;
+                    }
+                }
+                JS_FreeValue(ctx, v);
+                JS_FreeValue(ctx, fv);
+                sp[-2] = js_bool(res);
+                return 0;
+            }
+        }
+    instanceof_slow:
         sf->cur_pc = pc;
         if (js_operator_instanceof(ctx, sp))
             goto exception;
         return 0;
+    }
     case OP_typeof: {
         JSValue op1 = sp[-1];
         JSAtom atom = js_operator_typeof(ctx, op1);
@@ -660,7 +836,16 @@ static int64_t js_jit_op_generic(JSContext *ctx, JSInterpFrame *f, JSValue *sp, 
                     tmp[i] = i < b->arg_count ? f->arg_buf[i] : argv[i];
                 vals = vc(tmp);
             }
-            ret = JS_Call(ctx, sp[-3], sp[-1], argc, vals);
+            if (JS_VALUE_GET_OBJ(sp[-3])->class_id == JS_CLASS_BYTECODE_FUNCTION &&
+                (uintptr_t)JS_VALUE_GET_OBJ(sp[-3])->u.func.function_bytecode->jit > 1) {
+                /* straight into its machine code, with a copy of the arguments, which
+                   stay this frame's */
+                ret = js_jit_call_direct(ctx, sp[-3], sp[-1], argc, vals, true);
+                if (js_is_tail_call(ret))
+                    ret = js_do_tail_call(ctx);
+            } else {
+                ret = JS_Call(ctx, sp[-3], sp[-1], argc, vals);
+            }
         } else {
             if (JS_IsUndefined(var_buf[idx])) {
                 JSValue args;
@@ -791,11 +976,25 @@ static void js_jit_free_rt(JSRuntime *rt)
 #endif
 }
 
+static void js_jit_free_one(JSRuntime *rt, JSJitCode *c);
+static void js_jit_free_feedback(JSRuntime *rt, JSFunctionBytecode *b);
+
 static void js_jit_free_code(JSRuntime *rt, JSFunctionBytecode *b)
 {
     JSJitCode *c = b->jit;
 
-    if (c && c != (void *)1) {
+    while (c && c != (void *)1) {
+        JSJitCode *older = c->older;
+        js_jit_free_one(rt, c);
+        c = older;
+    }
+    b->jit = NULL;
+    js_jit_free_feedback(rt, b);
+}
+
+static void js_jit_free_one(JSRuntime *rt, JSJitCode *c)
+{
+    {
         JSJitArena *a = c->arena;
         JSJitState *j = rt->jit;
         js_free_rt(rt, c->entry_pc);
@@ -813,11 +1012,23 @@ static void js_jit_free_code(JSRuntime *rt, JSFunctionBytecode *b)
             }
         }
     }
-    b->jit = NULL;
+}
+
+static void js_jit_free_feedback(JSRuntime *rt, JSFunctionBytecode *b)
+{
     if (b->jit_shape) {
         for (int i = 0; i <= b->byte_code_len; i++) {
-            if (b->jit_shape[i] && b->jit_shape[i] != JS_JIT_POLY_SHAPE)
-                js_free_shape(rt, b->jit_shape[i]);
+            JSShape *sh = b->jit_shape[i];
+            if (!sh || sh == JS_JIT_POLY_SHAPE)
+                continue;
+            if (JS_JIT_IS_SET(sh)) {
+                JSJitShapeSet *set = JS_JIT_SET(sh);
+                for (int k = 0; k < set->count; k++)
+                    js_free_shape(rt, set->shapes[k]);
+                js_free_rt(rt, set);
+            } else {
+                js_free_shape(rt, sh);
+            }
         }
         js_free_rt(rt, b->jit_shape);
         b->jit_shape = NULL;
@@ -853,6 +1064,9 @@ static JSJitState *js_jit_state(JSRuntime *rt)
         return NULL;
     js_jit_find_htmldda();
     js_jit_free_inline = !(getenv("TUXPO_JIT_FREE") && !strcmp(getenv("TUXPO_JIT_FREE"), "call"));
+    /* TUXPO_JIT_O sets the level of the first compile (1 by default); a hot
+       function gets level 2 */
+    j->level = getenv("TUXPO_JIT_O") ? atoi(getenv("TUXPO_JIT_O")) : 1;
     rt->jit = j;
     return j;
 }
@@ -868,7 +1082,7 @@ static JSJitArena *js_jit_new_arena(JSRuntime *rt, JSJitState *j)
     a->mir = m = MIR_init2(NULL, getenv("TUXPO_JIT_DEFAULT_ALLOC") ? NULL : js_jit_code_alloc());
     MIR_set_error_func(m, js_jit_error);
     MIR_gen_init(m);
-    MIR_gen_set_optimize_level(m, getenv("TUXPO_JIT_O") ? atoi(getenv("TUXPO_JIT_O")) : 1);
+    MIR_gen_set_optimize_level(m, j->level);
     MIR_load_external(m, "js_jit_dup", (void *)js_jit_dup);
     MIR_load_external(m, "js_jit_free", (void *)js_jit_free);
     MIR_load_external(m, "js_jit_free_zero", (void *)js_jit_free_zero);
@@ -1033,6 +1247,7 @@ typedef struct JSJitGen {
     MIR_item_t func;
     MIR_reg_t ctx, f, vars, entry, stack, args, t1, t2, t3, t4;
     MIR_reg_t d1, d2; /* doubles */
+    MIR_reg_t f1; /* a float, for Float32Array */
     MIR_reg_t t5, t6;
     MIR_label_t *labels; /* one per instruction that a path reaches */
     MIR_reg_t *s; /* the stack slots, kept in registers between calls of C */
@@ -1220,14 +1435,28 @@ static void jit_array_probe(JSJitGen *g, MIR_reg_t obj, MIR_label_t miss)
     G_EMIT(MIR_BNE, G_LAB(miss), G_REG(g->t3), G_INT(JS_CLASS_ARRAY));
 }
 
+static void jit_element_probe2(JSJitGen *g, MIR_reg_t obj, MIR_reg_t idx, MIR_label_t miss, MIR_label_t other);
+
 /* jumps to miss unless obj is an array and idx a small integer below its count,
    which are the elements in u.array.u.values (as the interpreter takes them);
    the address of those values in t5 */
 static void jit_element_probe(JSJitGen *g, MIR_reg_t obj, MIR_reg_t idx, MIR_label_t miss)
 {
+    jit_element_probe2(g, obj, idx, miss, miss);
+}
+
+/* the same, but an object of another class goes to other (its JSObject in t5) */
+static void jit_element_probe2(JSJitGen *g, MIR_reg_t obj, MIR_reg_t idx, MIR_label_t miss, MIR_label_t other)
+{
     G_EMIT(MIR_URSH, G_REG(g->t3), G_REG(idx), G_INT(32));
     G_EMIT(MIR_BNE, G_LAB(miss), G_REG(g->t3), G_INT(0));
-    jit_array_probe(g, obj, miss);
+    G_EMIT(MIR_URSH, G_REG(g->t3), G_REG(obj), G_INT(48));
+    G_EMIT(MIR_BNE, G_LAB(miss), G_REG(g->t3), G_INT((uint16_t)JS_TAG_OBJECT));
+    G_EMIT(MIR_LSH, G_REG(g->t5), G_REG(obj), G_INT(16));
+    G_EMIT(MIR_RSH, G_REG(g->t5), G_REG(g->t5), G_INT(16));
+    G_EMIT(MIR_MOV, G_REG(g->t3),
+           MIR_new_mem_op(g->c, MIR_T_U16, offsetof(JSObject, class_id), g->t5, 0, 1));
+    G_EMIT(MIR_BNE, G_LAB(other), G_REG(g->t3), G_INT(JS_CLASS_ARRAY));
     G_EMIT(MIR_MOV, G_REG(g->t3),
            MIR_new_mem_op(g->c, MIR_T_U32, offsetof(JSObject, u.array.count), g->t5, 0, 1));
     /* idx holds the int32 as an unsigned 32-bit number: a negative one is above any count */
@@ -1241,6 +1470,43 @@ static void jit_need_not_ints(JSJitGen *g, MIR_reg_t a, MIR_reg_t b2, MIR_label_
     G_EMIT(MIR_OR, G_REG(g->t3), G_REG(a), G_REG(b2));
     G_EMIT(MIR_URSH, G_REG(g->t3), G_REG(g->t3), G_INT(32));
     G_EMIT(MIR_BEQ, G_LAB(generic), G_REG(g->t3), G_INT(0));
+}
+
+/* after jit_element_probe2() went to other: a typed array of one of the common
+   kinds with idx below its length goes to the label of its kind (int8 for the
+   bytes of Uint8Array and Uint8ClampedArray, i32, f32, f64), with the address of
+   its data in t5; anything else to miss */
+static void jit_typed_probe(JSJitGen *g, MIR_reg_t idx, MIR_label_t miss, MIR_label_t u8, MIR_label_t u8c,
+                            MIR_label_t i32, MIR_label_t f32, MIR_label_t f64, bool write)
+{
+    /* the class is in t3; u.array.count is a field of every object, meaningful
+       only for the classes below */
+    G_EMIT(MIR_MOV, G_REG(g->t4),
+           MIR_new_mem_op(g->c, MIR_T_U32, offsetof(JSObject, u.array.count), g->t5, 0, 1));
+    G_EMIT(MIR_UBGE, G_LAB(miss), G_REG(idx), G_REG(g->t4));
+    if (write) {
+        /* the classes below are typed arrays (idx below a count of 0 never got here
+           for others): a write to an immutable buffer throws, in the helper */
+        MIR_label_t typed = jit_new_label(g);
+        G_EMIT(MIR_BEQ, G_LAB(typed), G_REG(g->t3), G_INT(JS_CLASS_FLOAT64_ARRAY));
+        G_EMIT(MIR_BEQ, G_LAB(typed), G_REG(g->t3), G_INT(JS_CLASS_INT32_ARRAY));
+        G_EMIT(MIR_BEQ, G_LAB(typed), G_REG(g->t3), G_INT(JS_CLASS_UINT8_ARRAY));
+        G_EMIT(MIR_BEQ, G_LAB(typed), G_REG(g->t3), G_INT(JS_CLASS_UINT8C_ARRAY));
+        G_EMIT(MIR_BNE, G_LAB(miss), G_REG(g->t3), G_INT(JS_CLASS_FLOAT32_ARRAY));
+        MIR_append_insn(g->c, g->func, typed);
+        G_EMIT(MIR_MOV, G_REG(g->t4), G_MEM(g->t5, offsetof(JSObject, u.typed_array)));
+        G_EMIT(MIR_MOV, G_REG(g->t4), G_MEM(g->t4, offsetof(JSTypedArray, buffer)));
+        G_EMIT(MIR_MOV, G_REG(g->t4), G_MEM(g->t4, offsetof(JSObject, u.array_buffer)));
+        G_EMIT(MIR_MOV, G_REG(g->t4), MIR_new_mem_op(g->c, MIR_T_U8, offsetof(JSArrayBuffer, immutable), g->t4, 0, 1));
+        G_EMIT(MIR_BNE, G_LAB(miss), G_REG(g->t4), G_INT(0));
+    }
+    G_EMIT(MIR_MOV, G_REG(g->t5), G_MEM(g->t5, offsetof(JSObject, u.array.u.ptr)));
+    G_EMIT(MIR_BEQ, G_LAB(f64), G_REG(g->t3), G_INT(JS_CLASS_FLOAT64_ARRAY));
+    G_EMIT(MIR_BEQ, G_LAB(i32), G_REG(g->t3), G_INT(JS_CLASS_INT32_ARRAY));
+    G_EMIT(MIR_BEQ, G_LAB(u8), G_REG(g->t3), G_INT(JS_CLASS_UINT8_ARRAY));
+    G_EMIT(MIR_BEQ, G_LAB(u8c), G_REG(g->t3), G_INT(JS_CLASS_UINT8C_ARRAY));
+    G_EMIT(MIR_BEQ, G_LAB(f32), G_REG(g->t3), G_INT(JS_CLASS_FLOAT32_ARRAY));
+    G_EMIT(MIR_JMP, G_LAB(miss));
 }
 
 /* bails out at pos unless both values are small integers */
@@ -1447,8 +1713,13 @@ static no_inline void js_jit_note_num(JSRuntime *rt, JSFunctionBytecode *b, cons
         if (!b->jit_fb)
             return;
     }
-    if (off <= (size_t)b->byte_code_len)
-        b->jit_fb[off] |= na && nc ? JS_JIT_FB_FLOAT : JS_JIT_FB_OTHER;
+    if (off <= (size_t)b->byte_code_len) {
+        int bit = na && nc ? JS_JIT_FB_FLOAT : JS_JIT_FB_OTHER;
+        /* a float where the code has no float path: worth a new compile */
+        if (bit == JS_JIT_FB_FLOAT && !(b->jit_fb[off] & bit) && (uintptr_t)b->jit > 1 && b->jit_changes < 255)
+            b->jit_changes++;
+        b->jit_fb[off] |= bit;
+    }
 }
 
 /* the type feedback of the operator at pos: 0 where the interpreter saw only
@@ -1472,29 +1743,63 @@ static bool jit_hold_shape(JSJitGen *g, JSShape *sh)
     return true;
 }
 
-/* type feedback for an own-property site: the hashed shape that the interpreter saw
-   there and the index of the property in it, if it fits the access (a plain data
-   property; for a write a writable one that is not an array's length) */
-static JSShape *jit_feedback_shape(JSJitGen *g, int pc_after, JSAtom atom, bool write, int *pidx)
+/* the index of a property in a shape that fits the access (a plain data property;
+   for a write a writable one that is not an array's length), or -1; guess is
+   tried first (the site's cache byte) */
+static int jit_shape_index(JSShape *sh, JSAtom atom, bool write, int guess)
 {
-    JSFunctionBytecode *b = g->b;
-    JSShape *sh;
     JSShapeProperty *prs;
-    int idx;
+    int idx = -1, i;
 
-    if (!b->jit_shape || !b->ic || !(sh = b->jit_shape[pc_after]) || sh == JS_JIT_POLY_SHAPE || !sh->is_hashed)
-        return NULL;
-    idx = b->ic[pc_after] - 1;
-    if (idx < 0 || idx >= sh->prop_count)
-        return NULL;
+    if (guess >= 0 && guess < (int)sh->prop_count && get_shape_prop(sh)[guess].atom == atom) {
+        idx = guess;
+    } else {
+        for (i = 0; i < (int)sh->prop_count; i++) {
+            if (get_shape_prop(sh)[i].atom == atom) {
+                idx = i;
+                break;
+            }
+        }
+    }
+    if (idx < 0)
+        return -1;
     prs = &get_shape_prop(sh)[idx];
-    if (prs->atom != atom)
-        return NULL;
     if (write ? (prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE | JS_PROP_LENGTH)) != JS_PROP_WRITABLE
               : (prs->flags & JS_PROP_TMASK) != 0)
-        return NULL;
-    *pidx = idx;
-    return sh;
+        return -1;
+    return idx;
+}
+
+/* type feedback for an own-property site: the hashed shapes (up to
+   JS_JIT_MAX_SHAPES) that the interpreter saw there, with the index of the
+   property in each, for those where it fits the access. Their count. */
+static int jit_feedback_shapes(JSJitGen *g, int pc_after, JSAtom atom, bool write,
+                               JSShape **shapes, int *idxs)
+{
+    JSFunctionBytecode *b = g->b;
+    JSShape *sh, *list[JS_JIT_MAX_SHAPES];
+    int n = 0, count = 0, i, guess;
+
+    if (!b->jit_shape || !b->ic || !(sh = b->jit_shape[pc_after]) || sh == JS_JIT_POLY_SHAPE)
+        return 0;
+    if (JS_JIT_IS_SET(sh)) {
+        JSJitShapeSet *set = JS_JIT_SET(sh);
+        for (i = 0; i < set->count; i++)
+            list[n++] = set->shapes[i];
+    } else {
+        list[n++] = sh;
+    }
+    guess = b->ic[pc_after] - 1;
+    for (i = 0; i < n; i++) {
+        int idx;
+        if (!list[i]->is_hashed || (idx = jit_shape_index(list[i], atom, write, guess)) < 0)
+            continue;
+        if (!jit_hold_shape(g, list[i]))
+            continue;
+        shapes[count] = list[i];
+        idxs[count++] = idx;
+    }
+    return count;
 }
 
 /* the inline cache of a get_field, get_field2, get_loc_field, get_arg_field or
@@ -1509,22 +1814,30 @@ static void jit_ic_probe(JSJitGen *g, MIR_reg_t obj, int pc_after, JSAtom atom, 
        prototype cache (find_own_property_ic with proto) */
     MIR_label_t own_miss = write ? miss : jit_new_label(g), found = jit_new_label(g);
     MIR_label_t hit_end = jit_new_label(g);
-    JSShape *fsh;
-    int fidx;
+    JSShape *fsh[JS_JIT_MAX_SHAPES];
+    int fidx[JS_JIT_MAX_SHAPES], nsh;
 
-    /* the shape that the interpreter saw here: one comparison, then the property's
-       address; the shape cannot change while the code holds it */
-    if ((fsh = jit_feedback_shape(g, pc_after, atom, write, &fidx)) && jit_hold_shape(g, fsh)) {
-        MIR_label_t general = jit_new_label(g);
+    /* the shapes that the interpreter saw here: a comparison with each, then the
+       property's address; a shape cannot change while the code holds it */
+    if ((nsh = jit_feedback_shapes(g, pc_after, atom, write, fsh, fidx)) > 0) {
+        MIR_label_t general = jit_new_label(g), hit[JS_JIT_MAX_SHAPES];
+        int k;
         G_EMIT(MIR_URSH, G_REG(t3), G_REG(obj), G_INT(48));
         G_EMIT(MIR_BNE, G_LAB(miss), G_REG(t3), G_INT((uint16_t)JS_TAG_OBJECT));
         G_EMIT(MIR_LSH, G_REG(t4), G_REG(obj), G_INT(16));
         G_EMIT(MIR_RSH, G_REG(t4), G_REG(t4), G_INT(16));
         G_EMIT(MIR_MOV, G_REG(t5), G_MEM(t4, offsetof(JSObject, shape)));
-        G_EMIT(MIR_BNE, G_LAB(general), G_REG(t5), G_UINT((uintptr_t)fsh));
-        G_EMIT(MIR_MOV, G_REG(t5), G_MEM(t4, offsetof(JSObject, prop)));
-        G_EMIT(MIR_ADD, G_REG(t5), G_REG(t5), G_INT((int64_t)fidx * (int64_t)sizeof(JSProperty)));
-        G_EMIT(MIR_JMP, G_LAB(hit_end));
+        for (k = 0; k < nsh; k++) {
+            hit[k] = jit_new_label(g);
+            G_EMIT(MIR_BEQ, G_LAB(hit[k]), G_REG(t5), G_UINT((uintptr_t)fsh[k]));
+        }
+        G_EMIT(MIR_JMP, G_LAB(general));
+        for (k = 0; k < nsh; k++) {
+            MIR_append_insn(g->c, g->func, hit[k]);
+            G_EMIT(MIR_MOV, G_REG(t5), G_MEM(t4, offsetof(JSObject, prop)));
+            G_EMIT(MIR_ADD, G_REG(t5), G_REG(t5), G_INT((int64_t)fidx[k] * (int64_t)sizeof(JSProperty)));
+            G_EMIT(MIR_JMP, G_LAB(hit_end));
+        }
         MIR_append_insn(g->c, g->func, general);
     } else if (!write && g->b->ic && g->b->ic[pc_after] == 255) {
         /* a method on a prototype, as the site's prototype cache saw it: the shape of
@@ -1769,7 +2082,8 @@ static void jit_if_htmldda(JSJitGen *g, MIR_reg_t reg, MIR_reg_t tmp, MIR_label_
    generic. The values stay on the stack, with their references */
 static void jit_eq_simple(JSJitGen *g, int op, MIR_reg_t a, MIR_reg_t b, MIR_reg_t res, MIR_label_t generic)
 {
-    MIR_label_t same = jit_new_label(g), done = jit_new_label(g);
+    MIR_label_t same = jit_new_label(g), done = jit_new_label(g), str = jit_new_label(g);
+    MIR_label_t after = jit_new_label(g);
     MIR_reg_t t3 = g->t3, t4 = g->t4;
     bool loose = op == OP_eq || op == OP_neq, neg = op == OP_neq || op == OP_strict_neq;
 
@@ -1777,11 +2091,44 @@ static void jit_eq_simple(JSJitGen *g, int op, MIR_reg_t a, MIR_reg_t b, MIR_reg
     G_EMIT(MIR_URSH, G_REG(t3), G_REG(a), G_INT(48));
     G_EMIT(MIR_ADD, G_REG(res), G_REG(t3), G_INT(1));
     G_EMIT(MIR_AND, G_REG(res), G_REG(res), G_INT(0xffff));
-    G_EMIT(MIR_UBGT, G_LAB(generic), G_REG(res), G_INT(4));
+    G_EMIT(MIR_UBGT, G_LAB(str), G_REG(res), G_INT(4));
     G_EMIT(MIR_URSH, G_REG(t4), G_REG(b), G_INT(48));
     G_EMIT(MIR_ADD, G_REG(res), G_REG(t4), G_INT(1));
     G_EMIT(MIR_AND, G_REG(res), G_REG(res), G_INT(0xffff));
     G_EMIT(MIR_UBGT, G_LAB(generic), G_REG(res), G_INT(4));
+    G_EMIT(MIR_JMP, G_LAB(after));
+    /* two flat strings (== and === alike): the same string, or different lengths,
+       or two different atoms (an atom is the only string of its contents) decide;
+       other pairs compare their characters in the helper */
+    MIR_append_insn(g->c, g->func, str);
+    G_EMIT(MIR_BNE, G_LAB(generic), G_REG(t3), G_INT((uint16_t)JS_TAG_STRING));
+    G_EMIT(MIR_URSH, G_REG(t4), G_REG(b), G_INT(48));
+    G_EMIT(MIR_BNE, G_LAB(generic), G_REG(t4), G_INT((uint16_t)JS_TAG_STRING));
+    G_EMIT(MIR_BEQ, G_LAB(same), G_REG(a), G_REG(b));
+    {
+        MIR_label_t differ = jit_new_label(g);
+        G_EMIT(MIR_LSH, G_REG(t3), G_REG(a), G_INT(16));
+        G_EMIT(MIR_RSH, G_REG(t3), G_REG(t3), G_INT(16));
+        G_EMIT(MIR_LSH, G_REG(t4), G_REG(b), G_INT(16));
+        G_EMIT(MIR_RSH, G_REG(t4), G_REG(t4), G_INT(16));
+        G_EMIT(MIR_MOV, G_REG(res), MIR_new_mem_op(g->c, MIR_T_U32, 0, t3, 0, 1));
+        G_EMIT(MIR_XOR, G_REG(res), G_REG(res), MIR_new_mem_op(g->c, MIR_T_U32, 0, t4, 0, 1));
+        G_EMIT(MIR_AND, G_REG(res), G_REG(res), G_INT(0x7fffffff));
+        G_EMIT(MIR_BNE, G_LAB(differ), G_REG(res), G_INT(0));
+        /* the same length: two string atoms (atom_type, the top 2 bits of the second
+           word, JS_ATOM_TYPE_STRING) differ; the string of a symbol (its description)
+           is an atom of another type, which can have the contents of a string atom */
+        G_EMIT(MIR_MOV, G_REG(res), MIR_new_mem_op(g->c, MIR_T_U32, 4, t3, 0, 1));
+        G_EMIT(MIR_URSH, G_REG(res), G_REG(res), G_INT(30));
+        G_EMIT(MIR_BNE, G_LAB(generic), G_REG(res), G_INT(JS_ATOM_TYPE_STRING));
+        G_EMIT(MIR_MOV, G_REG(res), MIR_new_mem_op(g->c, MIR_T_U32, 4, t4, 0, 1));
+        G_EMIT(MIR_URSH, G_REG(res), G_REG(res), G_INT(30));
+        G_EMIT(MIR_BNE, G_LAB(generic), G_REG(res), G_INT(JS_ATOM_TYPE_STRING));
+        MIR_append_insn(g->c, g->func, differ);
+        G_EMIT(MIR_MOV, G_REG(res), G_INT(neg));
+        G_EMIT(MIR_JMP, G_LAB(done));
+    }
+    MIR_append_insn(g->c, g->func, after);
     if (loose) {
         MIR_label_t a_not_nullish = jit_new_label(g), both = jit_new_label(g), unequal = jit_new_label(g);
         G_EMIT(MIR_BEQ, G_LAB(same), G_REG(t3), G_REG(t4));
@@ -1838,7 +2185,139 @@ static MIR_insn_code_t jit_cmp_set(int cmp)
     }
 }
 
+/* a value just pushed in slot k (in reg) that the frame keeps alive (a local, an
+   argument, a closure variable, this): borrowed, without its own reference, until
+   an instruction keeps it or hands it over; owned at once before a jump target */
+static void jit_push_borrowed(JSJitGen *g, MIR_reg_t reg, int next)
+{
+    if (next < g->b->byte_code_len && g->jt[next])
+        jit_call_dup(g, reg);
+    else
+        g->out_kind = JK_BORROWED;
+}
+
 /* translates the instruction at pos; returns 0 if it fell through to the next one */
+/* the double in d as a number JSValue in slot k, as js_number() makes it: an
+   int when d is one (not -0), a float otherwise */
+static void jit_store_number(JSJitGen *g, int k, MIR_reg_t d)
+{
+    MIR_label_t is_float = jit_new_label(g), done = jit_new_label(g);
+
+    G_EMIT(MIR_D2I, G_REG(g->t4), G_REG(d));
+    G_EMIT(MIR_EXT32, G_REG(g->t3), G_REG(g->t4));
+    G_EMIT(MIR_BNE, G_LAB(is_float), G_REG(g->t3), G_REG(g->t4));
+    G_EMIT(MIR_I2D, G_REG(g->d2), G_REG(g->t4));
+    G_EMIT(MIR_DBNE, G_LAB(is_float), G_REG(g->d2), G_REG(d));
+    {
+        MIR_label_t not_zero = jit_new_label(g);
+        G_EMIT(MIR_BNE, G_LAB(not_zero), G_REG(g->t4), G_INT(0));
+        /* zero: -0 stays a float */
+        G_EMIT(MIR_DMOV, G_DSLOT(k), G_REG(d));
+        G_EMIT(MIR_MOV, G_REG(g->t3), G_MSLOT(k));
+        G_EMIT(MIR_BLT, G_LAB(is_float), G_REG(g->t3), G_INT(0));
+        MIR_append_insn(g->c, g->func, not_zero);
+    }
+    G_EMIT(MIR_UEXT32, G_REG(g->t4), G_REG(g->t4));
+    G_EMIT(MIR_MOV, G_SLOT(k), G_REG(g->t4));
+    G_EMIT(MIR_JMP, G_LAB(done));
+    MIR_append_insn(g->c, g->func, is_float);
+    jit_store_float(g, k, d);
+    MIR_append_insn(g->c, g->func, done);
+}
+
+static JSValue js_math_min_max(JSContext *ctx, JSValueConst this_val,
+                               int argc, JSValueConst *argv, int magic);
+
+/* a call (method: this under the function) with argc arguments. A C function of
+   numbers, as most of Math is (cproto f_f or f_f_f, with number arguments), is
+   called directly with doubles, and Math.min or Math.max of two ints is done
+   here; anything else goes to js_jit_op_call(). These C functions cannot throw,
+   look at the stack or allocate, so the frame that the call would push is not
+   needed. */
+static void jit_call(JSJitGen *g, int level, int next, int argc, int method)
+{
+    MIR_reg_t t1 = g->t1, t2 = g->t2;
+    int fk = level - argc - 1, first = fk - method;
+
+    if (argc == 1 || argc == 2) {
+        MIR_label_t generic = jit_new_label(g), out = jit_new_label(g), minmax = jit_new_label(g);
+        G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(fk));
+        G_EMIT(MIR_URSH, G_REG(g->t3), G_REG(t1), G_INT(48));
+        G_EMIT(MIR_BNE, G_LAB(generic), G_REG(g->t3), G_INT((uint16_t)JS_TAG_OBJECT));
+        G_EMIT(MIR_LSH, G_REG(g->t5), G_REG(t1), G_INT(16));
+        G_EMIT(MIR_RSH, G_REG(g->t5), G_REG(g->t5), G_INT(16));
+        G_EMIT(MIR_MOV, G_REG(g->t3),
+               MIR_new_mem_op(g->c, MIR_T_U16, offsetof(JSObject, class_id), g->t5, 0, 1));
+        G_EMIT(MIR_BNE, G_LAB(generic), G_REG(g->t3), G_INT(JS_CLASS_C_FUNCTION));
+        G_EMIT(MIR_MOV, G_REG(g->t3),
+               MIR_new_mem_op(g->c, MIR_T_U8, offsetof(JSObject, u.cfunc.cproto), g->t5, 0, 1));
+        G_EMIT(MIR_MOV, G_REG(g->t6), G_MEM(g->t5, offsetof(JSObject, u.cfunc.c_function)));
+        if (argc == 2)
+            G_EMIT(MIR_BEQ, G_LAB(minmax), G_REG(g->t3), G_INT(JS_CFUNC_generic_magic));
+        G_EMIT(MIR_BNE, G_LAB(generic), G_REG(g->t3), G_INT(argc == 1 ? JS_CFUNC_f_f : JS_CFUNC_f_f_f));
+        /* the arguments as doubles; a slot of raw bits gets its value back on the way out */
+        G_EMIT(MIR_MOV, G_REG(t2), G_SLOT(level - argc));
+        if (argc == 1) {
+            jit_load_number(g, level - 1, t2, g->d1, generic);
+            MIR_append_insn(g->c, g->func, MIR_new_call_insn(g->c, 4, MIR_new_ref_op(g->c, g->j->proto_ff),
+                                                             G_REG(g->t6), G_REG(g->d1), G_REG(g->d1)));
+        } else {
+            G_EMIT(MIR_MOV, G_REG(g->t4), G_SLOT(level - 1));
+            G_EMIT(MIR_MOV, G_REG(t1), G_REG(g->t4));
+            jit_load_numbers(g, level - 2, t2, t1, generic);
+            MIR_append_insn(g->c, g->func, MIR_new_call_insn(g->c, 5, MIR_new_ref_op(g->c, g->j->proto_fff),
+                                                             G_REG(g->t6), G_REG(g->d1), G_REG(g->d1), G_REG(g->d2)));
+        }
+        /* the function and this: numbers need no free */
+        G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(fk));
+        jit_free_slot(g, t1, fk);
+        if (method) {
+            G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(first));
+            jit_free_slot(g, t1, first);
+        }
+        jit_store_number(g, first, g->d1);
+        G_EMIT(MIR_JMP, G_LAB(out));
+        if (argc == 2) {
+            /* Math.min and Math.max of two ints */
+            MIR_append_insn(g->c, g->func, minmax);
+            G_EMIT(MIR_BNE, G_LAB(generic), G_REG(g->t6), G_UINT((uintptr_t)js_math_min_max));
+            G_EMIT(MIR_MOV, G_REG(t2), G_SLOT(level - 2));
+            G_EMIT(MIR_MOV, G_REG(g->t4), G_SLOT(level - 1));
+            jit_need_ints(g, t2, g->t4, generic);
+            G_EMIT(MIR_EXT32, G_REG(t2), G_REG(t2));
+            G_EMIT(MIR_EXT32, G_REG(g->t4), G_REG(g->t4));
+            G_EMIT(MIR_MOV, G_REG(g->t3),
+                   MIR_new_mem_op(g->c, MIR_T_I16, offsetof(JSObject, u.cfunc.magic), g->t5, 0, 1));
+            {
+                MIR_label_t is_max = jit_new_label(g), keep = jit_new_label(g);
+                G_EMIT(MIR_BNE, G_LAB(is_max), G_REG(g->t3), G_INT(0));
+                G_EMIT(MIR_BLE, G_LAB(keep), G_REG(t2), G_REG(g->t4));
+                G_EMIT(MIR_MOV, G_REG(t2), G_REG(g->t4));
+                G_EMIT(MIR_JMP, G_LAB(keep));
+                MIR_append_insn(g->c, g->func, is_max);
+                G_EMIT(MIR_BGE, G_LAB(keep), G_REG(t2), G_REG(g->t4));
+                G_EMIT(MIR_MOV, G_REG(t2), G_REG(g->t4));
+                MIR_append_insn(g->c, g->func, keep);
+            }
+            G_EMIT(MIR_UEXT32, G_REG(t2), G_REG(t2));
+            G_EMIT(MIR_MOV, G_REG(g->t4), G_REG(t2));
+            G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(fk));
+            jit_free_slot(g, t1, fk);
+            if (method) {
+                G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(first));
+                jit_free_slot(g, t1, first);
+            }
+            G_EMIT(MIR_MOV, G_SLOT(first), G_REG(g->t4));
+            G_EMIT(MIR_JMP, G_LAB(out));
+        }
+        MIR_append_insn(g->c, g->func, generic);
+        jit_helper(g, JIT_H_CALL, level, next, 2, G_INT(argc), G_INT(method));
+        MIR_append_insn(g->c, g->func, out);
+        return;
+    }
+    jit_helper(g, JIT_H_CALL, level, next, 2, G_INT(argc), G_INT(method));
+}
+
 static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *poll_bail, int *poll_target)
 {
     const uint8_t *p = g->b->byte_code_buf + pos;
@@ -1865,18 +2344,24 @@ static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *
     case OP_undefined: case OP_null: case OP_push_false: case OP_push_true:
     case OP_get_loc: case OP_get_loc8: case OP_get_loc0: case OP_get_loc1: case OP_get_loc2: case OP_get_loc3:
     case OP_get_arg: case OP_get_arg0: case OP_get_arg1: case OP_get_arg2: case OP_get_arg3:
+    case OP_get_loc_check: case OP_push_this:
+    case OP_get_var_ref: case OP_get_var_ref0: case OP_get_var_ref1:
+    case OP_get_var_ref2: case OP_get_var_ref3:
         /* before a jump target, where the slots must be owned (every instruction
            ends with its jump to the next one) */
         if (next < g->b->byte_code_len && g->jt[next])
             jit_own_slots_now(g, level);
         break;
-    case OP_get_field:
+    case OP_get_field: case OP_get_length: case OP_lnot: case OP_neg:
     case OP_drop: case OP_is_null: case OP_is_undefined: case OP_is_undefined_or_null:
     case OP_if_false: case OP_if_true: case OP_if_false8: case OP_if_true8:
         jit_own_slots_now(g, level - 1);
         break;
     case OP_eq: case OP_neq: case OP_strict_eq: case OP_strict_neq:
     case OP_lt: case OP_lte: case OP_gt: case OP_gte: case OP_cmp_if_false8:
+    case OP_add: case OP_sub: case OP_mul: case OP_div: case OP_mod:
+    case OP_and: case OP_or: case OP_xor: case OP_shl: case OP_sar:
+    case OP_get_array_el:
         jit_own_slots_now(g, level - 2);
         break;
     default:
@@ -1952,13 +2437,13 @@ static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *
         g->out_kind = JK_PRIM | JK_BOOL;
         break;
     case OP_call0: case OP_call1: case OP_call2: case OP_call3:
-        jit_helper(g, JIT_H_CALL, level, next, 2, G_INT(op - OP_call0), G_INT(0));
+        jit_call(g, level, next, op - OP_call0, 0);
         break;
     case OP_call:
-        jit_helper(g, JIT_H_CALL, level, next, 2, G_INT(get_u16(p + 1)), G_INT(0));
+        jit_call(g, level, next, get_u16(p + 1), 0);
         break;
     case OP_call_method:
-        jit_helper(g, JIT_H_CALL, level, next, 2, G_INT(get_u16(p + 1)), G_INT(1));
+        jit_call(g, level, next, get_u16(p + 1), 1);
         break;
     case OP_tail_call:
     case OP_tail_call_method: {
@@ -2078,7 +2563,7 @@ static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *
         if (what == 0) {
             G_EMIT(MIR_MOV, G_REG(t1), G_MEM(g->t4, 0));
             G_EMIT(MIR_MOV, G_SLOT(level), G_REG(t1));
-            jit_call_dup(g, t1);
+            jit_push_borrowed(g, t1, next);
         } else {
             G_EMIT(MIR_MOV, G_REG(t2), G_MEM(g->t4, 0));
             G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(level - 1));
@@ -2097,7 +2582,7 @@ static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *
             G_EMIT(MIR_BNE, BAIL_LAB(), G_REG(g->t3), G_INT((uint16_t)JS_TAG_OBJECT));
         }
         G_EMIT(MIR_MOV, G_SLOT(level), G_REG(t1));
-        jit_call_dup(g, t1);
+        jit_push_borrowed(g, t1, next);
         break;
     case OP_set_loc_uninitialized:
         G_EMIT(MIR_MOV, G_REG(t2), G_VAR(get_u16(p + 1)));
@@ -2109,7 +2594,7 @@ static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *
         G_EMIT(MIR_MOV, G_REG(t1), G_VAR(get_u16(p + 1)));
         G_EMIT(MIR_BEQ, BAIL_LAB(), G_REG(t1), G_UINT(JS_UNINITIALIZED));
         G_EMIT(MIR_MOV, G_SLOT(level), G_REG(t1));
-        jit_call_dup(g, t1);
+        jit_push_borrowed(g, t1, next);
         break;
     case OP_put_loc_check:
     case OP_put_loc_check_init:
@@ -2358,8 +2843,49 @@ static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *
         }
         jit_helper(g, JIT_H_GENERIC, level, next, 1, G_INT(op), G_INT(0));
         break;
-    case OP_mod: case OP_pow: case OP_shr:
-    case OP_neg: case OP_plus: case OP_not:
+    case OP_neg: {
+        /* an int other than 0 and INT32_MIN stays an int; any other number as a double */
+        MIR_label_t generic = jit_new_label(g), out = jit_new_label(g), fl = jit_new_label(g);
+        G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(level - 1));
+        G_EMIT(MIR_URSH, G_REG(g->t3), G_REG(t1), G_INT(32));
+        G_EMIT(MIR_BNE, G_LAB(fl), G_REG(g->t3), G_INT(0));
+        G_EMIT(MIR_EXT32, G_REG(t2), G_REG(t1));
+        G_EMIT(MIR_BEQ, G_LAB(fl), G_REG(t2), G_INT(0));
+        G_EMIT(MIR_BEQ, G_LAB(fl), G_REG(t2), G_INT(INT32_MIN));
+        G_EMIT(MIR_NEG, G_REG(t2), G_REG(t2));
+        G_EMIT(MIR_UEXT32, G_REG(t2), G_REG(t2));
+        G_EMIT(MIR_MOV, G_SLOT(level - 1), G_REG(t2));
+        G_EMIT(MIR_JMP, G_LAB(out));
+        MIR_append_insn(g->c, g->func, fl);
+        jit_load_number(g, level - 1, t1, g->d1, generic);
+        G_EMIT(MIR_DNEG, G_REG(g->d1), G_REG(g->d1));
+        jit_store_float(g, level - 1, g->d1);
+        G_EMIT(MIR_JMP, G_LAB(out));
+        MIR_append_insn(g->c, g->func, generic);
+        jit_helper(g, JIT_H_GENERIC, level, next, 1, G_INT(op), G_INT(0));
+        MIR_append_insn(g->c, g->func, out);
+        break;
+    }
+    case OP_mod: {
+        /* two ints, the first one not negative and the second one positive: an int */
+        MIR_label_t generic = jit_new_label(g), out = jit_new_label(g);
+        G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(level - 2));
+        G_EMIT(MIR_MOV, G_REG(t2), G_SLOT(level - 1));
+        jit_need_ints(g, t1, t2, generic);
+        G_EMIT(MIR_EXT32, G_REG(t1), G_REG(t1));
+        G_EMIT(MIR_EXT32, G_REG(t2), G_REG(t2));
+        G_EMIT(MIR_BLT, G_LAB(generic), G_REG(t1), G_INT(0));
+        G_EMIT(MIR_BLE, G_LAB(generic), G_REG(t2), G_INT(0));
+        G_EMIT(MIR_MOD, G_REG(t1), G_REG(t1), G_REG(t2));
+        G_EMIT(MIR_MOV, G_SLOT(level - 2), G_REG(t1));
+        G_EMIT(MIR_JMP, G_LAB(out));
+        MIR_append_insn(g->c, g->func, generic);
+        jit_helper(g, JIT_H_GENERIC, level, next, 1, G_INT(op), G_INT(0));
+        MIR_append_insn(g->c, g->func, out);
+        break;
+    }
+    case OP_pow: case OP_shr:
+    case OP_plus: case OP_not:
     case OP_instanceof: case OP_typeof:
     case OP_object:
     case OP_apply_arguments:
@@ -2394,13 +2920,37 @@ static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *
     }
     case OP_get_array_el: {
         /* an element of an array, at a small integer below its count */
-        MIR_label_t miss = jit_new_label(g), out = jit_new_label(g);
+        MIR_label_t miss = jit_new_label(g), out = jit_new_label(g), typed = jit_new_label(g);
+        MIR_label_t u8 = jit_new_label(g), i32 = jit_new_label(g), f32 = jit_new_label(g);
+        MIR_label_t f64 = jit_new_label(g), got = jit_new_label(g);
         G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(level - 2));
         G_EMIT(MIR_MOV, G_REG(t2), G_SLOT(level - 1));
-        jit_element_probe(g, t1, t2, miss);
+        jit_element_probe2(g, t1, t2, miss, typed);
         G_EMIT(MIR_MOV, G_REG(g->t6), MIR_new_mem_op(g->c, MIR_T_I64, 0, g->t5, t2, sizeof(JSValue)));
         jit_call_dup(g, g->t6);
         G_EMIT(MIR_MOV, G_SLOT(level - 2), G_REG(g->t6));
+        jit_free_slot(g, t1, level - 2);
+        G_EMIT(MIR_JMP, G_LAB(out));
+        /* typed arrays, as js_get_fast_array_element() reads them */
+        MIR_append_insn(g->c, g->func, typed);
+        jit_typed_probe(g, t2, miss, u8, u8, i32, f32, f64, false);
+        MIR_append_insn(g->c, g->func, u8);
+        G_EMIT(MIR_MOV, G_REG(g->t6), MIR_new_mem_op(g->c, MIR_T_U8, 0, g->t5, t2, 1));
+        G_EMIT(MIR_MOV, G_SLOT(level - 2), G_REG(g->t6));
+        G_EMIT(MIR_JMP, G_LAB(got));
+        MIR_append_insn(g->c, g->func, i32);
+        G_EMIT(MIR_MOV, G_REG(g->t6), MIR_new_mem_op(g->c, MIR_T_U32, 0, g->t5, t2, 4));
+        G_EMIT(MIR_MOV, G_SLOT(level - 2), G_REG(g->t6));
+        G_EMIT(MIR_JMP, G_LAB(got));
+        MIR_append_insn(g->c, g->func, f32);
+        G_EMIT(MIR_FMOV, G_REG(g->f1), MIR_new_mem_op(g->c, MIR_T_F, 0, g->t5, t2, 4));
+        G_EMIT(MIR_F2D, G_REG(g->d1), G_REG(g->f1));
+        jit_store_float(g, level - 2, g->d1);
+        G_EMIT(MIR_JMP, G_LAB(got));
+        MIR_append_insn(g->c, g->func, f64);
+        G_EMIT(MIR_DMOV, G_REG(g->d1), MIR_new_mem_op(g->c, MIR_T_D, 0, g->t5, t2, 8));
+        jit_store_float(g, level - 2, g->d1);
+        MIR_append_insn(g->c, g->func, got);
         jit_free_slot(g, t1, level - 2);
         G_EMIT(MIR_JMP, G_LAB(out));
         MIR_append_insn(g->c, g->func, miss);
@@ -2409,11 +2959,13 @@ static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *
         break;
     }
     case OP_put_array_el: {
-        MIR_label_t miss = jit_new_label(g), out = jit_new_label(g);
+        MIR_label_t miss = jit_new_label(g), out = jit_new_label(g), typed = jit_new_label(g);
+        MIR_label_t u8 = jit_new_label(g), i32 = jit_new_label(g), f32 = jit_new_label(g);
+        MIR_label_t f64 = jit_new_label(g), put = jit_new_label(g);
         MIR_op_t el;
         G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(level - 3));
         G_EMIT(MIR_MOV, G_REG(t2), G_SLOT(level - 2));
-        jit_element_probe(g, t1, t2, miss);
+        jit_element_probe2(g, t1, t2, miss, typed);
         el = MIR_new_mem_op(g->c, MIR_T_I64, 0, g->t5, t2, sizeof(JSValue));
         G_EMIT(MIR_MOV, G_REG(t2), el);
         G_EMIT(MIR_MOV, G_REG(g->t6), G_SLOT(level - 1));
@@ -2423,6 +2975,32 @@ static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *
         G_EMIT(MIR_MOV, G_REG(g->t4), G_SLOT(level - 2));
         G_EMIT(MIR_MOV, MIR_new_mem_op(g->c, MIR_T_I64, 0, g->t5, g->t4, sizeof(JSValue)), G_REG(g->t6));
         jit_call_free(g, t2);
+        jit_free_slot(g, t1, level - 3);
+        G_EMIT(MIR_JMP, G_LAB(out));
+        /* typed arrays, for a number value (Uint8ClampedArray rounds: the helper) */
+        MIR_append_insn(g->c, g->func, typed);
+        jit_typed_probe(g, t2, miss, u8, miss, i32, f32, f64, true);
+        MIR_append_insn(g->c, g->func, u8);
+        G_EMIT(MIR_MOV, G_REG(g->t6), G_SLOT(level - 1));
+        jit_to_int32(g, level - 1, g->t6, miss);
+        G_EMIT(MIR_MOV, MIR_new_mem_op(g->c, MIR_T_U8, 0, g->t5, t2, 1), G_REG(g->t6));
+        G_EMIT(MIR_JMP, G_LAB(put));
+        MIR_append_insn(g->c, g->func, i32);
+        G_EMIT(MIR_MOV, G_REG(g->t6), G_SLOT(level - 1));
+        jit_to_int32(g, level - 1, g->t6, miss);
+        G_EMIT(MIR_MOV, MIR_new_mem_op(g->c, MIR_T_U32, 0, g->t5, t2, 4), G_REG(g->t6));
+        G_EMIT(MIR_JMP, G_LAB(put));
+        MIR_append_insn(g->c, g->func, f32);
+        G_EMIT(MIR_MOV, G_REG(g->t6), G_SLOT(level - 1));
+        jit_load_number(g, level - 1, g->t6, g->d1, miss);
+        G_EMIT(MIR_D2F, G_REG(g->f1), G_REG(g->d1));
+        G_EMIT(MIR_FMOV, MIR_new_mem_op(g->c, MIR_T_F, 0, g->t5, t2, 4), G_REG(g->f1));
+        G_EMIT(MIR_JMP, G_LAB(put));
+        MIR_append_insn(g->c, g->func, f64);
+        G_EMIT(MIR_MOV, G_REG(g->t6), G_SLOT(level - 1));
+        jit_load_number(g, level - 1, g->t6, g->d1, miss);
+        G_EMIT(MIR_DMOV, MIR_new_mem_op(g->c, MIR_T_D, 0, g->t5, t2, 8), G_REG(g->d1));
+        MIR_append_insn(g->c, g->func, put);
         jit_free_slot(g, t1, level - 3);
         G_EMIT(MIR_JMP, G_LAB(out));
         MIR_append_insn(g->c, g->func, miss);
@@ -2712,6 +3290,11 @@ static JSJitCode *js_jit_compile(JSContext *ctx, JSFunctionBytecode *b)
     }
     j->import_bool = MIR_new_import(g->c, "js_jit_to_bool");
     {
+        MIR_type_t rd = MIR_T_D;
+        j->proto_ff = MIR_new_proto(g->c, "p_ff", 1, &rd, 1, MIR_T_D, "x");
+        j->proto_fff = MIR_new_proto(g->c, "p_fff", 1, &rd, 2, MIR_T_D, "x", MIR_T_D, "y");
+    }
+    {
         static const char *const arg_names[6] = { "a0", "a1", "a2", "a3", "a4", "a5" };
         MIR_type_t rt64 = MIR_T_I64;
         MIR_var_t hv[6];
@@ -2745,6 +3328,7 @@ static JSJitCode *js_jit_compile(JSContext *ctx, JSFunctionBytecode *b)
     g->t4 = MIR_new_func_reg(g->c, g->func->u.func, MIR_T_I64, "t4");
     g->t5 = MIR_new_func_reg(g->c, g->func->u.func, MIR_T_I64, "t5");
     g->t6 = MIR_new_func_reg(g->c, g->func->u.func, MIR_T_I64, "t6");
+    g->f1 = MIR_new_func_reg(g->c, g->func->u.func, MIR_T_F, "f1");
     g->d1 = MIR_new_func_reg(g->c, g->func->u.func, MIR_T_D, "d1");
     g->d2 = MIR_new_func_reg(g->c, g->func->u.func, MIR_T_D, "d2");
     g->stack_size = b->stack_size;
@@ -2866,8 +3450,13 @@ static JSJitCode *js_jit_compile(JSContext *ctx, JSFunctionBytecode *b)
     if (js_jit_debug && getenv("TUXPO_JIT_DUMP"))
         MIR_output_item(g->c, stderr, g->func);
     MIR_load_module(g->c, DLIST_TAIL(MIR_module_t, *MIR_get_module_list(g->c)));
+    code->level = j->next_level > j->level ? j->next_level : j->level;
+    if (code->level != j->level)
+        MIR_gen_set_optimize_level(g->c, code->level);
     MIR_link(g->c, MIR_set_gen_interface, NULL);
     code->fn = MIR_gen(g->c, g->func);
+    if (code->level != j->level)
+        MIR_gen_set_optimize_level(g->c, j->level);
     code->arena = j->cur;
     j->cur->live++;
     if (!code->fn)
@@ -2905,8 +3494,38 @@ static JSJitCode *js_jit_get(JSContext *ctx, JSFunctionBytecode *b)
 
     if (c == (void *)1)
         return NULL;
-    if (c)
-        return c;
+    if (c) {
+        bool hot = c->level < 2 && b->jit_calls >= JS_JIT_HOT_CALLS;
+        if (likely(!hot && (b->jit_changes < JS_JIT_RECOMPILE_CHANGES || b->jit_recompiles >= JS_JIT_RECOMPILES)))
+            return c;
+        /* the feedback changed under the code: a new compile, with the old code kept
+           until the function goes, since a call may still be running in it */
+        {
+            JSJitCode *nc;
+            JSJitState *j = ctx->rt->jit;
+            b->jit_changes = 0;
+            if (!hot)
+                b->jit_recompiles++;
+            b->jit = NULL;
+            /* a hot function, or one that was hot already, at level 2 */
+            if (j && (hot || c->level >= 2))
+                j->next_level = 2;
+            nc = js_jit_compile(ctx, b);
+            if (j)
+                j->next_level = 0;
+            if (hot)
+                c->level = 2; /* not again, even if this compile failed */
+            if (!nc) {
+                b->jit = c;
+                return c;
+            }
+            nc->older = c;
+            b->jit = nc;
+            if (js_jit_debug)
+                fprintf(stderr, "jit: %s recompiled at level %d (%d)\n", JS_AtomGetStr(ctx, (char[64]){0}, 64, b->func_name), nc->level, b->jit_recompiles);
+            return nc;
+        }
+    }
     if (!js_jit_eligible(b)) {
         b->jit = (void *)1;
         return NULL;
@@ -2944,6 +3563,9 @@ static uint8_t *js_jit_call(JSContext *ctx, JSInterpFrame *f, JSValue *var_buf)
            script or an eval only when it is hot, at a loop: it runs once */
         if ((ctx->rt->jit_mode == 1 || b->func_name == JS_ATOM__eval_) && ++b->jit_calls < JS_JIT_CALLS)
             return NULL;
+        c = js_jit_get(ctx, b);
+    } else if (unlikely(b->jit_changes >= JS_JIT_RECOMPILE_CHANGES) ||
+               (c != (void *)1 && c->level < 2 && ++b->jit_calls >= JS_JIT_HOT_CALLS)) {
         c = js_jit_get(ctx, b);
     }
     if (!c || c == (void *)1)

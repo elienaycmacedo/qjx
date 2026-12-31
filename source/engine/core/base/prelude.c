@@ -940,6 +940,15 @@ typedef enum JSFunctionKindEnum {
 
 #ifdef TUXPO_JIT
 #define JS_JIT_POLY_SHAPE ((JSShape *)1)
+/* a site that saw from 2 to JS_JIT_MAX_SHAPES shapes keeps them in a set, whose
+   address in jit_shape has bit 1 set */
+#define JS_JIT_MAX_SHAPES 4
+typedef struct JSJitShapeSet {
+    int count;
+    struct JSShape *shapes[JS_JIT_MAX_SHAPES];
+} JSJitShapeSet;
+#define JS_JIT_IS_SET(sh) (((uintptr_t)(sh) & 2) != 0)
+#define JS_JIT_SET(sh) ((JSJitShapeSet *)((uintptr_t)(sh) & ~(uintptr_t)2))
 #define JS_JIT_FB_FLOAT 1 /* two numbers, one of them a float */
 #define JS_JIT_FB_OTHER 2 /* any other values */
 #endif
@@ -1002,13 +1011,17 @@ typedef struct JSFunctionBytecode {
     uint8_t ctor_prop_room;
 #ifdef TUXPO_JIT
     uint16_t jit_calls; /* calls so far, until the JIT compiles it */
+    /* feedback that changed after the code was compiled (a new shape at a site, a
+       float where only integers were seen), and the compiles after the first: past
+       JS_JIT_RECOMPILE_CHANGES the code is made again, at most JS_JIT_RECOMPILES times */
+    uint8_t jit_changes, jit_recompiles;
     void *jit; /* its JSJitCode, (void *)1 if it cannot be compiled, or NULL */
     /* type feedback for the JIT, only while it is on: per site of an own-property inline
        cache (at the offset of its cache byte), the hashed shape of the object that last
        set the byte, counted; and the shapes that the machine code compares objects with,
        counted so that they are never changed in place (a hashed shape with another
        reference is cloned first) nor reused */
-    JSShape **jit_shape; /* JS_JIT_POLY_SHAPE where it saw two shapes */
+    JSShape **jit_shape; /* a shape, a set (JS_JIT_IS_SET) or JS_JIT_POLY_SHAPE past JS_JIT_MAX_SHAPES */
     JSShape **jit_held;
     int jit_held_count;
     /* per arithmetic or comparison site, at the offset just past its opcode: what it saw
@@ -1510,6 +1523,11 @@ static JSValue js_call_bound_function(JSContext *ctx, JSValueConst func_obj,
 static JSValue JS_CallInternal(JSContext *ctx, JSValueConst func_obj,
                                JSValueConst this_obj, JSValueConst new_target,
                                int argc, JSValueConst *argv, int flags);
+#ifdef TUXPO_JIT
+static JSValue js_jit_call_direct2(JSContext *caller_ctx, JSValueConst func_obj, JSValueConst this_obj,
+                                   JSValueConst new_target, int argc, JSValueConst *argv,
+                                   bool copy_argv, int flags);
+#endif
 static JSValue JS_CallConstructorInternal(JSContext *ctx,
                                           JSValueConst func_obj,
                                           JSValueConst new_target,

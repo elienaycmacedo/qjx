@@ -274,6 +274,14 @@ static JSValue JS_CallConstructorInternal(JSContext *ctx,
         }
         if (JS_IsException(obj))
             return JS_EXCEPTION;
+#ifdef TUXPO_JIT
+        /* a constructor with machine code: straight into it */
+        if ((uintptr_t)b->jit > 1 && !(flags & JS_CALL_FLAG_COPY_ARGV)) {
+            ret = js_jit_call_direct2(ctx, func_obj, obj, new_target, argc, argv, false, flags);
+            if (js_is_tail_call(ret))
+                ret = js_do_tail_call(ctx);
+        } else
+#endif
         ret = JS_CallInternal(ctx, func_obj, obj, new_target, argc, argv, flags);
         if (JS_VALUE_GET_TAG(ret) == JS_TAG_OBJECT ||
             JS_IsException(ret)) {
