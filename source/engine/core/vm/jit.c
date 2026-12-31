@@ -710,8 +710,7 @@ static void js_jit_free_rt(JSRuntime *rt)
         struct list_head *el;
         list_for_each(el, &rt->gc_obj_list)
             live++;
-        fprintf(stderr, "jit: %llu frames set up; %d objects still alive at the end\n",
-                (unsigned long long)js_jit_frames, live);
+        fprintf(stderr, "jit: %d objects still alive at the end\n", live);
     }
     if (!j)
         return;

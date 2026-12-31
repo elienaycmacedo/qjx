@@ -237,7 +237,6 @@ static JS_OP_FN(js_op_step);
 static const JSOpHandler js_op_table[256];
 #ifdef TUXPO_JIT
 static uint8_t *js_jit_call(JSContext *ctx, JSInterpFrame *f, JSValue *var_buf);
-static uint64_t js_jit_frames; /* calls that set up a frame, for TUXPO_JIT_DEBUG */
 static no_inline JSValue js_op_finish(JSContext *ctx, JSValue *sp, JSInterpFrame *f, JSValue ret_val);
 static JS_OP_FN(jsop_jit_osr);
 #endif
@@ -388,7 +387,6 @@ static JSValue js_call_frame(JSContext *caller_ctx, JSValueConst func_obj,
     if (throwing)
         return js_op_step(ctx, sp, pc, &fr, var_buf);
 #ifdef TUXPO_JIT
-    js_jit_frames++;
     if (unlikely(rt->jit_mode) && pc == b->byte_code_buf) {
         uint8_t *jit_pc = js_jit_call(ctx, &fr, var_buf);
         if (jit_pc) {
