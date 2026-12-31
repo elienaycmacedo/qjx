@@ -2075,13 +2075,15 @@ static void jit_eq_simple(JSJitGen *g, int op, MIR_reg_t a, MIR_reg_t b, MIR_reg
         G_EMIT(MIR_XOR, G_REG(res), G_REG(res), MIR_new_mem_op(g->c, MIR_T_U32, 0, t4, 0, 1));
         G_EMIT(MIR_AND, G_REG(res), G_REG(res), G_INT(0x7fffffff));
         G_EMIT(MIR_BNE, G_LAB(differ), G_REG(res), G_INT(0));
-        /* the same length: both atoms (atom_type, the top 2 bits of the second word) differ */
+        /* the same length: two string atoms (atom_type, the top 2 bits of the second
+           word, JS_ATOM_TYPE_STRING) differ; the string of a symbol (its description)
+           is an atom of another type, which can have the contents of a string atom */
         G_EMIT(MIR_MOV, G_REG(res), MIR_new_mem_op(g->c, MIR_T_U32, 4, t3, 0, 1));
         G_EMIT(MIR_URSH, G_REG(res), G_REG(res), G_INT(30));
-        G_EMIT(MIR_BEQ, G_LAB(generic), G_REG(res), G_INT(0));
+        G_EMIT(MIR_BNE, G_LAB(generic), G_REG(res), G_INT(JS_ATOM_TYPE_STRING));
         G_EMIT(MIR_MOV, G_REG(res), MIR_new_mem_op(g->c, MIR_T_U32, 4, t4, 0, 1));
         G_EMIT(MIR_URSH, G_REG(res), G_REG(res), G_INT(30));
-        G_EMIT(MIR_BEQ, G_LAB(generic), G_REG(res), G_INT(0));
+        G_EMIT(MIR_BNE, G_LAB(generic), G_REG(res), G_INT(JS_ATOM_TYPE_STRING));
         MIR_append_insn(g->c, g->func, differ);
         G_EMIT(MIR_MOV, G_REG(res), G_INT(neg));
         G_EMIT(MIR_JMP, G_LAB(done));
