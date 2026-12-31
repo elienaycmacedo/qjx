@@ -997,6 +997,14 @@ typedef struct JSFunctionBytecode {
 #ifdef TUXPO_JIT
     uint16_t jit_calls; /* calls so far, until the JIT compiles it */
     void *jit; /* its JSJitCode, (void *)1 if it cannot be compiled, or NULL */
+    /* type feedback for the JIT, only while it is on: per site of an own-property inline
+       cache (at the offset of its cache byte), the hashed shape of the object that last
+       set the byte, counted; and the shapes that the machine code compares objects with,
+       counted so that they are never changed in place (a hashed shape with another
+       reference is cloned first) nor reused */
+    JSShape **jit_shape;
+    JSShape **jit_held;
+    int jit_held_count;
 #endif
 } JSFunctionBytecode;
 

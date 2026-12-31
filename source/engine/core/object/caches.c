@@ -66,6 +66,23 @@ static inline __attribute__((always_inline)) JSShapeProperty *find_own_property(
    cache needs no invalidation when shapes change or are freed. Objects of the same layout
    share the index, so a site that sees several shapes still hits. The miss path stays out of
    line, so that the interpreter keeps only the few instructions of a hit. */
+#ifdef TUXPO_JIT
+/* type feedback: the hashed shape of the object at the site (see b->jit_shape) */
+static void js_jit_note_shape(JSRuntime *rt, JSFunctionBytecode *b, size_t off, JSShape *sh)
+{
+    if (!b->jit_shape) {
+        b->jit_shape = js_mallocz_rt(rt, sizeof(b->jit_shape[0]) * (b->byte_code_len + 1));
+        if (!b->jit_shape)
+            return;
+    }
+    if (b->jit_shape[off] != sh) {
+        if (b->jit_shape[off])
+            js_free_shape(rt, b->jit_shape[off]);
+        b->jit_shape[off] = js_dup_shape(sh);
+    }
+}
+#endif
+
 static no_inline JSShapeProperty *find_own_property_ic_miss(JSContext *ctx,
                                                             JSFunctionBytecode *b,
                                                             size_t off,
@@ -85,6 +102,10 @@ static no_inline JSShapeProperty *find_own_property_ic_miss(JSContext *ctx,
         /* 255: the object itself did not have it (a method on the prototype, as a rule) */
         g = pr ? pr - get_shape_prop(p->shape) : 254;
         ic[off] = g < 254 ? g + 1 : 255;
+#ifdef TUXPO_JIT
+        if (unlikely(ctx->rt->jit_mode) && pr && p->shape->is_hashed)
+            js_jit_note_shape(ctx->rt, b, off, p->shape);
+#endif
     }
     return pr;
 }
