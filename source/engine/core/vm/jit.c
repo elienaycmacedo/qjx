@@ -82,7 +82,10 @@ typedef struct JSJitCode {
 typedef struct JSJitState {
     JSJitArena *cur; /* where the next function goes */
     JSJitArena *full; /* full arenas with functions still alive */
-    jmp_buf error; /* MIR reports its errors with a call that does not return */
+    /* MIR reports its errors with a call that does not return: to the jmp_buf of the
+       function that calls MIR, on its own stack (Windows' setjmp stores registers that
+       need 16-byte alignment, which js_malloc() does not give) */
+    jmp_buf *error;
     char message[256];
     int module_count;
     MIR_item_t proto_dup, proto_free, proto_poll, import_dup, import_free, import_poll;
@@ -172,7 +175,7 @@ static void MIR_NO_RETURN js_jit_error(MIR_error_type_t type, const char *format
     va_start(ap, format);
     vsnprintf(js_jit_now->message, sizeof(js_jit_now->message), format, ap);
     va_end(ap);
-    longjmp(js_jit_now->error, 1);
+    longjmp(*js_jit_now->error, 1);
 }
 
 /* the two calls that the machine code makes, for values with a reference count */
@@ -781,11 +784,6 @@ static JSJitState *js_jit_state(JSRuntime *rt)
     j = js_mallocz_rt(rt, sizeof(*j));
     if (!j)
         return NULL;
-    js_jit_now = j;
-    if (setjmp(j->error)) {
-        js_free_rt(rt, j);
-        return NULL;
-    }
     js_jit_find_htmldda();
     js_jit_free_inline = !(getenv("TUXPO_JIT_FREE") && !strcmp(getenv("TUXPO_JIT_FREE"), "call"));
     rt->jit = j;
@@ -817,8 +815,11 @@ static JSJitArena *js_jit_new_arena(JSRuntime *rt, JSJitState *j)
 /* frees the context of an arena and all its machine code */
 static void js_jit_free_arena(JSRuntime *rt, JSJitState *j, JSJitArena *a)
 {
+    jmp_buf jb;
+
     js_jit_now = j;
-    if (!setjmp(j->error)) {
+    j->error = &jb;
+    if (!setjmp(jb)) {
         MIR_gen_finish(a->mir);
         MIR_finish(a->mir);
     }
@@ -2213,6 +2214,7 @@ static JSJitCode *js_jit_compile(JSContext *ctx, JSFunctionBytecode *b)
     JSRuntime *rt = ctx->rt;
     JSJitState *j = js_jit_state(rt);
     JSJitGen gs = { 0 }, *g = &gs;
+    jmp_buf jb;
     uint16_t *lv = NULL;
     JSJitCode *code = NULL;
     MIR_label_t *labels = NULL, poll_bail[1];
@@ -2270,7 +2272,8 @@ static JSJitCode *js_jit_compile(JSContext *ctx, JSFunctionBytecode *b)
     code->entry_count = n_entries;
 
     js_jit_now = j;
-    if (setjmp(j->error)) {
+    j->error = &jb;
+    if (setjmp(jb)) {
         /* the context may hold an unfinished module: no more functions go there */
         if (j->cur)
             j->cur->compiled = JS_JIT_ARENA_FUNCS;
@@ -2282,7 +2285,8 @@ static JSJitCode *js_jit_compile(JSContext *ctx, JSFunctionBytecode *b)
         if (a->live == 0) {
             js_jit_free_arena(rt, j, a);
             js_jit_now = j;
-            if (setjmp(j->error))
+            j->error = &jb;
+            if (setjmp(jb))
                 goto fail;
         } else {
             a->next = j->full;
