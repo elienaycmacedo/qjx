@@ -2088,6 +2088,17 @@ static MIR_insn_code_t jit_cmp_set(int cmp)
     }
 }
 
+/* a value just pushed in slot k (in reg) that the frame keeps alive (a local, an
+   argument, a closure variable, this): borrowed, without its own reference, until
+   an instruction keeps it or hands it over; owned at once before a jump target */
+static void jit_push_borrowed(JSJitGen *g, MIR_reg_t reg, int next)
+{
+    if (next < g->b->byte_code_len && g->jt[next])
+        jit_call_dup(g, reg);
+    else
+        g->out_kind = JK_BORROWED;
+}
+
 /* translates the instruction at pos; returns 0 if it fell through to the next one */
 /* the double in d as a number JSValue in slot k, as js_number() makes it: an
    int when d is one (not -0), a float otherwise */
@@ -2236,6 +2247,9 @@ static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *
     case OP_undefined: case OP_null: case OP_push_false: case OP_push_true:
     case OP_get_loc: case OP_get_loc8: case OP_get_loc0: case OP_get_loc1: case OP_get_loc2: case OP_get_loc3:
     case OP_get_arg: case OP_get_arg0: case OP_get_arg1: case OP_get_arg2: case OP_get_arg3:
+    case OP_get_loc_check: case OP_push_this:
+    case OP_get_var_ref: case OP_get_var_ref0: case OP_get_var_ref1:
+    case OP_get_var_ref2: case OP_get_var_ref3:
         /* before a jump target, where the slots must be owned (every instruction
            ends with its jump to the next one) */
         if (next < g->b->byte_code_len && g->jt[next])
@@ -2449,7 +2463,7 @@ static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *
         if (what == 0) {
             G_EMIT(MIR_MOV, G_REG(t1), G_MEM(g->t4, 0));
             G_EMIT(MIR_MOV, G_SLOT(level), G_REG(t1));
-            jit_call_dup(g, t1);
+            jit_push_borrowed(g, t1, next);
         } else {
             G_EMIT(MIR_MOV, G_REG(t2), G_MEM(g->t4, 0));
             G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(level - 1));
@@ -2468,7 +2482,7 @@ static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *
             G_EMIT(MIR_BNE, BAIL_LAB(), G_REG(g->t3), G_INT((uint16_t)JS_TAG_OBJECT));
         }
         G_EMIT(MIR_MOV, G_SLOT(level), G_REG(t1));
-        jit_call_dup(g, t1);
+        jit_push_borrowed(g, t1, next);
         break;
     case OP_set_loc_uninitialized:
         G_EMIT(MIR_MOV, G_REG(t2), G_VAR(get_u16(p + 1)));
@@ -2480,7 +2494,7 @@ static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *
         G_EMIT(MIR_MOV, G_REG(t1), G_VAR(get_u16(p + 1)));
         G_EMIT(MIR_BEQ, BAIL_LAB(), G_REG(t1), G_UINT(JS_UNINITIALIZED));
         G_EMIT(MIR_MOV, G_SLOT(level), G_REG(t1));
-        jit_call_dup(g, t1);
+        jit_push_borrowed(g, t1, next);
         break;
     case OP_put_loc_check:
     case OP_put_loc_check_init:
