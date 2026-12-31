@@ -1,4 +1,4 @@
-// Wirch benchmarks: output/bin/qjts suites/bench/run.js [options] [group...]
+// Wirch benchmarks: output/bin/wirch suites/bench/run.js [options] [group...]
 //
 // Runs each group in processes of its own, several rounds, and prints the median of each
 // benchmark with its spread (the distance from the fastest to the slowest round, against the
@@ -6,7 +6,7 @@
 // that the noise of the machine weighs the same on both; the change is then printed for each
 // benchmark, positive when the first build is faster.
 //
-//   --exe PATH         the build to measure (default: output/bin/qjts)
+//   --exe PATH         the build to measure (default: output/bin/wirch)
 //   --base PATH        a second build, to compare with in the same rounds
 //   --embed PATH       bench-embed of the build (default: output/bin/bench-embed, when it exists)
 //   --base-embed PATH  bench-embed of the --base build
@@ -14,6 +14,8 @@
 //   --time MS          time of each measurement in the cases (default 500)
 //   --save FILE        write the results as JSON
 //   --compare FILE     compare with results saved before by --save
+//   --others           also Bellard's QuickJS and quickjs-ng, built by `zig build others` into
+//                      output/bin/others/, in the same rounds, in the groups that they can run
 //   --list             list the groups and stop
 // Groups: see GROUPS below; without any, all of them run. A whole run takes some minutes.
 import * as std from "qjs:std";
@@ -51,6 +53,7 @@ for (let a = scriptArgs.slice(1), i = 0; i < a.length; i++) {
     case "--time": opts.time = Math.max(10, +take() | 0); break;
     case "--save": opts.save = take(); break;
     case "--compare": opts.compare = take(); break;
+    case "--others": opts.others = true; break;
     case "--list": for (const g of GROUPS) print(`${g.id.padEnd(10)} ${g.about}`); std.exit(0);
     default:
       if (a[i].startsWith("-")) fail(`unknown option ${a[i]}`);
@@ -61,10 +64,20 @@ for (let a = scriptArgs.slice(1), i = 0; i < a.length; i++) {
 function fail(msg) { std.err.puts(`run.js: ${msg}\n`); std.exit(2); }
 const groups = wanted.length ? GROUPS.filter(g => wanted.includes(g.id)) : GROUPS;
 const full = p => os.realpath(p)[0] || p;
-const exe = full(opts.exe ?? join(root, "output", "bin", "qjts" + EXE));
+const exe = full(opts.exe ?? join(root, "output", "bin", "wirch" + EXE));
 const embedOf = (given, beside) => given ? full(given) : exists(beside) ? beside : null;
 const builds = [{ label: "this", exe, embed: embedOf(opts.embed, join(root, "output", "bin", "bench-embed" + EXE)) }];
 if (opts.base) builds.push({ label: "base", exe: full(opts.base), embed: opts.baseEmbed ? full(opts.baseEmbed) : null });
+// Bellard's QuickJS and quickjs-ng: the groups of plain JavaScript and startup. QuickJS names its
+// modules "std" and "os", so it runs copies of the files whose imports say so.
+const OTHER_GROUPS = ["v8", "micro", "regexp", "props", "builtins", "startup"];
+if (opts.others) {
+  for (const [label, file, plainModules] of [["quickjs", "qjs-quickjs", true], ["quickjs-ng", "qjs-quickjs-ng", false]]) {
+    const at = join(root, "output", "bin", "others", file + EXE);
+    if (!exists(at)) fail(`no ${label} at ${at}: build it with zig build others`);
+    builds.push({ label, exe: full(at), other: true, plainModules });
+  }
+}
 for (const b of builds) if (!exists(b.exe)) fail(`no executable at ${b.exe}`);
 const saved = opts.compare ? JSON.parse(std.loadFile(opts.compare) ?? fail(`cannot read ${opts.compare}`)) : null;
 
@@ -86,6 +99,23 @@ function run(args, cwd = here) {
   }
 }
 const marked = text => text.split("\n").filter(l => l.startsWith("@bench ")).map(l => JSON.parse(l.slice(7)));
+
+// For QuickJS: copies of child.js, the cases and microbench.js in the scratch folder, with the
+// imports of "qjs:std" and "qjs:os" as "std" and "os", and its os.now(), which counts in
+// milliseconds and not microseconds, scaled (it has no os.cputime: its times are on the clock);
+// made once.
+let plain;
+function plainCopies() {
+  if (plain) return plain;
+  const dir = join(tmp, "plain"), cases = join(dir, "cases");
+  for (const d of [dir, cases]) if (!exists(d)) os.mkdir(d);
+  const copy = (from, to) => std.writeFile(to, std.loadFile(from).replace(/(["'])qjs:(std|os)\1/g, "$1$2$1")
+    .replaceAll("os.cputime ?? os.now", "os.cputime ?? (() => os.now() * 1000)"));
+  copy(join(here, "child.js"), join(dir, "child.js"));
+  for (const f of os.readdir(join(here, "cases"))[0]) if (f.endsWith(".js")) copy(join(here, "cases", f), join(cases, f));
+  copy(join(root, "suites", "engine", "tests", "microbench.js"), join(dir, "microbench.js"));
+  return plain = dir;
+}
 
 // The files of the transpile group, made once: code with types, enums, interfaces and classes
 // that runs in no time, so that reading it is most of the work.
@@ -117,12 +147,14 @@ function measure(g, b) {
   const proc = (args, cwd) => { const r = run(args, cwd); if (r.status !== 0) throw new Error(`${args.join(" ")} exited with ${r.status}\n${r.err.slice(0, 600)}`); return r; };
   switch (g.kind) {
     case "child": {
-      const r = proc([b.exe, join(here, "child.js"), g.id, String(opts.time)]);
+      const child = b.plainModules ? join(plainCopies(), "child.js") : join(here, "child.js");
+      const r = proc([b.exe, child, g.id, String(opts.time), here]);
       return marked(r.err);
     }
     case "micro": {
       // in the scratch folder, so that it finds no microbench.txt to compare with
-      const r = proc([b.exe, join(root, "suites", "engine", "tests", "microbench.js")], tmp), out = [];
+      const file = b.plainModules ? join(plainCopies(), "microbench.js") : join(root, "suites", "engine", "tests", "microbench.js");
+      const r = proc([b.exe, file], tmp), out = [];
       for (const l of r.out.split("\n")) {
         const m = /^\s*(\w+)\s+(\d+)\s+([\d.]+)\s*$/.exec(l);
         if (m && m[1] !== "total") out.push({ name: "micro: " + m[1], value: +m[3], unit: "ns", better: "lower" });
@@ -166,7 +198,12 @@ for (let round = 1; round <= opts.rounds; round++) {
     if (round % 2 === 0) order.reverse();
     for (const i of order) {
       let list;
-      try { list = measure(g, builds[i]); } catch (e) { failed++; std.err.puts(`${g.id} on ${builds[i].label}: ${e.message}\n`); continue; }
+      if (builds[i].other && !OTHER_GROUPS.includes(g.id)) continue;
+      try { list = measure(g, builds[i]); } catch (e) {
+        // another engine that lacks what a group uses has no column there; not a failure
+        if (builds[i].other) { if (round === 1) std.err.puts(`${g.id} on ${builds[i].label}: ${e.message.split("\n")[0]}\n`); continue; }
+        failed++; std.err.puts(`${g.id} on ${builds[i].label}: ${e.message}\n`); continue;
+      }
       if (list === null) continue;
       for (const r of list) {
         const m = results[i].get(r.name) ?? { unit: r.unit, better: r.better, values: [] };
@@ -185,14 +222,19 @@ const change = (now, then, better) => better === "higher" ? (now / then - 1) * 1
 const sign = p => (p >= 0 ? "+" : "") + p.toFixed(1) + "%";
 
 const mine = new Map([...results[0]].map(([k, m]) => [k, stats(m)]));
-const other = builds[1] ? new Map([...results[1]].map(([k, m]) => [k, stats(m)])) : null;
+const of = i => new Map([...results[i]].map(([k, m]) => [k, stats(m)]));
+const other = builds[1] && !builds[1].other ? of(1) : null;
+// the other engines: the change is positive when this build is faster than that engine
+const engines = builds.map((b, i) => b.other ? { label: b.label, map: of(i) } : null).filter(Boolean);
 const head = ["benchmark", "median", "unit", "spread"];
 if (other) head.push("base", "change");
+for (const e of engines) head.push(e.label, "change");
 if (saved) head.push("saved", "change");
 const rows = [];
 for (const [name, s] of mine) {
   const row = [name, fmt(s.median), s.unit, s.spread.toFixed(1) + "%"];
   if (other) { const o = other.get(name); row.push(o ? fmt(o.median) : "-", o ? sign(change(s.median, o.median, s.better)) : "-"); }
+  for (const e of engines) { const o = e.map.get(name); row.push(o ? fmt(o.median) : "-", o ? sign(change(s.median, o.median, s.better)) : "-"); }
   if (saved) { const o = saved.results?.[name]; row.push(o ? fmt(o.median) : "-", o ? sign(change(s.median, o.median, s.better)) : "-"); }
   rows.push(row);
 }
@@ -204,6 +246,7 @@ for (const r of rows) print(line(r));
 const geo = get => { const c = []; for (const [name, s] of mine) { const o = get(name); if (o && o.median > 0 && s.median > 0) c.push(1 + change(s.median, o.median, s.better) / 100); } return c.length ? sign((Math.exp(c.reduce((a, x) => a + Math.log(x), 0) / c.length) - 1) * 100) : "-"; };
 print("");
 if (other) print(`against base: ${geo(n => other.get(n))} (geometric mean of the changes)`);
+for (const e of engines) print(`against ${e.label}: ${geo(n => e.map.get(n))} (geometric mean of the changes, in ${e.map.size} benchmarks)`);
 if (saved) print(`against ${opts.compare}: ${geo(n => saved.results?.[n])} (geometric mean of the changes)`);
 print(`${mine.size} benchmarks, ${opts.rounds} rounds, ${((Date.now() - started) / 1000).toFixed(0)}s${failed ? `, ${failed} failed` : ""}`);
 

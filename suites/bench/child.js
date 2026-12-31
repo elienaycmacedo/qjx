@@ -1,4 +1,4 @@
-// One benchmark process, started by run.js: output/bin/qjts suites/bench/child.js CASE MS
+// One benchmark process, started by run.js: output/bin/wirch suites/bench/child.js CASE MS [DIR]
 // CASE names a file of cases/ (without .js) that calls bench(name, fn) for each of its benchmarks. Each fn runs
 // first for a warm-up, then in batches that grow until MS milliseconds of CPU time have passed (of
 // time on Windows); the result is the time of one call. A fn may return a promise, which is awaited. The results go to stderr,
@@ -6,7 +6,10 @@
 import * as std from "qjs:std";
 import * as os from "qjs:os";
 
-const [name, ms = "500"] = scriptArgs.slice(1), budget = +ms;
+const [name, ms = "500", dir] = scriptArgs.slice(1), budget = +ms;
+// DIR: the folder of suites/bench/, which a copy of this file run by another engine (run.js
+// --others) is not in; the cases read their data from there
+globalThis.benchDir = dir ?? scriptArgs[0].replace(/[^\\/]*$/, "");
 const list = [];
 globalThis.bench = (label, fn, { unit = "ns" } = {}) => { list.push({ name: label, fn, unit }); };
 // For cases whose result is a score of their own, as the V8 suite: higher is better.

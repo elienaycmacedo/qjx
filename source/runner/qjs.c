@@ -1,4 +1,4 @@
-/* The Wirch command line (qjts, qjtx and wirch): the qjs.c of quickjs-ng with TypeScript, JSX, Intl, Temporal, --test262 and its own -c and -i. */
+/* The Wirch command line (wirch): the qjs.c of quickjs-ng with TypeScript, JSX, Intl, Temporal, --test262 and its own -c and -i. */
 /*
  * QuickJS stand alone interpreter
  *
@@ -143,10 +143,8 @@ static bool linking;         /* has moved on from the main source to its imports
 /* the name in usage and error messages */
 #if defined(WIRCH_PROG_NAME)
 #define PROG_NAME WIRCH_PROG_NAME
-#elif defined(WIRCH_NO_INTL)
-#define PROG_NAME "qjts"
 #else
-#define PROG_NAME "qjtx"
+#define PROG_NAME "wirch"
 #endif
 
 static const char bundle_magic[] = "wirchbd1";

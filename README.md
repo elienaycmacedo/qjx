@@ -16,7 +16,7 @@ console.log(Card({ title: "hi" }));
 console.log(new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(1234.5));
 console.log(Temporal.PlainDate.from("2026-12-28").add({ days: 3 }).toString());
 
-$ ./output/bin/qjtx hello.tsx
+$ ./output/bin/wirch hello.tsx
 {
   type: "card",
   key: null,
@@ -41,13 +41,9 @@ What Wirch adds to QuickJS-ng, inside the engine itself:
 - **Behavior as in [Bun]**, where the language leaves it to the runtime, and **TypeScript as
   in tsc**: see [Compatibility](#compatibility).
 
-It builds three executables:
-
-| Executable | What it has |
-|---|---|
-| `qjts` | the engine, TypeScript, JSX and Temporal (UTC, fixed offsets and the ISO calendar) |
-| `qjtx` | all of `qjts`, plus Intl and the ICU time zones and calendars for Temporal |
-| `wirch` | all of `qjtx`, under its own name; the platform tools come to it later |
+It builds one executable, `wirch`: the engine, TypeScript, JSX, Temporal and Intl, with the ICU
+time zones and calendars. The platform tools come to it later. The engine without Intl is there
+for embedding, as the objects of `./build.sh static`.
 
 `qjs` is left to QuickJS and QuickJS-ng, so that they can sit on the same `PATH`.
 
@@ -62,7 +58,7 @@ It builds three executables:
 | `source/locale/` | Intl over ICU |
 | `source/chrono/` | Temporal |
 | `source/export/` | shims and checks for the objects of `zig build static` on Windows, and `build-objs.bat`, which builds them with clang-cl |
-| `source/runner/` | the command line of `qjts`, `qjtx` and `wirch`, and `fetch.zig`, which downloads what the build needs |
+| `source/runner/` | the command line of `wirch`, and `fetch.zig`, which downloads what the build needs |
 | `suites/bench/` | the benchmarks, with the V8 benchmark suite (version 7) in `suites/bench/v8/` |
 | `suites/cli/` | the command line tests |
 | `suites/engine/` | QuickJS-ng's engine tests and C API tests |
@@ -78,11 +74,11 @@ once to `output/tmp/`; their arguments go to `zig build`, and calling `zig build
 the same. The CI builds and tests on Linux and Windows.
 
 ```sh
-./build.sh                    # qjts, qjtx and wirch, into output/bin/
-./build.sh qjts               # qjts alone, which needs no ICU
+./build.sh                    # wirch, into output/bin/
 ./build.sh static             # the engine as objects, to link into other programs, into output/lib/
 ./build.sh qjsc               # qjsc, quickjs-ng's compiler of JavaScript to bytecode or C
-./build.sh bench              # qjts and bench-embed, the C API benchmark of suites/bench/
+./build.sh bench              # wirch and bench-embed, the C API benchmark of suites/bench/
+./build.sh others             # Bellard's QuickJS and quickjs-ng, for the benchmarks (see Benchmarks)
 ./build.sh test               # every test suite (see Tests)
 ```
 
@@ -93,18 +89,18 @@ default target uses the MSVC ABI.
 
 ## Using it
 
-The examples call `qjtx` by name: put `output/bin/` on your `PATH`, or write
-`./output/bin/qjtx` (`.\output\bin\qjtx.exe` in PowerShell). `app.ts` stands for a file of yours.
+The examples call `wirch` by name: put `output/bin/` on your `PATH`, or write
+`./output/bin/wirch` (`.\output\bin\wirch.exe` in PowerShell). `app.ts` stands for a file of yours.
 
 ```sh
-qjtx app.ts                     # TypeScript, JSX, modules and JSON, chosen by the file's extension
-qjtx -e "print(6 * 7)"          # evaluate an expression
-qjtx --ts -e "let a: number = 1; print(a)"
-qjtx -i                         # interactive mode
-qjtx -c app.ts -o app           # a standalone executable (app.exe on Windows), with the files that app.ts imports
+wirch app.ts                     # TypeScript, JSX, modules and JSON, chosen by the file's extension
+wirch -e "print(6 * 7)"          # evaluate an expression
+wirch --ts -e "let a: number = 1; print(a)"
+wirch -i                         # interactive mode
+wirch -c app.ts -o app           # a standalone executable (app.exe on Windows), with the files that app.ts imports
 ```
 
-`qjtx -h` lists every option. The extension of a file, in upper or lower case, decides how it
+`wirch -h` lists every option. The extension of a file, in upper or lower case, decides how it
 is read, for the file that is run and for the files that it imports:
 
 | Extension | TypeScript | JSX |
@@ -188,7 +184,7 @@ small built-in runtime that makes plain `{ type, key, props }` objects, as in th
 - legacy decorators (`experimentalDecorators`), with `emitDecoratorMetadata`
 - `import x = require("m")` and `export = x`
 
-**`tsconfig.json`.** For each TypeScript file, `qjtx` reads the nearest `tsconfig.json` from the
+**`tsconfig.json`.** For each TypeScript file, `wirch` reads the nearest `tsconfig.json` from the
 file's folder up, with `extends` and the comments and trailing commas that tsc allows. These
 options change what runs; every other option is ignored:
 
@@ -312,11 +308,11 @@ when it is asked for. Every step runs even when an earlier one fails. The log,
 summary of the steps, and the output of each step follows. Each suite also runs on its own, as
 below.
 
-**cli.** `suites/cli/run.js` runs the command line tests of `qjts`, `qjtx` and `wirch` in
-`output/bin/`, and needs nothing but `qjtx` itself to run:
+**cli.** `suites/cli/run.js` runs the command line tests of `wirch` in `output/bin/`, and
+needs nothing but `wirch` itself to run:
 
 ```sh
-output/bin/qjtx suites/cli/run.js [qjtx|qjts|wirch] [folder of the executables]
+output/bin/wirch suites/cli/run.js [wirch] [folder of the executables]
 ```
 
 Some of them compare with Bun's own output, kept in `suites/cli/bun/`. `suites/cli/bun-refs.js`
@@ -351,14 +347,14 @@ folders of [microsoft/TypeScript], with the baselines that tsc writes for them. 
 cases test the type checker, and Wirch erases types without checking them, so
 `suites/typescript/run.js` measures what Wirch does with them:
 
-- **parse:** every file that tsc reads without a syntax error compiles in `qjtx`, read as `qjtx`
+- **parse:** every file that tsc reads without a syntax error compiles in `wirch`, read as `wirch`
   reads it from disk, with the case's options in a `tsconfig.json`. Files that tsc reads with an
   error that makes the source invalid (TS1xxx, a duplicate declaration, a type in a `.js` file
   and the like) do not count, nor files whose JavaScript from tsc does not compile either.
-- **run:** in the cases that tsc compiles without any error, the main file behaves, run by `qjtx`,
-  as the JavaScript that tsc wrote for it, also run by `qjtx`: the same output, exit code and kind
+- **run:** in the cases that tsc compiles without any error, the main file behaves, run by `wirch`,
+  as the JavaScript that tsc wrote for it, also run by `wirch`: the same output, exit code and kind
   of error. A case with a type error does not count, since tsc only shows what it would emit
-  there, and neither do cases whose JavaScript does not run in `qjtx` (tsc's helpers, a module
+  there, and neither do cases whose JavaScript does not run in `wirch` (tsc's helpers, a module
   that is not in the case) or whose output is random.
 
 Where tsc's JavaScript breaks ECMAScript, such as a JSON file with a trailing comma that tsc
@@ -371,7 +367,7 @@ which has 13311 cases (about 330 MB):
 
 ```sh
 ./build.sh fetch-typescript
-output/bin/qjtx suites/typescript/run.js
+output/bin/wirch suites/typescript/run.js
 ```
 
 A whole run takes about 4 minutes with 8 processes (`-j` changes that); `-p` measures only
@@ -384,7 +380,7 @@ ECMAScript.
 ```
 parse: 14753 of 14759 files compile (99.96%)
 run: 4774 of 4782 cases behave as tsc's JavaScript (99.83%)
-exceptions, where qjtx follows ECMAScript and tsc does not: 14 of 14
+exceptions, where wirch follows ECMAScript and tsc does not: 14 of 14
 ```
 
 The CI in `.github/workflows/ci.yml` runs `zig build test -- cli engine static test262` on Linux
@@ -393,16 +389,25 @@ and Windows, for every push to `main` and every pull request.
 ## Benchmarks
 
 `suites/bench/run.js` measures the engine, so that a change that should make it faster shows by
-how much. It runs with `qjts` itself:
+how much. It runs with `wirch` itself:
 
 ```sh
 ./build.sh bench
-output/bin/qjts suites/bench/run.js                      # every group, 3 rounds
-output/bin/qjts suites/bench/run.js regexp props         # some groups (--list names them)
-output/bin/qjts suites/bench/run.js --base other/qjts    # against another build, in the same rounds
-output/bin/qjts suites/bench/run.js --save a.json        # keep the results ...
-output/bin/qjts suites/bench/run.js --compare a.json     # ... and compare with them later
+output/bin/wirch suites/bench/run.js                      # every group, 3 rounds
+output/bin/wirch suites/bench/run.js regexp props         # some groups (--list names them)
+output/bin/wirch suites/bench/run.js --base other/wirch   # against another build, in the same rounds
+output/bin/wirch suites/bench/run.js --save a.json        # keep the results ...
+output/bin/wirch suites/bench/run.js --compare a.json     # ... and compare with them later
+./build.sh others
+output/bin/wirch suites/bench/run.js --others             # also against QuickJS and quickjs-ng
 ```
+
+`--others` runs Bellard's QuickJS (2026-06-04) and quickjs-ng (0.19.0, the base of Wirch) in
+the same rounds, built from their sources by `./build.sh others` with the same Zig and flags
+as `wirch`, into `output/bin/others/`. They run the groups of plain JavaScript and startup;
+QuickJS is built as its makefile builds `qjs`, without its optional Intl and Temporal. Their
+columns show each one's median and how much faster `wirch` is, and the last lines give the
+geometric mean of those changes.
 
 | Group | What it measures |
 |---|---|

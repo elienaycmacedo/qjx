@@ -82,7 +82,7 @@ static JSValue cjs_resolve(JSContext *ctx, JSValueConst this_val, int argc, JSVa
         r = JS_EXCEPTION;
     } else if (is_file(n) || (strchr(n, ':') && !strchr(n, '/') && !strchr(n, '\\')) ||
                !strcmp(n, "react") || !strcmp(n, "react/jsx-runtime") || !strcmp(n, "react/jsx-dev-runtime")) {
-        /* the last ones: the JSX runtime that qjtx has when no package gives one */
+        /* the last ones: the JSX runtime that wirch has when no package gives one */
         r = JS_NewString(ctx, n);
     } else {
         r = JS_NewError(ctx);
