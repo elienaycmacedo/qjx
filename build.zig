@@ -152,12 +152,21 @@ fn others(b: *std.Build, fetcher: *std.Build.Step.Compile, target: std.Build.Res
     const out = b.addUpdateSourceFiles();
     step.dependOn(&out.step);
     const windows = target.result.os.tag == .windows;
-    const libs = [_][]const u8{ "oldnames", "ws2_32", "advapi32" };
+    // on Windows, with the MinGW ABI, which both of their libcs are written for
+    const gnu = struct {
+        fn of(bb: *std.Build, t: std.Build.ResolvedTarget) std.Build.ResolvedTarget {
+            if (t.result.os.tag != .windows) return t;
+            return bb.resolveTargetQuery(.{ .cpu_arch = t.result.cpu.arch, .os_tag = .windows, .abi = .gnu });
+        }
+    };
+    const target_gnu = gnu.of(b, target);
+    const host_gnu = gnu.of(b, host);
+    const libs = [_][]const u8{ "ws2_32", "advapi32" };
 
     // quickjs-ng: the qjs of its CMakeLists.txt, whose REPL comes with it in gen/
     const ng_fetch = fetch(b, fetcher, &.{ "git", "output/tmp/quickjs-ng", quickjs_ng_url, quickjs_ng_commit });
     const ng_root = b.path("output/tmp/quickjs-ng");
-    const ngm = module(b, target);
+    const ngm = module(b, target_gnu);
     ngm.addCSourceFiles(.{ .root = ng_root, .files = &.{ "qjs.c", "gen/repl.c", "gen/standalone.c", "quickjs.c", "libregexp.c", "libunicode.c", "dtoa.c", "quickjs-libc.c" }, .flags = cat(b, flags, &.{"-funsigned-char"}) });
     ngm.addIncludePath(ng_root);
     const ng = b.addExecutable(.{ .name = "qjs-quickjs-ng", .root_module = ngm });
@@ -168,7 +177,7 @@ fn others(b: *std.Build, fetcher: *std.Build.Step.Compile, target: std.Build.Res
     const q_root = b.path("output/tmp/quickjs");
     const q_lib = [_][]const u8{ "quickjs.c", "dtoa.c", "libregexp.c", "libunicode.c", "cutils.c", "quickjs-libc.c" };
     const q_extra = [_][]const u8{ "-fwrapv", "-DCONFIG_VERSION=" ++ quickjs_version, "-D__USE_MINGW_ANSI_STDIO" };
-    const qcm = module(b, host);
+    const qcm = module(b, host_gnu);
     qcm.addCSourceFiles(.{ .root = q_root, .files = &(q_lib ++ [_][]const u8{"qjsc.c"}), .flags = cat(b, host_flags, &q_extra) });
     qcm.addIncludePath(q_root);
     const qjsc = b.addExecutable(.{ .name = "qjsc-quickjs", .root_module = qcm });
@@ -179,7 +188,7 @@ fn others(b: *std.Build, fetcher: *std.Build.Step.Compile, target: std.Build.Res
     gen.addArgs(&.{ "-s", "-c", "-o" });
     const repl = gen.addOutputFileArg("repl.c");
     gen.addArgs(&.{ "-m", "repl.js" });
-    const qm = module(b, target);
+    const qm = module(b, target_gnu);
     qm.addCSourceFiles(.{ .root = q_root, .files = &(q_lib ++ [_][]const u8{"qjs.c"}), .flags = cat(b, flags, &q_extra) });
     qm.addCSourceFile(.{ .file = repl, .flags = cat(b, flags, &q_extra) });
     qm.addIncludePath(q_root);
