@@ -14,6 +14,8 @@
 //! What the build and the suites need from elsewhere is downloaded to output/tmp/ the first time
 //! (source/runner/fetch.zig): ICU 79.1, test262 and the TypeScript tests, at the versions below.
 //! -Dicu=PATH uses the icu/source folder of ICU 79.1 at PATH instead of downloading ICU.
+//! -Djit=true builds the JIT in (source/engine/core/vm/jit.c), with MIR downloaded to output/tmp/;
+//! it is still off at run time until TUXPO_JIT=1 is set (TUXPO_JIT=all compiles every function).
 const std = @import("std");
 
 const icu_url = "https://github.com/unicode-org/icu/releases/download/release-79.1/icu4c-79.1-sources.tgz";
@@ -22,6 +24,8 @@ const test262_url = "https://github.com/tc39/test262";
 const test262_commit = "3bdf15a6e251c469fea90cc613486b84272785a7";
 const typescript_url = "https://github.com/microsoft/TypeScript";
 const typescript_commit = "89f33179f4362995cc4a9d523e49493f52127b31";
+const mir_url = "https://github.com/vnmakarov/mir";
+const mir_commit = "ed184d2b76211f07093ba4e43712a0eadab7c4a9"; // MIR 1.1.1, as tested in _studio
 const typescript_paths = [_][]const u8{ "tsc/testdata/tests/cases/compiler", "tsc/testdata/tests/cases/conformance", "tsc/testdata/baselines/reference/compiler", "tsc/testdata/baselines/reference/conformance" };
 
 const core = [_][]const u8{ "source/engine/tuxpo.c", "source/engine/libregexp.c", "source/engine/libunicode.c", "source/engine/dtoa.c" };
@@ -38,6 +42,9 @@ const icu_flags = cpp ++ [_][]const u8{ "-DU_COMMON_IMPLEMENTATION", "-DU_I18N_I
 /// ICU's source, downloaded by a step or given with -Dicu.
 const Icu = struct { root: std.Build.LazyPath, fetch: ?*std.Build.Step };
 
+/// MIR for -Djit=true: the step that downloads it, or null when the JIT is not built in.
+var jit_fetch: ?*std.Build.Step = null;
+
 pub fn build(b: *std.Build) void {
     // On Windows the engine uses the Microsoft C library.
     const target = b.standardTargetOptions(.{ .default_target = if (b.graph.host.result.os.tag == .windows) .{ .abi = .msvc } else .{} });
@@ -45,6 +52,7 @@ pub fn build(b: *std.Build) void {
     const windows = target.result.os.tag == .windows;
     const flags: []const []const u8 = if (windows) &c_windows else &c_posix;
     const version = b.fmt("\"{s}\"", .{std.mem.trim(u8, @embedFile("VERSION"), " \r\n")});
+    const jit_option = b.option(bool, "jit", "Build the JIT in, with MIR (off at run time until TUXPO_JIT=1)") orelse false;
 
     // The tools that run on this machine during the build.
     const host_windows = b.graph.host.result.os.tag == .windows;
@@ -55,6 +63,7 @@ pub fn build(b: *std.Build) void {
         .{ .root = b.graph.cwdRelativePath(path), .fetch = null }
     else
         .{ .root = b.path("output/tmp/icu-79.1/icu/source"), .fetch = fetch(b, fetcher, &.{ "archive", "output/tmp/icu-79.1", icu_url, icu_sha256 }) };
+    if (jit_option) jit_fetch = fetch(b, fetcher, &.{ "git", "output/tmp/mir", mir_url, mir_commit, "c2mir" });
 
     // The embedded scripts become bytecode, made by a tool that runs on this machine.
     const tool = module(b, host);
@@ -102,8 +111,10 @@ pub fn build(b: *std.Build) void {
     const bm = module(b, target);
     bm.addCSourceFiles(.{ .files = &core ++ [_][]const u8{ "suites/bench/embed.c", "source/export/qts_shim.c" }, .flags = flags });
     includes(b, bm);
+    withJit(b, bm, flags);
     bm.addCMacro("CONFIG_VERSION", version);
     const embed = b.addExecutable(.{ .name = "bench-embed", .root_module = bm });
+    waitJit(embed);
     if (windows) {
         for ([_][]const u8{ "oldnames", "advapi32" }) |name| bm.linkSystemLibrary(name, .{});
         embed.stack_size = 8 << 20;
@@ -260,6 +271,19 @@ fn object(b: *std.Build, target: std.Build.ResolvedTarget, file: []const u8, fla
     return b.addObject(.{ .name = name, .root_module = m });
 }
 
+/// The JIT for -Djit=true: MIR's sources beside the engine, and TUXPO_JIT for tuxpo.c.
+fn withJit(b: *std.Build, m: *std.Build.Module, flags: []const []const u8) void {
+    if (jit_fetch == null) return;
+    m.addCSourceFiles(.{ .root = b.path("output/tmp/mir"), .files = &.{ "mir.c", "mir-gen.c" }, .flags = flags });
+    m.addIncludePath(b.path("output/tmp/mir"));
+    m.addCMacro("TUXPO_JIT", "1");
+}
+
+/// The compile of an executable that has the JIT waits for MIR's download.
+fn waitJit(exe: *std.Build.Step.Compile) void {
+    if (jit_fetch) |step| exe.step.dependOn(step);
+}
+
 fn includes(b: *std.Build, m: *std.Build.Module) void {
     for (folders) |dir| m.addIncludePath(b.path(dir));
 }
@@ -275,8 +299,10 @@ fn helper(b: *std.Build, name: []const u8, file: []const u8, target: std.Build.R
     const m = module(b, target);
     m.addCSourceFiles(.{ .files = &core ++ [_][]const u8{ "source/engine/quickjs-libc.c", file }, .flags = flags });
     includes(b, m);
+    withJit(b, m, flags);
     m.addCMacro("CONFIG_VERSION", version);
     const exe = b.addExecutable(.{ .name = name, .root_module = m });
+    waitJit(exe);
     if (target.result.os.tag == .windows) {
         for ([_][]const u8{ "oldnames", "ws2_32", "advapi32" }) |lib| m.linkSystemLibrary(lib, .{});
         exe.stack_size = 8 << 20;
@@ -292,9 +318,11 @@ fn program(b: *std.Build, name: []const u8, target: std.Build.ResolvedTarget, fl
     const m = module(b, target);
     m.addCSourceFiles(.{ .files = &engine ++ &runner_files, .flags = flags });
     includes(b, m);
+    withJit(b, m, flags);
     m.addEmbedPath(embedded);
     m.addCMacro("CONFIG_VERSION", version);
     const exe = b.addExecutable(.{ .name = name, .root_module = m });
+    waitJit(exe);
     if (target.result.os.tag == .windows) {
         m.addWin32ResourceFile(.{ .file = b.path("source/runner/qjs.rc") });
         for ([_][]const u8{ "oldnames", "ws2_32", "user32", "shell32", "advapi32" }) |lib| m.linkSystemLibrary(lib, .{});

@@ -1,0 +1,1653 @@
+/* Part of tuxpo.c (MIT license, see tuxpo.c): compiles only inside tuxpo.c, which
+ * includes its parts in order as one compilation unit. Built only with TUXPO_JIT
+ * (zig build -Djit=true).
+ *
+ * The JIT: hot functions of bytecode become machine code through MIR
+ * (https://github.com/vnmakarov/mir, MIT license).
+ *
+ * How it works. The translator walks the bytecode of a function once and writes
+ * one MIR function for it. The operand stack and the local variables stay where
+ * the interpreter keeps them, in the frame that js_call_frame() set up: the
+ * depth of the stack is known at each instruction, so every stack slot is a
+ * fixed address. Each instruction becomes either its fast path in MIR (small
+ * integers, booleans, locals, branches) or a bailout: the machine code stores
+ * the stack pointer in the frame and returns the address of the instruction,
+ * and the caller goes on in the interpreter from there, with the very same
+ * frame. A fast path whose operands do not fit (a float, a string, an
+ * overflow) bails out too, before it changes anything, so the interpreter runs
+ * that instruction as it always does. The interpreter is therefore the only
+ * slow path and the only place where an exception is thrown, a call is made
+ * or a function returns; the JIT never has to repeat its logic.
+ *
+ * The machine code is entered at the start of the function (after a few calls)
+ * and at the head of a loop (on-stack replacement), from jsop_poll(), which
+ * the branches of the interpreter reach every JS_INTERRUPT_COUNTER_INIT
+ * branches. The backward branches of the machine code count down the same
+ * counter and bail out when it runs out, so that the interpreter polls the
+ * interrupt handler as before and then enters the machine code again.
+ *
+ * It is off by default, at run time too: TUXPO_JIT=1 in the environment turns
+ * it on (TUXPO_JIT=all compiles every function at its first call, for the test
+ * suites). The code is written with MIR's own allocator, which never leaves a
+ * page writable and executable at once where the system enforces that.
+ */
+
+/* MIR's headers name malloc, free and realloc, which the engine forbids itself */
+#pragma push_macro("malloc")
+#pragma push_macro("free")
+#pragma push_macro("realloc")
+#undef malloc
+#undef free
+#undef realloc
+#include <setjmp.h>
+#include "mir.h"
+#include "mir-gen.h"
+#pragma pop_macro("realloc")
+#pragma pop_macro("free")
+#pragma pop_macro("malloc")
+
+/* calls before a function is compiled, unless TUXPO_JIT=all */
+#define JS_JIT_CALLS 32
+
+typedef struct JSJitCode {
+    /* returns the instruction where the interpreter goes on, after storing the
+       stack pointer for it in f->jit_sp */
+    uint8_t *(*fn)(JSContext *ctx, JSInterpFrame *f, JSValue *var_buf, int64_t entry);
+    int entry_count;
+    uint32_t *entry_pc; /* the offset of each entry; entry 0 is the start */
+    uint16_t *entry_level; /* the depth of the stack there */
+} JSJitCode;
+
+typedef struct JSJitState {
+    MIR_context_t mir;
+    jmp_buf error; /* MIR reports its errors with a call that does not return */
+    char message[256];
+    int module_count;
+    MIR_item_t proto_dup, proto_free, proto_poll, import_dup, import_free, import_poll;
+    MIR_item_t proto_bool, import_bool;
+    MIR_item_t proto_h[7], import_h[16]; /* the helpers, by number of arguments and by number */
+} JSJitState;
+
+static JSJitState *js_jit_now; /* MIR's error handler gets no context */
+static int js_jit_debug; /* TUXPO_JIT_DEBUG: a line on stderr for each compile */
+static uint32_t js_jit_exits[256]; /* with TUXPO_JIT_DEBUG: where the machine code hands over, by opcode */
+
+static void js_jit_count_exit(const uint8_t *pc)
+{
+    if (unlikely(js_jit_debug))
+        js_jit_exits[*pc]++;
+}
+
+static void MIR_NO_RETURN js_jit_error(MIR_error_type_t type, const char *format, ...)
+{
+    va_list ap;
+    va_start(ap, format);
+    vsnprintf(js_jit_now->message, sizeof(js_jit_now->message), format, ap);
+    va_end(ap);
+    longjmp(js_jit_now->error, 1);
+}
+
+/* the two calls that the machine code makes, for values with a reference count */
+static void js_jit_dup(JSValue v)
+{
+    js_dup(v);
+}
+
+static void js_jit_free(JSContext *ctx, JSValue v)
+{
+    JS_FreeValue(ctx, v);
+}
+
+/* the interrupt poll of the backward branches: -1 with an exception pending */
+static int64_t js_jit_poll(JSContext *ctx)
+{
+    return __js_poll_interrupts(ctx);
+}
+
+
+/* ---- the instructions that the machine code calls C for ----
+
+   Each one does what the interpreter's handler of that instruction does, with
+   the same stack: sp is the stack pointer before the instruction and pc the
+   address just after its operands, where the inline caches of the site are
+   found. It returns 0, or 1 after an exception, with f->jit_sp set where the
+   handler would throw from; the machine code then gives the exception to the
+   interpreter (js_op_step), which unwinds as it always does. */
+
+static int64_t js_jit_op_call(JSContext *ctx, JSInterpFrame *f, JSValue *sp, uint8_t *pc,
+                              int64_t argc, int64_t method)
+{
+    JSValue *argv = sp - argc, ret;
+    int i, first = method ? -2 : -1;
+
+    f->sf->cur_pc = pc;
+    ret = JS_CallInternal(ctx, argv[-1], method ? argv[-2] : JS_UNDEFINED,
+                          JS_UNDEFINED, argc, vc(argv), 0);
+    if (unlikely(JS_IsException(ret))) {
+        f->jit_sp = sp;
+        return 1;
+    }
+    for (i = first; i < argc; i++)
+        JS_FreeValue(ctx, argv[i]);
+    argv[first] = ret;
+    return 0;
+}
+
+/* get_field (keep 0) and get_field2 (keep 1) */
+static int64_t js_jit_op_get_field(JSContext *ctx, JSInterpFrame *f, JSValue *sp, uint8_t *pc,
+                                   int64_t keep)
+{
+    JSFunctionBytecode *b = f->b;
+    JSAtom atom = get_u32(pc - 4);
+    JSValue val, obj = sp[-1];
+    JSObject *p;
+    JSProperty *pr;
+    JSShapeProperty *prs;
+
+    if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT)) {
+        p = JS_VALUE_GET_OBJ(obj);
+        prs = find_own_property_ic(ctx, b, pc, &pr, p, atom, true);
+        for (;;) {
+            if (prs) {
+                if (unlikely(prs->flags & JS_PROP_TMASK))
+                    goto slow_path;
+                val = js_dup(pr->u.value);
+                break;
+            }
+            if (unlikely(p->is_exotic)) {
+                obj = JS_MKPTR(JS_TAG_OBJECT, p);
+                goto slow_path;
+            }
+            p = p->shape->proto;
+            if (!p) {
+                val = JS_UNDEFINED;
+                break;
+            }
+            prs = find_own_property(&pr, p, atom);
+            if (prs && !(prs->flags & JS_PROP_TMASK))
+                get_field_pic_record(ctx, b, pc, JS_VALUE_GET_OBJ(obj), p, prs);
+        }
+    } else {
+    slow_path:
+        f->sf->cur_pc = pc;
+        val = JS_GetPropertyInternal(ctx, obj, atom, sp[-1], false);
+        if (unlikely(JS_IsException(val))) {
+            f->jit_sp = sp;
+            return 1;
+        }
+    }
+    if (keep) {
+        sp[0] = val;
+    } else {
+        JS_FreeValue(ctx, sp[-1]);
+        sp[-1] = val;
+    }
+    return 0;
+}
+
+static int64_t js_jit_op_put_field(JSContext *ctx, JSInterpFrame *f, JSValue *sp, uint8_t *pc)
+{
+    JSRuntime *rt = ctx->rt;
+    JSFunctionBytecode *b = f->b;
+    JSAtom atom = get_u32(pc - 4);
+    JSValue obj = sp[-2];
+    JSObject *p;
+    JSProperty *pr;
+    JSShapeProperty *prs;
+    int ret;
+
+    if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT)) {
+        p = JS_VALUE_GET_OBJ(obj);
+        prs = find_own_property_ic(ctx, b, pc, &pr, p, atom, false);
+        if (!prs) {
+            JSPropIC *e;
+            if (b->ic && (e = pic_get(b, pc - b->byte_code_buf)) &&
+                (e = pic_find(e, p->shape)) && e->to &&
+                e->epoch == rt->proto_epoch && p->extensible &&
+                p->class_id == JS_CLASS_OBJECT &&
+                pic_add(ctx, p, e, sp[-1])) {
+                JS_FreeValue(ctx, obj);
+                return 0;
+            }
+            goto slow_path;
+        }
+        if (likely((prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE | JS_PROP_LENGTH)) == JS_PROP_WRITABLE)) {
+            set_value(ctx, &pr->u.value, sp[-1]);
+            JS_FreeValue(ctx, obj);
+            return 0;
+        }
+    }
+ slow_path:
+    f->sf->cur_pc = pc;
+    if (JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT &&
+        JS_VALUE_GET_OBJ(obj)->class_id == JS_CLASS_OBJECT)
+        ret = put_field_slow(ctx, b, pc, obj, atom, sp[-1]);
+    else
+        ret = JS_SetPropertyInternal2(ctx, obj, atom, sp[-1], obj, JS_PROP_THROW_STRICT);
+    JS_FreeValue(ctx, obj);
+    if (unlikely(ret < 0)) {
+        f->jit_sp = sp - 2;
+        return 1;
+    }
+    return 0;
+}
+
+/* get_loc_field and get_arg_field: obj is the variable, which stays there */
+static int64_t js_jit_op_get_loc_field(JSContext *ctx, JSInterpFrame *f, JSValue *sp, uint8_t *pc,
+                                       JSValue obj)
+{
+    JSFunctionBytecode *b = f->b;
+    JSAtom atom = get_u32(pc - 5);
+    JSValue val;
+    JSProperty *pr;
+    JSShapeProperty *prs;
+
+    if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT)) {
+        prs = find_own_property_ic(ctx, b, pc, &pr, JS_VALUE_GET_OBJ(obj), atom, true);
+        if (likely(prs && !(prs->flags & JS_PROP_TMASK))) {
+            sp[0] = js_dup(pr->u.value);
+            return 0;
+        }
+    }
+    f->sf->cur_pc = pc;
+    val = get_field_fallback(ctx, b, pc, obj, atom);
+    if (unlikely(JS_IsException(val))) {
+        f->jit_sp = sp;
+        return 1;
+    }
+    sp[0] = val;
+    return 0;
+}
+
+/* get_var_undef (undef 0) and get_var (undef 1) */
+static int64_t js_jit_op_get_var(JSContext *ctx, JSInterpFrame *f, JSValue *sp, uint8_t *pc,
+                                 int64_t undef)
+{
+    JSFunctionBytecode *b = f->b;
+    JSAtom atom = get_u32(pc - 4);
+    JSValue val;
+
+    f->sf->cur_pc = pc;
+    if (likely(b->ic) && get_global_var_ic(ctx, b->ic[pc - b->byte_code_buf], atom, &val)) {
+        sp[0] = val;
+        return 0;
+    }
+    val = JS_GetGlobalVar(ctx, atom, undef);
+    if (unlikely(JS_IsException(val))) {
+        f->jit_sp = sp;
+        return 1;
+    }
+    sp[0] = val;
+    get_global_var_ic_record(ctx, b, pc, atom);
+    return 0;
+}
+
+/* put_var (init 0) and put_var_init (init 1) */
+static int64_t js_jit_op_put_var(JSContext *ctx, JSInterpFrame *f, JSValue *sp, uint8_t *pc,
+                                 int64_t init)
+{
+    JSRuntime *rt = ctx->rt;
+    JSFunctionBytecode *b = f->b;
+    JSStackFrame *sf = f->sf;
+    JSAtom atom = get_u32(pc - 4);
+    int ret;
+
+    sf->cur_pc = pc;
+    if (unlikely(rt->lhs_frame == sf) && rt->lhs_atom == atom && !init) {
+        rt->lhs_frame = NULL;
+        JS_ThrowReferenceErrorNotDefined(ctx, atom);
+        f->jit_sp = sp;
+        return 1;
+    }
+    ret = JS_SetGlobalVar(ctx, atom, sp[-1], init);
+    if (unlikely(ret < 0)) {
+        f->jit_sp = sp - 1;
+        return 1;
+    }
+    if (!init)
+        get_global_var_ic_record(ctx, b, pc, atom);
+    return 0;
+}
+
+
+/* the other instructions that the machine code hands to C, by opcode, with the
+   same rules; the operators are their slow paths, after the inline fast path
+   of the small integers did not fit */
+static int64_t js_jit_op_generic(JSContext *ctx, JSInterpFrame *f, JSValue *sp, uint8_t *pc,
+                                 int64_t op)
+{
+    JSFunctionBytecode *b = f->b;
+    JSStackFrame *sf = f->sf;
+    JSValue val;
+    int ret;
+
+    switch (op) {
+    case OP_add:
+        sf->cur_pc = pc;
+        if (js_add_slow(ctx, sp))
+            goto exception;
+        return 0;
+    case OP_sub: case OP_mul: case OP_div: case OP_mod: case OP_pow:
+        sf->cur_pc = pc;
+        if (js_binary_arith_slow(ctx, sp, op))
+            goto exception;
+        return 0;
+    case OP_and: case OP_or: case OP_xor: case OP_shl: case OP_sar:
+        sf->cur_pc = pc;
+        if (js_binary_logic_slow(ctx, sp, op))
+            goto exception;
+        return 0;
+    case OP_shr:
+        sf->cur_pc = pc;
+        if (js_shr_slow(ctx, sp))
+            goto exception;
+        return 0;
+    case OP_lt: case OP_lte: case OP_gt: case OP_gte:
+        sf->cur_pc = pc;
+        if (js_relational_slow(ctx, sp, op))
+            goto exception;
+        return 0;
+    case OP_eq: case OP_neq:
+        sf->cur_pc = pc;
+        if (js_eq_slow(ctx, sp, op == OP_neq))
+            goto exception;
+        return 0;
+    case OP_strict_eq: case OP_strict_neq:
+        sf->cur_pc = pc;
+        if (js_strict_eq_slow(ctx, sp, op == OP_strict_neq))
+            goto exception;
+        return 0;
+    case OP_neg: case OP_plus: case OP_inc: case OP_dec:
+        sf->cur_pc = pc;
+        if (js_unary_arith_slow(ctx, sp, op))
+            goto exception;
+        return 0;
+    case OP_not:
+        sf->cur_pc = pc;
+        if (js_not_slow(ctx, sp))
+            goto exception;
+        return 0;
+    case OP_lnot: {
+        JSValue op1 = sp[-1];
+        int res;
+        if ((uint32_t)JS_VALUE_GET_TAG(op1) <= JS_TAG_UNDEFINED)
+            res = JS_VALUE_GET_INT(op1) != 0;
+        else
+            res = JS_ToBoolFree(ctx, op1);
+        sp[-1] = js_bool(!res);
+        return 0;
+    }
+    case OP_instanceof:
+        sf->cur_pc = pc;
+        if (js_operator_instanceof(ctx, sp))
+            goto exception;
+        return 0;
+    case OP_typeof: {
+        JSValue op1 = sp[-1];
+        JSAtom atom = js_operator_typeof(ctx, op1);
+        JS_FreeValue(ctx, op1);
+        sp[-1] = JS_AtomToString(ctx, atom);
+        return 0;
+    }
+    case OP_is_null:
+    case OP_is_undefined:
+    case OP_is_undefined_or_null: {
+        int tag = JS_VALUE_GET_TAG(sp[-1]);
+        int res = op == OP_is_null ? tag == JS_TAG_NULL : op == OP_is_undefined ? tag == JS_TAG_UNDEFINED :
+            (tag == JS_TAG_NULL || tag == JS_TAG_UNDEFINED);
+        JS_FreeValue(ctx, sp[-1]);
+        sp[-1] = js_bool(res);
+        return 0;
+    }
+    case OP_object:
+        sp[0] = JS_NewObject(ctx);
+        if (unlikely(JS_IsException(sp[0])))
+            goto exception;
+        return 0;
+    case OP_get_length: {
+        JSValue obj = sp[-1];
+        JSObject *p;
+        JSProperty *pr;
+        JSShapeProperty *prs;
+        if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT)) {
+            p = JS_VALUE_GET_OBJ(obj);
+            for (;;) {
+                prs = find_own_property(&pr, p, JS_ATOM_length);
+                if (prs) {
+                    if (unlikely(prs->flags & JS_PROP_TMASK))
+                        goto length_slow;
+                    val = js_dup(pr->u.value);
+                    break;
+                }
+                if (unlikely(p->is_exotic)) {
+                    obj = JS_MKPTR(JS_TAG_OBJECT, p);
+                    goto length_slow;
+                }
+                p = p->shape->proto;
+                if (!p) {
+                    val = JS_UNDEFINED;
+                    break;
+                }
+            }
+        } else {
+        length_slow:
+            sf->cur_pc = pc;
+            val = JS_GetPropertyInternal(ctx, obj, JS_ATOM_length, sp[-1], false);
+            if (unlikely(JS_IsException(val)))
+                goto exception;
+        }
+        JS_FreeValue(ctx, sp[-1]);
+        sp[-1] = val;
+        return 0;
+    }
+    case OP_get_array_el:
+        if (likely(JS_VALUE_GET_TAG(sp[-2]) == JS_TAG_OBJECT &&
+                   JS_VALUE_GET_TAG(sp[-1]) == JS_TAG_INT)) {
+            JSObject *p = JS_VALUE_GET_OBJ(sp[-2]);
+            uint32_t idx = JS_VALUE_GET_INT(sp[-1]);
+            if (likely(p->class_id == JS_CLASS_ARRAY && idx < p->u.array.count)) {
+                val = js_dup(p->u.array.u.values[idx]);
+                JS_FreeValue(ctx, sp[-2]);
+                sp[-2] = val;
+                return 0;
+            }
+            if (js_get_fast_array_element(ctx, p, idx, &val)) {
+                JS_FreeValue(ctx, sp[-2]);
+                sp[-2] = val;
+                return 0;
+            }
+        }
+        sf->cur_pc = pc;
+        val = JS_GetPropertyValue(ctx, sp[-2], sp[-1]);
+        JS_FreeValue(ctx, sp[-2]);
+        sp[-2] = val;
+        if (unlikely(JS_IsException(val))) {
+            f->jit_sp = sp - 1;
+            return 1;
+        }
+        return 0;
+    case OP_put_array_el: {
+        uint32_t idx;
+        JSObject *p;
+        val = sp[-1];
+        if (likely(JS_VALUE_GET_TAG(sp[-2]) == JS_TAG_INT)) {
+            idx = JS_VALUE_GET_INT(sp[-2]);
+            if (likely(JS_VALUE_GET_TAG(sp[-3]) == JS_TAG_OBJECT)) {
+                p = JS_VALUE_GET_OBJ(sp[-3]);
+                if (likely(p->class_id == JS_CLASS_ARRAY && idx < (uint32_t)p->u.array.count)) {
+                    set_value(ctx, &p->u.array.u.values[idx], val);
+                    JS_FreeValue(ctx, sp[-3]);
+                    return 0;
+                }
+                if (likely(p->class_id == JS_CLASS_ARRAY &&
+                           idx == (uint32_t)p->u.array.count &&
+                           p->fast_array && p->extensible &&
+                           p->shape->proto == JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_ARRAY]) &&
+                           ctx->std_array_prototype)) {
+                    if (likely(JS_VALUE_GET_TAG(p->prop[0].u.value) == JS_TAG_INT)) {
+                        uint32_t new_len = idx + 1;
+                        uint32_t array_len = JS_VALUE_GET_INT(p->prop[0].u.value);
+                        if (likely(new_len <= p->u.array.u1.size)) {
+                            p->u.array.u.values[idx] = val;
+                            p->u.array.count = new_len;
+                            if (new_len > array_len)
+                                p->prop[0].u.value = js_int32(new_len);
+                            JS_FreeValue(ctx, sp[-3]);
+                            return 0;
+                        }
+                    }
+                }
+            }
+        }
+        sf->cur_pc = pc;
+        ret = JS_SetPropertyValue(ctx, sp[-3], sp[-2], sp[-1], JS_PROP_THROW_STRICT);
+        JS_FreeValue(ctx, sp[-3]);
+        if (unlikely(ret < 0)) {
+            f->jit_sp = sp - 3;
+            return 1;
+        }
+        return 0;
+    }
+    case OP_special_object: {
+        int arg = pc[-1];
+        switch (arg) {
+        case OP_SPECIAL_OBJECT_ARGUMENTS:
+            sp[0] = js_build_arguments(ctx, f->argc, f->argv);
+            if (unlikely(JS_IsException(sp[0])))
+                goto exception;
+            return 0;
+        case OP_SPECIAL_OBJECT_MAPPED_ARGUMENTS:
+            sp[0] = js_build_mapped_arguments(ctx, f->argc, f->argv, sf, min_int(f->argc, b->arg_count));
+            if (unlikely(JS_IsException(sp[0])))
+                goto exception;
+            return 0;
+        case OP_SPECIAL_OBJECT_THIS_FUNC:
+            sp[0] = js_dup(sf->cur_func);
+            return 0;
+        case OP_SPECIAL_OBJECT_NEW_TARGET:
+            sp[0] = js_dup(f->new_target);
+            return 0;
+        case OP_SPECIAL_OBJECT_HOME_OBJECT: {
+            JSObject *p1 = JS_VALUE_GET_OBJ(sf->cur_func)->u.func.home_object;
+            sp[0] = p1 ? js_dup(JS_MKPTR(JS_TAG_OBJECT, p1)) : JS_UNDEFINED;
+            return 0;
+        }
+        default:
+            abort(); /* the translator hands only these to C */
+        }
+    }
+    default:
+        abort();
+    }
+ exception:
+    f->jit_sp = sp;
+    return 1;
+}
+
+/* the truth of a value that is not a boolean, an integer, null or undefined,
+   which it frees: for the branches */
+static int64_t js_jit_to_bool(JSContext *ctx, JSValue v)
+{
+    return JS_ToBoolFree(ctx, v);
+}
+
+/* call_constructor */
+static int64_t js_jit_op_construct(JSContext *ctx, JSInterpFrame *f, JSValue *sp, uint8_t *pc,
+                                   int64_t argc)
+{
+    JSValue *argv = sp - argc, ret;
+    int i;
+
+    f->sf->cur_pc = pc;
+    ret = JS_CallConstructorInternal(ctx, argv[-2], argv[-1], argc, vc(argv), 0);
+    if (unlikely(JS_IsException(ret))) {
+        f->jit_sp = sp;
+        return 1;
+    }
+    for (i = -2; i < argc; i++)
+        JS_FreeValue(ctx, argv[i]);
+    argv[-2] = ret;
+    return 0;
+}
+
+static const struct {
+    const char *name;
+    void *fn;
+    int nargs;
+} js_jit_helpers[] = {
+#define JIT_H_CALL 0
+    { "js_jit_op_call", (void *)js_jit_op_call, 6 },
+#define JIT_H_GET_FIELD 1
+    { "js_jit_op_get_field", (void *)js_jit_op_get_field, 5 },
+#define JIT_H_PUT_FIELD 2
+    { "js_jit_op_put_field", (void *)js_jit_op_put_field, 4 },
+#define JIT_H_GET_LOC_FIELD 3
+    { "js_jit_op_get_loc_field", (void *)js_jit_op_get_loc_field, 5 },
+#define JIT_H_GET_VAR 4
+    { "js_jit_op_get_var", (void *)js_jit_op_get_var, 5 },
+#define JIT_H_PUT_VAR 5
+    { "js_jit_op_put_var", (void *)js_jit_op_put_var, 5 },
+#define JIT_H_GENERIC 6
+    { "js_jit_op_generic", (void *)js_jit_op_generic, 5 },
+#define JIT_H_CONSTRUCT 7
+    { "js_jit_op_construct", (void *)js_jit_op_construct, 5 },
+};
+#define JIT_H_COUNT ((int)(sizeof(js_jit_helpers) / sizeof(js_jit_helpers[0])))
+
+static void js_jit_init(JSRuntime *rt)
+{
+    const char *s = getenv("TUXPO_JIT");
+
+    rt->jit_mode = 0;
+    js_jit_debug = getenv("TUXPO_JIT_DEBUG") != NULL;
+    if (s && s[0] && strcmp(s, "0") != 0)
+        rt->jit_mode = strcmp(s, "all") == 0 ? 2 : 1;
+}
+
+static void js_jit_free_rt(JSRuntime *rt)
+{
+    JSJitState *j = rt->jit;
+
+    if (!j)
+        return;
+    if (js_jit_debug) {
+        for (int i = 0; i < 256; i++)
+            if (js_jit_exits[i])
+                fprintf(stderr, "jit exits at op %d: %u\n", i, js_jit_exits[i]);
+    }
+    js_jit_now = j;
+    if (!setjmp(j->error)) {
+        MIR_gen_finish(j->mir);
+        MIR_finish(j->mir);
+    }
+    js_free_rt(rt, j);
+    rt->jit = NULL;
+}
+
+static void js_jit_free_code(JSRuntime *rt, JSFunctionBytecode *b)
+{
+    JSJitCode *c = b->jit;
+
+    /* the machine code itself stays in MIR's memory until the runtime is freed */
+    if (c && c != (void *)1) {
+        js_free_rt(rt, c->entry_pc);
+        js_free_rt(rt, c->entry_level);
+        js_free_rt(rt, c);
+    }
+    b->jit = NULL;
+}
+
+static JSJitState *js_jit_state(JSRuntime *rt)
+{
+    JSJitState *j = rt->jit;
+
+    if (j)
+        return j;
+    j = js_mallocz_rt(rt, sizeof(*j));
+    if (!j)
+        return NULL;
+    js_jit_now = j;
+    if (setjmp(j->error)) {
+        js_free_rt(rt, j);
+        return NULL;
+    }
+    j->mir = MIR_init();
+    MIR_set_error_func(j->mir, js_jit_error);
+    MIR_gen_init(j->mir);
+    MIR_gen_set_optimize_level(j->mir, 1);
+    MIR_load_external(j->mir, "js_jit_dup", (void *)js_jit_dup);
+    MIR_load_external(j->mir, "js_jit_free", (void *)js_jit_free);
+    MIR_load_external(j->mir, "js_jit_poll", (void *)js_jit_poll);
+    MIR_load_external(j->mir, "js_jit_to_bool", (void *)js_jit_to_bool);
+    for (int i = 0; i < JIT_H_COUNT; i++)
+        MIR_load_external(j->mir, js_jit_helpers[i].name, js_jit_helpers[i].fn);
+    rt->jit = j;
+    return j;
+}
+
+/* ---- the depth of the stack at each instruction ---- */
+
+/* the same walk as compute_stack_size(), on the final bytecode: level[pos] is the
+   depth before the instruction at pos, or 0xffff where no path reaches it */
+static uint16_t *js_jit_levels(JSRuntime *rt, JSFunctionBytecode *b)
+{
+    const uint8_t *bc = b->byte_code_buf;
+    int len = b->byte_code_len, *todo, n = 0, pos, next, level, op, n_pop, diff, catch_pos;
+    uint16_t *lv;
+    int *catches;
+
+    lv = js_malloc_rt(rt, sizeof(lv[0]) * len);
+    todo = js_malloc_rt(rt, sizeof(todo[0]) * (len + 1));
+    catches = js_malloc_rt(rt, sizeof(catches[0]) * len);
+    if (!lv || !todo || !catches)
+        goto fail;
+    memset(lv, 0xff, sizeof(lv[0]) * len);
+#define JIT_PUSH(p, l, c) do { int p_ = (p); if (p_ < 0 || p_ >= len) goto fail; \
+        if (lv[p_] == 0xffff) { lv[p_] = (l); catches[p_] = (c); todo[n++] = p_; } \
+        else if (lv[p_] != (l)) goto fail; } while (0)
+    JIT_PUSH(0, 0, -1);
+    while (n > 0) {
+        const JSOpCode *oi;
+        pos = todo[--n];
+        level = lv[pos];
+        catch_pos = catches[pos];
+        op = bc[pos];
+        if (op == 0 || op >= OP_COUNT)
+            goto fail;
+        oi = &short_opcode_info(op);
+        next = pos + oi->size;
+        n_pop = oi->n_pop;
+        if (oi->fmt == OP_FMT_npop || oi->fmt == OP_FMT_npop_u16)
+            n_pop += get_u16(bc + pos + 1);
+        else if (oi->fmt == OP_FMT_npopx)
+            n_pop += op - OP_call0;
+        if (level < n_pop)
+            goto fail;
+        level += oi->n_push - n_pop;
+        switch (op) {
+        case OP_tail_call:
+        case OP_tail_call_method:
+        case OP_return:
+        case OP_return_undef:
+        case OP_return_async:
+        case OP_throw:
+        case OP_throw_error:
+        case OP_ret:
+            continue;
+        case OP_goto:
+            next = pos + 1 + (int32_t)get_u32(bc + pos + 1);
+            break;
+        case OP_goto16:
+            next = pos + 1 + (int16_t)get_u16(bc + pos + 1);
+            break;
+        case OP_goto8:
+            next = pos + 1 + (int8_t)bc[pos + 1];
+            break;
+        case OP_if_true8:
+        case OP_if_false8:
+            JIT_PUSH(pos + 1 + (int8_t)bc[pos + 1], level, catch_pos);
+            break;
+        case OP_cmp_if_false8:
+            JIT_PUSH(pos + 2 + (int8_t)bc[pos + 2], level, catch_pos);
+            break;
+        case OP_if_true:
+        case OP_if_false:
+            JIT_PUSH(pos + 1 + (int32_t)get_u32(bc + pos + 1), level, catch_pos);
+            break;
+        case OP_gosub:
+            JIT_PUSH(pos + 1 + (int32_t)get_u32(bc + pos + 1), level + 1, catch_pos);
+            break;
+        case OP_with_get_var:
+        case OP_with_delete_var:
+            JIT_PUSH(pos + 5 + (int32_t)get_u32(bc + pos + 5), level + 1, catch_pos);
+            break;
+        case OP_with_make_ref:
+        case OP_with_get_ref:
+        case OP_with_get_ref_undef:
+            JIT_PUSH(pos + 5 + (int32_t)get_u32(bc + pos + 5), level + 2, catch_pos);
+            break;
+        case OP_with_put_var:
+            JIT_PUSH(pos + 5 + (int32_t)get_u32(bc + pos + 5), level - 1, catch_pos);
+            break;
+        case OP_catch:
+            JIT_PUSH(pos + 1 + (int32_t)get_u32(bc + pos + 1), level, catch_pos);
+            catch_pos = pos;
+            break;
+        case OP_for_of_start:
+        case OP_for_await_of_start:
+            catch_pos = pos;
+            break;
+        case OP_drop:
+        case OP_nip:
+        case OP_nip1:
+        case OP_iterator_close: {
+            int catch_level = op == OP_drop ? level : op == OP_iterator_close ? level + 2 : level - 1;
+            if (catch_pos >= 0) {
+                int l = lv[catch_pos];
+                if (bc[catch_pos] != OP_catch)
+                    l++;
+                if (catch_level == l)
+                    catch_pos = catches[catch_pos];
+            }
+            break;
+        }
+        case OP_nip_catch:
+            if (catch_pos < 0)
+                goto fail;
+            level = lv[catch_pos];
+            if (bc[catch_pos] != OP_catch)
+                level++;
+            level++;
+            catch_pos = catches[catch_pos];
+            break;
+        default:
+            break;
+        }
+        JIT_PUSH(next, level, catch_pos);
+    }
+#undef JIT_PUSH
+    js_free_rt(rt, todo);
+    js_free_rt(rt, catches);
+    return lv;
+ fail:
+    js_free_rt(rt, lv);
+    js_free_rt(rt, todo);
+    js_free_rt(rt, catches);
+    return NULL;
+}
+
+/* ---- the translator ---- */
+
+typedef struct JSJitGen {
+    MIR_context_t c;
+    JSJitState *j;
+    JSFunctionBytecode *b;
+    MIR_item_t func;
+    MIR_reg_t ctx, f, vars, entry, stack, args, t1, t2, t3, t4;
+    MIR_label_t *labels; /* one per instruction that a path reaches */
+} JSJitGen;
+
+#define G_REG(r) MIR_new_reg_op(g->c, r)
+#define G_INT(v) MIR_new_int_op(g->c, (int64_t)(v))
+#define G_UINT(v) MIR_new_uint_op(g->c, (uint64_t)(v))
+#define G_MEM(base, disp) MIR_new_mem_op(g->c, MIR_T_I64, (disp), (base), 0, 1)
+#define G_LAB(l) MIR_new_label_op(g->c, l)
+#define G_EMIT(...) MIR_append_insn(g->c, g->func, MIR_new_insn(g->c, __VA_ARGS__))
+
+/* the stack slot k from the bottom, and a local variable or argument */
+#define G_SLOT(k) G_MEM(g->stack, (int64_t)(k) * (int64_t)sizeof(JSValue))
+#define G_VAR(i) G_MEM(g->vars, (int64_t)(i) * (int64_t)sizeof(JSValue))
+#define G_ARG(i) G_MEM(g->args, (int64_t)(i) * (int64_t)sizeof(JSValue))
+
+/* the interpreter goes on at pos, with level values on the stack */
+static void jit_bail(JSJitGen *g, int pos, int level)
+{
+    G_EMIT(MIR_ADD, G_REG(g->t4), G_REG(g->stack), G_INT((int64_t)level * sizeof(JSValue)));
+    G_EMIT(MIR_MOV, G_MEM(g->f, offsetof(JSInterpFrame, jit_sp)), G_REG(g->t4));
+    MIR_append_insn(g->c, g->func, MIR_new_ret_insn(g->c, 1, G_UINT((uintptr_t)(g->b->byte_code_buf + pos))));
+}
+
+/* jumps to a new label unless the value in reg has a reference count; the code
+   that follows is the case with a count */
+static MIR_label_t jit_if_no_count(JSJitGen *g, MIR_reg_t reg)
+{
+    MIR_label_t skip = MIR_new_label(g->c);
+    G_EMIT(MIR_URSH, G_REG(g->t3), G_REG(reg), G_INT(48));
+    G_EMIT(MIR_UBLT, G_LAB(skip), G_REG(g->t3), G_INT((uint16_t)JS_TAG_FIRST));
+    return skip;
+}
+
+static void jit_call_dup(JSJitGen *g, MIR_reg_t reg)
+{
+    MIR_label_t skip = jit_if_no_count(g, reg);
+    MIR_append_insn(g->c, g->func, MIR_new_call_insn(g->c, 3, MIR_new_ref_op(g->c, g->j->proto_dup),
+                                                     MIR_new_ref_op(g->c, g->j->import_dup), G_REG(reg)));
+    MIR_append_insn(g->c, g->func, skip);
+}
+
+static void jit_call_free(JSJitGen *g, MIR_reg_t reg)
+{
+    MIR_label_t skip = jit_if_no_count(g, reg);
+    MIR_append_insn(g->c, g->func, MIR_new_call_insn(g->c, 4, MIR_new_ref_op(g->c, g->j->proto_free),
+                                                     MIR_new_ref_op(g->c, g->j->import_free),
+                                                     G_REG(g->ctx), G_REG(reg)));
+    MIR_append_insn(g->c, g->func, skip);
+}
+
+/* bails out at pos unless both values are small integers */
+static void jit_need_ints(JSJitGen *g, MIR_reg_t a, MIR_reg_t b2, MIR_label_t bail)
+{
+    G_EMIT(MIR_OR, G_REG(g->t3), G_REG(a), G_REG(b2));
+    G_EMIT(MIR_URSH, G_REG(g->t3), G_REG(g->t3), G_INT(32));
+    G_EMIT(MIR_BNE, G_LAB(bail), G_REG(g->t3), G_INT(0));
+}
+
+/* a call of helper h with (ctx, f, sp, pc, extra...): its exception goes to
+   the interpreter's exception path, from the pc after the instruction */
+static void jit_helper(JSJitGen *g, int h, int level, int pc_after, int nextra, MIR_op_t e1, MIR_op_t e2)
+{
+    MIR_op_t ops[10];
+    int n = 0, nargs = js_jit_helpers[h].nargs;
+    MIR_label_t ok = MIR_new_label(g->c);
+
+    G_EMIT(MIR_ADD, G_REG(g->t4), G_REG(g->stack), G_INT((int64_t)level * sizeof(JSValue)));
+    ops[n++] = MIR_new_ref_op(g->c, g->j->proto_h[nargs]);
+    ops[n++] = MIR_new_ref_op(g->c, g->j->import_h[h]);
+    ops[n++] = G_REG(g->t3);
+    ops[n++] = G_REG(g->ctx);
+    ops[n++] = G_REG(g->f);
+    ops[n++] = G_REG(g->t4);
+    ops[n++] = G_UINT((uintptr_t)(g->b->byte_code_buf + pc_after));
+    if (nextra > 0)
+        ops[n++] = e1;
+    if (nextra > 1)
+        ops[n++] = e2;
+    MIR_append_insn(g->c, g->func, MIR_new_insn_arr(g->c, MIR_CALL, n, ops));
+    G_EMIT(MIR_BEQ, G_LAB(ok), G_REG(g->t3), G_INT(0));
+    G_EMIT(MIR_MOV, MIR_new_mem_op(g->c, MIR_T_U8, offsetof(JSInterpFrame, throwing), g->f, 0, 1), G_INT(1));
+    MIR_append_insn(g->c, g->func, MIR_new_ret_insn(g->c, 1, G_UINT((uintptr_t)(g->b->byte_code_buf + pc_after))));
+    MIR_append_insn(g->c, g->func, ok);
+}
+
+/* the counter of the backward branches: when it runs out, the poll of the
+   interrupt handler; an exception goes to the interpreter, thrown at target */
+static void jit_poll(JSJitGen *g, int target, MIR_label_t to_bail)
+{
+    MIR_op_t counter = MIR_new_mem_op(g->c, MIR_T_I32, offsetof(JSContext, interrupt_counter), g->ctx, 0, 1);
+    MIR_label_t go_on = MIR_new_label(g->c);
+
+    G_EMIT(MIR_SUBS, counter, counter, G_INT(1));
+    G_EMIT(MIR_MOV, G_REG(g->t3), counter);
+    G_EMIT(MIR_BGTS, G_LAB(go_on), G_REG(g->t3), G_INT(0));
+    MIR_append_insn(g->c, g->func, MIR_new_call_insn(g->c, 4, MIR_new_ref_op(g->c, g->j->proto_poll),
+                                                     MIR_new_ref_op(g->c, g->j->import_poll),
+                                                     G_REG(g->t3), G_REG(g->ctx)));
+    G_EMIT(MIR_BEQ, G_LAB(go_on), G_REG(g->t3), G_INT(0));
+    G_EMIT(MIR_MOV, MIR_new_mem_op(g->c, MIR_T_U8, offsetof(JSInterpFrame, throwing), g->f, 0, 1), G_INT(1));
+    G_EMIT(MIR_JMP, G_LAB(to_bail));
+    MIR_append_insn(g->c, g->func, go_on);
+}
+
+/* the branch to target, from the instruction at pos: a backward one polls */
+static void jit_branch(JSJitGen *g, MIR_insn_code_t code, MIR_reg_t r, int pos, int target, uint16_t *lv, int level, MIR_label_t *poll_bail, int *poll_target)
+{
+    (void)lv;
+    if (target <= pos) {
+        /* through the poll: on the backward path the counter goes down */
+        MIR_label_t through = MIR_new_label(g->c), after = MIR_new_label(g->c);
+        if (code == MIR_JMP) {
+            jit_poll(g, target, poll_bail[0]);
+            G_EMIT(MIR_JMP, G_LAB(g->labels[target]));
+        } else {
+            G_EMIT(code, G_LAB(through), G_REG(r), G_INT(0));
+            G_EMIT(MIR_JMP, G_LAB(after));
+            MIR_append_insn(g->c, g->func, through);
+            jit_poll(g, target, poll_bail[0]);
+            G_EMIT(MIR_JMP, G_LAB(g->labels[target]));
+            MIR_append_insn(g->c, g->func, after);
+        }
+        *poll_target = target;
+    } else if (code == MIR_JMP) {
+        G_EMIT(MIR_JMP, G_LAB(g->labels[target]));
+    } else {
+        G_EMIT(code, G_LAB(g->labels[target]), G_REG(r), G_INT(0));
+    }
+}
+
+/* the value of a local or argument load, by opcode: 1 local, 2 argument, 0 neither;
+   *idx is its index and *kind is 0 get, 1 put, 2 set */
+static int jit_var_op(const uint8_t *p, int *idx, int *kind)
+{
+    int op = p[0];
+    switch (op) {
+    case OP_get_loc: *idx = get_u16(p + 1); *kind = 0; return 1;
+    case OP_put_loc: *idx = get_u16(p + 1); *kind = 1; return 1;
+    case OP_set_loc: *idx = get_u16(p + 1); *kind = 2; return 1;
+    case OP_get_loc8: *idx = p[1]; *kind = 0; return 1;
+    case OP_put_loc8: *idx = p[1]; *kind = 1; return 1;
+    case OP_set_loc8: *idx = p[1]; *kind = 2; return 1;
+    case OP_get_loc0: case OP_get_loc1: case OP_get_loc2: case OP_get_loc3:
+        *idx = op - OP_get_loc0; *kind = 0; return 1;
+    case OP_put_loc0: case OP_put_loc1: case OP_put_loc2: case OP_put_loc3:
+        *idx = op - OP_put_loc0; *kind = 1; return 1;
+    case OP_set_loc0: case OP_set_loc1: case OP_set_loc2: case OP_set_loc3:
+        *idx = op - OP_set_loc0; *kind = 2; return 1;
+    case OP_get_arg: *idx = get_u16(p + 1); *kind = 0; return 2;
+    case OP_put_arg: *idx = get_u16(p + 1); *kind = 1; return 2;
+    case OP_set_arg: *idx = get_u16(p + 1); *kind = 2; return 2;
+    case OP_get_arg0: case OP_get_arg1: case OP_get_arg2: case OP_get_arg3:
+        *idx = op - OP_get_arg0; *kind = 0; return 2;
+    case OP_put_arg0: case OP_put_arg1: case OP_put_arg2: case OP_put_arg3:
+        *idx = op - OP_put_arg0; *kind = 1; return 2;
+    case OP_set_arg0: case OP_set_arg1: case OP_set_arg2: case OP_set_arg3:
+        *idx = op - OP_set_arg0; *kind = 2; return 2;
+    default:
+        return 0;
+    }
+}
+
+/* a comparison of two small integers, as the condition of a MIR branch that is
+   taken when the comparison is false; 0 if the opcode is not one */
+static MIR_insn_code_t jit_cmp_false(int cmp)
+{
+    switch (cmp) {
+    case OP_lt: return MIR_BGES;
+    case OP_lte: return MIR_BGTS;
+    case OP_gt: return MIR_BLES;
+    case OP_gte: return MIR_BLTS;
+    case OP_eq: case OP_strict_eq: return MIR_BNES;
+    case OP_neq: case OP_strict_neq: return MIR_BEQS;
+    default: return 0;
+    }
+}
+
+/* the same comparison, as a MIR instruction that sets 1 or 0 */
+static MIR_insn_code_t jit_cmp_set(int cmp)
+{
+    switch (cmp) {
+    case OP_lt: return MIR_LTS;
+    case OP_lte: return MIR_LES;
+    case OP_gt: return MIR_GTS;
+    case OP_gte: return MIR_GES;
+    case OP_eq: case OP_strict_eq: return MIR_EQS;
+    case OP_neq: case OP_strict_neq: return MIR_NES;
+    default: return 0;
+    }
+}
+
+/* translates the instruction at pos; returns 0 if it fell through to the next one */
+static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *poll_bail, int *poll_target)
+{
+    const uint8_t *p = g->b->byte_code_buf + pos;
+    int op = p[0], level = lv[pos], idx, kind, var;
+    MIR_label_t bail = MIR_new_label(g->c), done = MIR_new_label(g->c);
+    /* the slow path of an operator: its C function, then the next instruction */
+    MIR_label_t slow = MIR_new_label(g->c);
+    int use_slow = 0;
+    MIR_reg_t t1 = g->t1, t2 = g->t2;
+    int next = pos + size;
+
+    /* the bailout of this instruction, after its code */
+#define BAIL_HERE() G_EMIT(MIR_JMP, G_LAB(bail))
+    var = jit_var_op(p, &idx, &kind);
+    if (var) {
+        MIR_op_t slot = var == 1 ? G_VAR(idx) : G_ARG(idx);
+        if (kind == 0) {
+            G_EMIT(MIR_MOV, G_REG(t1), slot);
+            G_EMIT(MIR_MOV, G_SLOT(level), G_REG(t1));
+            jit_call_dup(g, t1);
+        } else {
+            G_EMIT(MIR_MOV, G_REG(t2), slot);
+            G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(level - 1));
+            G_EMIT(MIR_MOV, var == 1 ? G_VAR(idx) : G_ARG(idx), G_REG(t1));
+            if (kind == 2)
+                jit_call_dup(g, t1);
+            jit_call_free(g, t2);
+        }
+        goto next_insn;
+    }
+    switch (op) {
+    case OP_push_minus1: case OP_push_0: case OP_push_1: case OP_push_2: case OP_push_3:
+    case OP_push_4: case OP_push_5: case OP_push_6: case OP_push_7:
+        G_EMIT(MIR_MOV, G_SLOT(level), G_UINT(JS_MKVAL(JS_TAG_INT, op - OP_push_0)));
+        break;
+    case OP_push_i8:
+        G_EMIT(MIR_MOV, G_SLOT(level), G_UINT(JS_MKVAL(JS_TAG_INT, (int8_t)p[1])));
+        break;
+    case OP_push_i16:
+        G_EMIT(MIR_MOV, G_SLOT(level), G_UINT(JS_MKVAL(JS_TAG_INT, (int16_t)get_u16(p + 1))));
+        break;
+    case OP_push_i32:
+        G_EMIT(MIR_MOV, G_SLOT(level), G_UINT(JS_MKVAL(JS_TAG_INT, (int32_t)get_u32(p + 1))));
+        break;
+    case OP_push_const:
+    case OP_push_const8: {
+        JSValue v = g->b->cpool[op == OP_push_const ? get_u32(p + 1) : p[1]];
+        if (JS_VALUE_HAS_REF_COUNT(v))
+            goto bail_now;
+        G_EMIT(MIR_MOV, G_SLOT(level), G_UINT(v));
+        break;
+    }
+    case OP_undefined:
+        G_EMIT(MIR_MOV, G_SLOT(level), G_UINT(JS_UNDEFINED));
+        break;
+    case OP_null:
+        G_EMIT(MIR_MOV, G_SLOT(level), G_UINT(JS_NULL));
+        break;
+    case OP_push_false:
+        G_EMIT(MIR_MOV, G_SLOT(level), G_UINT(JS_FALSE));
+        break;
+    case OP_push_true:
+        G_EMIT(MIR_MOV, G_SLOT(level), G_UINT(JS_TRUE));
+        break;
+    case OP_call0: case OP_call1: case OP_call2: case OP_call3:
+        jit_helper(g, JIT_H_CALL, level, next, 2, G_INT(op - OP_call0), G_INT(0));
+        break;
+    case OP_call:
+        jit_helper(g, JIT_H_CALL, level, next, 2, G_INT(get_u16(p + 1)), G_INT(0));
+        break;
+    case OP_call_method:
+        jit_helper(g, JIT_H_CALL, level, next, 2, G_INT(get_u16(p + 1)), G_INT(1));
+        break;
+    case OP_get_field:
+    case OP_get_field2:
+        jit_helper(g, JIT_H_GET_FIELD, level, next, 1, G_INT(op == OP_get_field2), G_INT(0));
+        break;
+    case OP_put_field:
+        jit_helper(g, JIT_H_PUT_FIELD, level, next, 0, G_INT(0), G_INT(0));
+        break;
+    case OP_get_loc_field:
+    case OP_get_arg_field:
+        G_EMIT(MIR_MOV, G_REG(t1), op == OP_get_loc_field ? G_VAR(p[5]) : G_ARG(p[5]));
+        jit_helper(g, JIT_H_GET_LOC_FIELD, level, next, 1, G_REG(t1), G_INT(0));
+        break;
+    case OP_get_var_undef:
+    case OP_get_var:
+        jit_helper(g, JIT_H_GET_VAR, level, next, 1, G_INT(op - OP_get_var_undef), G_INT(0));
+        break;
+    case OP_put_var:
+    case OP_put_var_init:
+        jit_helper(g, JIT_H_PUT_VAR, level, next, 1, G_INT(op - OP_put_var), G_INT(0));
+        break;
+    case OP_get_var_ref: case OP_get_var_ref0: case OP_get_var_ref1:
+    case OP_get_var_ref2: case OP_get_var_ref3:
+    case OP_put_var_ref: case OP_put_var_ref0: case OP_put_var_ref1:
+    case OP_put_var_ref2: case OP_put_var_ref3:
+    case OP_set_var_ref: case OP_set_var_ref0: case OP_set_var_ref1:
+    case OP_set_var_ref2: case OP_set_var_ref3: {
+        /* a closure variable: through var_refs[idx]->pvalue */
+        int k = op == OP_get_var_ref || op == OP_put_var_ref || op == OP_set_var_ref ? get_u16(p + 1) :
+            op <= OP_get_var_ref3 && op >= OP_get_var_ref0 ? op - OP_get_var_ref0 :
+            op <= OP_put_var_ref3 && op >= OP_put_var_ref0 ? op - OP_put_var_ref0 : op - OP_set_var_ref0;
+        int what = op == OP_get_var_ref || (op >= OP_get_var_ref0 && op <= OP_get_var_ref3) ? 0 :
+            op == OP_put_var_ref || (op >= OP_put_var_ref0 && op <= OP_put_var_ref3) ? 1 : 2;
+        G_EMIT(MIR_MOV, G_REG(g->t4), G_MEM(g->f, offsetof(JSInterpFrame, var_refs)));
+        G_EMIT(MIR_MOV, G_REG(g->t4), G_MEM(g->t4, (int64_t)k * sizeof(JSVarRef *)));
+        G_EMIT(MIR_MOV, G_REG(g->t4), G_MEM(g->t4, offsetof(JSVarRef, pvalue)));
+        if (what == 0) {
+            G_EMIT(MIR_MOV, G_REG(t1), G_MEM(g->t4, 0));
+            G_EMIT(MIR_MOV, G_SLOT(level), G_REG(t1));
+            jit_call_dup(g, t1);
+        } else {
+            G_EMIT(MIR_MOV, G_REG(t2), G_MEM(g->t4, 0));
+            G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(level - 1));
+            G_EMIT(MIR_MOV, G_MEM(g->t4, 0), G_REG(t1));
+            if (what == 2)
+                jit_call_dup(g, t1);
+            jit_call_free(g, t2);
+        }
+        break;
+    }
+    case OP_push_this:
+        /* an object, or any value in strict mode: the interpreter does the rest */
+        G_EMIT(MIR_MOV, G_REG(t1), G_MEM(g->f, offsetof(JSInterpFrame, this_obj)));
+        if (!g->b->is_strict_mode) {
+            G_EMIT(MIR_URSH, G_REG(g->t3), G_REG(t1), G_INT(48));
+            G_EMIT(MIR_BNE, G_LAB(bail), G_REG(g->t3), G_INT((uint16_t)JS_TAG_OBJECT));
+        }
+        G_EMIT(MIR_MOV, G_SLOT(level), G_REG(t1));
+        jit_call_dup(g, t1);
+        break;
+    case OP_set_loc_uninitialized:
+        G_EMIT(MIR_MOV, G_REG(t2), G_VAR(get_u16(p + 1)));
+        G_EMIT(MIR_MOV, G_VAR(get_u16(p + 1)), G_UINT(JS_UNINITIALIZED));
+        jit_call_free(g, t2);
+        break;
+    case OP_get_loc_check:
+        /* an uninitialized let throws: the interpreter does that */
+        G_EMIT(MIR_MOV, G_REG(t1), G_VAR(get_u16(p + 1)));
+        G_EMIT(MIR_BEQ, G_LAB(bail), G_REG(t1), G_UINT(JS_UNINITIALIZED));
+        G_EMIT(MIR_MOV, G_SLOT(level), G_REG(t1));
+        jit_call_dup(g, t1);
+        break;
+    case OP_put_loc_check:
+    case OP_put_loc_check_init:
+        G_EMIT(MIR_MOV, G_REG(t2), G_VAR(get_u16(p + 1)));
+        G_EMIT(op == OP_put_loc_check ? MIR_BEQ : MIR_BNE, G_LAB(bail), G_REG(t2), G_UINT(JS_UNINITIALIZED));
+        G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(level - 1));
+        G_EMIT(MIR_MOV, G_VAR(get_u16(p + 1)), G_REG(t1));
+        jit_call_free(g, t2);
+        break;
+    case OP_post_inc:
+    case OP_post_dec:
+        G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(level - 1));
+        G_EMIT(MIR_URSH, G_REG(g->t3), G_REG(t1), G_INT(32));
+        G_EMIT(MIR_BNE, G_LAB(bail), G_REG(g->t3), G_INT(0));
+        G_EMIT(MIR_EXT32, G_REG(t1), G_REG(t1));
+        G_EMIT(MIR_ADD, G_REG(t1), G_REG(t1), G_INT(op == OP_post_inc ? 1 : -1));
+        G_EMIT(MIR_EXT32, G_REG(t2), G_REG(t1));
+        G_EMIT(MIR_BNE, G_LAB(bail), G_REG(t1), G_REG(t2));
+        G_EMIT(MIR_UEXT32, G_REG(t1), G_REG(t1));
+        G_EMIT(MIR_MOV, G_SLOT(level), G_REG(t1));
+        break;
+    case OP_get_loc0_loc1:
+        G_EMIT(MIR_MOV, G_REG(t1), G_VAR(0));
+        G_EMIT(MIR_MOV, G_SLOT(level), G_REG(t1));
+        jit_call_dup(g, t1);
+        G_EMIT(MIR_MOV, G_REG(t1), G_VAR(1));
+        G_EMIT(MIR_MOV, G_SLOT(level + 1), G_REG(t1));
+        jit_call_dup(g, t1);
+        break;
+    case OP_nop:
+        break;
+    case OP_drop:
+        G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(level - 1));
+        jit_call_free(g, t1);
+        break;
+    case OP_nip:
+        G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(level - 2));
+        G_EMIT(MIR_MOV, G_REG(t2), G_SLOT(level - 1));
+        G_EMIT(MIR_MOV, G_SLOT(level - 2), G_REG(t2));
+        jit_call_free(g, t1);
+        break;
+    case OP_dup:
+        G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(level - 1));
+        G_EMIT(MIR_MOV, G_SLOT(level), G_REG(t1));
+        jit_call_dup(g, t1);
+        break;
+    case OP_swap:
+        G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(level - 2));
+        G_EMIT(MIR_MOV, G_REG(t2), G_SLOT(level - 1));
+        G_EMIT(MIR_MOV, G_SLOT(level - 2), G_REG(t2));
+        G_EMIT(MIR_MOV, G_SLOT(level - 1), G_REG(t1));
+        break;
+    case OP_inc_loc:
+    case OP_dec_loc:
+        /* an integer that does not overflow */
+        G_EMIT(MIR_MOV, G_REG(t1), G_VAR(p[1]));
+        G_EMIT(MIR_URSH, G_REG(g->t3), G_REG(t1), G_INT(32));
+        G_EMIT(MIR_BNE, G_LAB(bail), G_REG(g->t3), G_INT(0));
+        G_EMIT(MIR_EXT32, G_REG(t1), G_REG(t1));
+        G_EMIT(MIR_ADD, G_REG(t1), G_REG(t1), G_INT(op == OP_inc_loc ? 1 : -1));
+        G_EMIT(MIR_EXT32, G_REG(t2), G_REG(t1));
+        G_EMIT(MIR_BNE, G_LAB(bail), G_REG(t1), G_REG(t2));
+        G_EMIT(MIR_UEXT32, G_REG(t1), G_REG(t1));
+        G_EMIT(MIR_MOV, G_VAR(p[1]), G_REG(t1));
+        break;
+    case OP_inc:
+    case OP_dec:
+        use_slow = 1;
+        G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(level - 1));
+        G_EMIT(MIR_URSH, G_REG(g->t3), G_REG(t1), G_INT(32));
+        G_EMIT(MIR_BNE, G_LAB(slow), G_REG(g->t3), G_INT(0));
+        G_EMIT(MIR_EXT32, G_REG(t1), G_REG(t1));
+        G_EMIT(MIR_ADD, G_REG(t1), G_REG(t1), G_INT(op == OP_inc ? 1 : -1));
+        G_EMIT(MIR_EXT32, G_REG(t2), G_REG(t1));
+        G_EMIT(MIR_BNE, G_LAB(slow), G_REG(t1), G_REG(t2));
+        G_EMIT(MIR_UEXT32, G_REG(t1), G_REG(t1));
+        G_EMIT(MIR_MOV, G_SLOT(level - 1), G_REG(t1));
+        break;
+    case OP_add_loc:
+        G_EMIT(MIR_MOV, G_REG(t1), G_VAR(p[1]));
+        G_EMIT(MIR_MOV, G_REG(t2), G_SLOT(level - 1));
+        jit_need_ints(g, t1, t2, bail);
+        G_EMIT(MIR_EXT32, G_REG(t1), G_REG(t1));
+        G_EMIT(MIR_EXT32, G_REG(t2), G_REG(t2));
+        G_EMIT(MIR_ADD, G_REG(t1), G_REG(t1), G_REG(t2));
+        G_EMIT(MIR_EXT32, G_REG(t2), G_REG(t1));
+        G_EMIT(MIR_BNE, G_LAB(bail), G_REG(t1), G_REG(t2));
+        G_EMIT(MIR_UEXT32, G_REG(t1), G_REG(t1));
+        G_EMIT(MIR_MOV, G_VAR(p[1]), G_REG(t1));
+        break;
+    case OP_add:
+    case OP_sub:
+    case OP_mul:
+        use_slow = 1;
+        G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(level - 2));
+        G_EMIT(MIR_MOV, G_REG(t2), G_SLOT(level - 1));
+        jit_need_ints(g, t1, t2, slow);
+        G_EMIT(MIR_EXT32, G_REG(t1), G_REG(t1));
+        G_EMIT(MIR_EXT32, G_REG(t2), G_REG(t2));
+        G_EMIT(op == OP_add ? MIR_ADD : op == OP_sub ? MIR_SUB : MIR_MUL, G_REG(t1), G_REG(t1), G_REG(t2));
+        if (op == OP_mul) /* a zero result may be -0: the slow path decides */
+            G_EMIT(MIR_BEQ, G_LAB(slow), G_REG(t1), G_INT(0));
+        G_EMIT(MIR_EXT32, G_REG(t2), G_REG(t1));
+        G_EMIT(MIR_BNE, G_LAB(slow), G_REG(t1), G_REG(t2));
+        G_EMIT(MIR_UEXT32, G_REG(t1), G_REG(t1));
+        G_EMIT(MIR_MOV, G_SLOT(level - 2), G_REG(t1));
+        break;
+    case OP_and:
+    case OP_or:
+    case OP_xor:
+        use_slow = 1;
+        G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(level - 2));
+        G_EMIT(MIR_MOV, G_REG(t2), G_SLOT(level - 1));
+        jit_need_ints(g, t1, t2, slow);
+        G_EMIT(op == OP_and ? MIR_AND : op == OP_or ? MIR_OR : MIR_XOR, G_REG(t1), G_REG(t1), G_REG(t2));
+        G_EMIT(MIR_MOV, G_SLOT(level - 2), G_REG(t1));
+        break;
+    case OP_shl:
+    case OP_sar:
+        use_slow = 1;
+        G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(level - 2));
+        G_EMIT(MIR_MOV, G_REG(t2), G_SLOT(level - 1));
+        jit_need_ints(g, t1, t2, slow);
+        G_EMIT(MIR_AND, G_REG(t2), G_REG(t2), G_INT(31));
+        G_EMIT(op == OP_shl ? MIR_LSHS : MIR_RSHS, G_REG(t1), G_REG(t1), G_REG(t2));
+        G_EMIT(MIR_UEXT32, G_REG(t1), G_REG(t1));
+        G_EMIT(MIR_MOV, G_SLOT(level - 2), G_REG(t1));
+        break;
+    case OP_lt: case OP_lte: case OP_gt: case OP_gte:
+    case OP_eq: case OP_neq: case OP_strict_eq: case OP_strict_neq:
+        use_slow = 1;
+        G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(level - 2));
+        G_EMIT(MIR_MOV, G_REG(t2), G_SLOT(level - 1));
+        jit_need_ints(g, t1, t2, slow);
+        G_EMIT(jit_cmp_set(op), G_REG(t1), G_REG(t1), G_REG(t2));
+        G_EMIT(MIR_OR, G_REG(t1), G_REG(t1), G_UINT(JS_MKVAL(JS_TAG_BOOL, 0)));
+        G_EMIT(MIR_MOV, G_SLOT(level - 2), G_REG(t1));
+        break;
+    case OP_div: case OP_mod: case OP_pow: case OP_shr:
+    case OP_neg: case OP_plus: case OP_not: case OP_lnot:
+    case OP_instanceof: case OP_typeof:
+    case OP_is_null: case OP_is_undefined: case OP_is_undefined_or_null:
+    case OP_object: case OP_get_length: case OP_get_array_el: case OP_put_array_el:
+        jit_helper(g, JIT_H_GENERIC, level, next, 1, G_INT(op), G_INT(0));
+        break;
+    case OP_special_object:
+        if (p[1] > OP_SPECIAL_OBJECT_HOME_OBJECT && p[1] != OP_SPECIAL_OBJECT_MAPPED_ARGUMENTS)
+            goto bail_now;
+        if (p[1] != OP_SPECIAL_OBJECT_ARGUMENTS && p[1] != OP_SPECIAL_OBJECT_MAPPED_ARGUMENTS &&
+            p[1] != OP_SPECIAL_OBJECT_THIS_FUNC && p[1] != OP_SPECIAL_OBJECT_NEW_TARGET &&
+            p[1] != OP_SPECIAL_OBJECT_HOME_OBJECT)
+            goto bail_now;
+        jit_helper(g, JIT_H_GENERIC, level, next, 1, G_INT(op), G_INT(0));
+        break;
+    case OP_call_constructor:
+        jit_helper(g, JIT_H_CONSTRUCT, level, next, 1, G_INT(get_u16(p + 1)), G_INT(0));
+        break;
+    case OP_goto:
+    case OP_goto16:
+    case OP_goto8: {
+        int target = op == OP_goto ? pos + 1 + (int32_t)get_u32(p + 1) :
+            op == OP_goto16 ? pos + 1 + (int16_t)get_u16(p + 1) : pos + 1 + (int8_t)p[1];
+        jit_branch(g, MIR_JMP, 0, pos, target, lv, level, poll_bail, poll_target);
+        goto no_fall;
+    }
+    case OP_if_false:
+    case OP_if_true:
+    case OP_if_false8:
+    case OP_if_true8: {
+        int target = (op == OP_if_false || op == OP_if_true) ? pos + 1 + (int32_t)get_u32(p + 1) :
+            pos + 1 + (int8_t)p[1];
+        int on_false = op == OP_if_false || op == OP_if_false8;
+        /* a boolean, an integer, null or undefined: its low 32 bits tell;
+           anything else goes through JS_ToBoolFree() */
+        MIR_label_t simple = MIR_new_label(g->c), tested = MIR_new_label(g->c);
+        G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(level - 1));
+        G_EMIT(MIR_URSH, G_REG(g->t3), G_REG(t1), G_INT(48));
+        G_EMIT(MIR_UBLE, G_LAB(simple), G_REG(g->t3), G_INT(JS_TAG_UNDEFINED));
+        MIR_append_insn(g->c, g->func, MIR_new_call_insn(g->c, 5, MIR_new_ref_op(g->c, g->j->proto_bool),
+                                                         MIR_new_ref_op(g->c, g->j->import_bool),
+                                                         G_REG(t1), G_REG(g->ctx), G_REG(t1)));
+        G_EMIT(MIR_JMP, G_LAB(tested));
+        MIR_append_insn(g->c, g->func, simple);
+        G_EMIT(MIR_UEXT32, G_REG(t1), G_REG(t1));
+        MIR_append_insn(g->c, g->func, tested);
+        jit_branch(g, on_false ? MIR_BEQ : MIR_BNE, t1, pos, target, lv, level, poll_bail, poll_target);
+        break;
+    }
+    case OP_cmp_if_false8: {
+        int target = pos + 2 + (int8_t)p[2];
+        MIR_insn_code_t code = jit_cmp_false(p[1]);
+        if (!code)
+            goto bail_now;
+        MIR_label_t ints = MIR_new_label(g->c), cmp_slow = MIR_new_label(g->c);
+        G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(level - 2));
+        G_EMIT(MIR_MOV, G_REG(t2), G_SLOT(level - 1));
+        jit_need_ints(g, t1, t2, cmp_slow);
+        G_EMIT(MIR_JMP, G_LAB(ints));
+        /* any other values: the comparison's slow path leaves a boolean, then the same branch */
+        MIR_append_insn(g->c, g->func, cmp_slow);
+        jit_helper(g, JIT_H_GENERIC, level, pos + 2, 1, G_INT(p[1]), G_INT(0));
+        G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(level - 2));
+        G_EMIT(MIR_UEXT32, G_REG(t1), G_REG(t1));
+        G_EMIT(MIR_MOV, G_REG(t2), G_INT(0));
+        jit_branch(g, MIR_BEQ, t1, pos, target, lv, level, poll_bail, poll_target);
+        G_EMIT(MIR_JMP, G_LAB(g->labels[next]));
+        MIR_append_insn(g->c, g->func, ints);
+        if (target <= pos) {
+            MIR_label_t stay = MIR_new_label(g->c);
+            /* the jump on false is backward: invert, then poll on the way back */
+            G_EMIT(code == MIR_BGES ? MIR_BLTS : code == MIR_BGTS ? MIR_BLES : code == MIR_BLES ? MIR_BGTS :
+                   code == MIR_BLTS ? MIR_BGES : code == MIR_BNES ? MIR_BEQS : MIR_BNES,
+                   G_LAB(stay), G_REG(t1), G_REG(t2));
+            jit_poll(g, target, poll_bail[0]);
+            *poll_target = target;
+            G_EMIT(MIR_JMP, G_LAB(g->labels[target]));
+            MIR_append_insn(g->c, g->func, stay);
+        } else {
+            G_EMIT(code, G_LAB(g->labels[target]), G_REG(t1), G_REG(t2));
+        }
+        break;
+    }
+    default:
+    bail_now:
+        if (js_jit_debug)
+            fprintf(stderr, "  bail at %d: op %d\n", pos, op);
+        jit_bail(g, pos, level);
+        goto no_fall;
+    }
+ next_insn:
+    if (next < g->b->byte_code_len && lv[next] != 0xffff)
+        G_EMIT(MIR_JMP, G_LAB(g->labels[next]));
+    else
+        jit_bail(g, next < g->b->byte_code_len ? next : pos, next < g->b->byte_code_len ? 0 : level);
+ no_fall:
+    if (use_slow) {
+        MIR_append_insn(g->c, g->func, slow);
+        jit_helper(g, JIT_H_GENERIC, level, next, 1, G_INT(op), G_INT(0));
+        if (next < g->b->byte_code_len && lv[next] != 0xffff)
+            G_EMIT(MIR_JMP, G_LAB(g->labels[next]));
+        else
+            jit_bail(g, next, level);
+    }
+    /* the fast path did not fit: the interpreter runs this instruction */
+    MIR_append_insn(g->c, g->func, bail);
+    jit_bail(g, pos, level);
+    MIR_append_insn(g->c, g->func, done);
+#undef BAIL_HERE
+}
+
+/* whether the translator can run this function at all */
+static bool js_jit_eligible(JSFunctionBytecode *b)
+{
+    return b->func_kind == JS_FUNC_NORMAL && b->byte_code_len > 0 &&
+        b->byte_code_len < 65536;
+}
+
+static JSJitCode *js_jit_compile(JSContext *ctx, JSFunctionBytecode *b)
+{
+    JSRuntime *rt = ctx->rt;
+    JSJitState *j = js_jit_state(rt);
+    JSJitGen gs, *g = &gs;
+    uint16_t *lv = NULL;
+    JSJitCode *code = NULL;
+    MIR_label_t *labels = NULL, poll_bail[1];
+    MIR_label_t *entry_labels = NULL;
+    int pos, i, n_entries, poll_target, *poll_targets = NULL, n_poll = 0;
+    char name[32];
+    MIR_var_t vars[4];
+    MIR_type_t ret_type = MIR_T_I64;
+    const uint8_t *bc = b->byte_code_buf;
+    int len = b->byte_code_len;
+
+    if (!j)
+        return NULL;
+    lv = js_jit_levels(rt, b);
+    if (!lv)
+        return NULL;
+    code = js_mallocz_rt(rt, sizeof(*code));
+    labels = js_mallocz_rt(rt, sizeof(labels[0]) * len);
+    poll_targets = js_malloc_rt(rt, sizeof(int) * (len + 1));
+    if (!code || !labels || !poll_targets)
+        goto fail;
+
+    /* the entries: the start, and every place where jsop_poll() can stop, which
+       is the instruction after a branch, taken or not */
+    code->entry_pc = js_malloc_rt(rt, sizeof(uint32_t) * (len + 1));
+    code->entry_level = js_malloc_rt(rt, sizeof(uint16_t) * (len + 1));
+    if (!code->entry_pc || !code->entry_level)
+        goto fail;
+    n_entries = 0;
+    code->entry_pc[n_entries] = 0;
+    code->entry_level[n_entries++] = 0;
+    for (pos = 0; pos < len; pos += short_opcode_info(bc[pos]).size) {
+        int op = bc[pos], size = short_opcode_info(op).size, k, cand[2];
+        cand[0] = cand[1] = -1;
+        if (lv[pos] == 0xffff)
+            continue;
+        if (op == OP_goto) cand[0] = pos + 1 + (int32_t)get_u32(bc + pos + 1);
+        else if (op == OP_goto16) cand[0] = pos + 1 + (int16_t)get_u16(bc + pos + 1);
+        else if (op == OP_goto8) cand[0] = pos + 1 + (int8_t)bc[pos + 1];
+        else if (op == OP_if_false || op == OP_if_true) cand[0] = pos + 1 + (int32_t)get_u32(bc + pos + 1), cand[1] = pos + size;
+        else if (op == OP_if_false8 || op == OP_if_true8) cand[0] = pos + 1 + (int8_t)bc[pos + 1], cand[1] = pos + size;
+        else if (op == OP_cmp_if_false8) cand[0] = pos + 2 + (int8_t)bc[pos + 2], cand[1] = pos + size;
+        for (k = 0; k < 2; k++) {
+            int t = cand[k];
+            if (t <= 0 || t >= len || lv[t] == 0xffff)
+                continue;
+            for (i = 0; i < n_entries && code->entry_pc[i] != (uint32_t)t; i++)
+                ;
+            if (i == n_entries) {
+                code->entry_pc[n_entries] = t;
+                code->entry_level[n_entries++] = lv[t];
+            }
+        }
+    }
+    code->entry_count = n_entries;
+
+    js_jit_now = j;
+    if (setjmp(j->error))
+        goto fail;
+    g->c = j->mir;
+    g->j = j;
+    g->b = b;
+    g->labels = labels;
+    snprintf(name, sizeof(name), "m%d", j->module_count);
+    MIR_new_module(g->c, name);
+    j->proto_dup = MIR_new_proto(g->c, "p_dup", 0, NULL, 1, MIR_T_I64, "v");
+    j->proto_free = MIR_new_proto(g->c, "p_free", 0, NULL, 2, MIR_T_P, "c", MIR_T_I64, "v");
+    j->import_dup = MIR_new_import(g->c, "js_jit_dup");
+    j->import_free = MIR_new_import(g->c, "js_jit_free");
+    {
+        MIR_type_t rt64 = MIR_T_I64;
+        j->proto_poll = MIR_new_proto(g->c, "p_poll", 1, &rt64, 1, MIR_T_P, "c");
+    }
+    j->import_poll = MIR_new_import(g->c, "js_jit_poll");
+    {
+        MIR_type_t rt64 = MIR_T_I64;
+        j->proto_bool = MIR_new_proto(g->c, "p_bool", 1, &rt64, 2, MIR_T_P, "c", MIR_T_I64, "v");
+    }
+    j->import_bool = MIR_new_import(g->c, "js_jit_to_bool");
+    {
+        static const char *const arg_names[6] = { "a0", "a1", "a2", "a3", "a4", "a5" };
+        MIR_type_t rt64 = MIR_T_I64;
+        MIR_var_t hv[6];
+        for (i = 0; i < 6; i++) {
+            hv[i].type = MIR_T_I64;
+            hv[i].name = arg_names[i];
+        }
+        for (i = 4; i <= 6; i++) {
+            char pn[16];
+            snprintf(pn, sizeof(pn), "p_h%d", i);
+            j->proto_h[i] = MIR_new_proto_arr(g->c, pn, 1, &rt64, i, hv);
+        }
+        for (i = 0; i < JIT_H_COUNT; i++)
+            j->import_h[i] = MIR_new_import(g->c, js_jit_helpers[i].name);
+    }
+    snprintf(name, sizeof(name), "f%d", j->module_count++);
+    vars[0].name = "ctx"; vars[0].type = MIR_T_P;
+    vars[1].name = "fr"; vars[1].type = MIR_T_P;
+    vars[2].name = "vb"; vars[2].type = MIR_T_P;
+    vars[3].name = "en"; vars[3].type = MIR_T_I64;
+    g->func = MIR_new_func_arr(g->c, name, 1, &ret_type, 4, vars);
+    g->ctx = MIR_reg(g->c, "ctx", g->func->u.func);
+    g->f = MIR_reg(g->c, "fr", g->func->u.func);
+    g->vars = MIR_reg(g->c, "vb", g->func->u.func);
+    g->entry = MIR_reg(g->c, "en", g->func->u.func);
+    g->stack = MIR_new_func_reg(g->c, g->func->u.func, MIR_T_I64, "sb");
+    g->args = MIR_new_func_reg(g->c, g->func->u.func, MIR_T_I64, "ab");
+    g->t1 = MIR_new_func_reg(g->c, g->func->u.func, MIR_T_I64, "t1");
+    g->t2 = MIR_new_func_reg(g->c, g->func->u.func, MIR_T_I64, "t2");
+    g->t3 = MIR_new_func_reg(g->c, g->func->u.func, MIR_T_I64, "t3");
+    g->t4 = MIR_new_func_reg(g->c, g->func->u.func, MIR_T_I64, "t4");
+    for (pos = 0; pos < len; pos += short_opcode_info(bc[pos]).size) {
+        if (lv[pos] != 0xffff)
+            labels[pos] = MIR_new_label(g->c);
+    }
+    poll_bail[0] = MIR_new_label(g->c);
+
+    /* the prologue: the frame's stack and arguments, then the entry */
+    G_EMIT(MIR_MOV, G_REG(g->stack), G_MEM(g->f, offsetof(JSInterpFrame, stack_buf)));
+    G_EMIT(MIR_MOV, G_REG(g->args), G_MEM(g->f, offsetof(JSInterpFrame, arg_buf)));
+    if (n_entries > 1) {
+        MIR_op_t *ops = js_malloc_rt(rt, sizeof(MIR_op_t) * (n_entries + 1));
+        if (!ops)
+            goto fail;
+        ops[0] = G_REG(g->entry);
+        for (i = 0; i < n_entries; i++)
+            ops[i + 1] = G_LAB(labels[code->entry_pc[i]]);
+        MIR_append_insn(g->c, g->func, MIR_new_insn_arr(g->c, MIR_SWITCH, n_entries + 1, ops));
+        js_free_rt(rt, ops);
+    } else {
+        G_EMIT(MIR_JMP, G_LAB(labels[0]));
+    }
+
+    /* the instructions; the poll bailouts go to the interpreter at their target */
+    for (pos = 0; pos < len; pos += short_opcode_info(bc[pos]).size) {
+        if (lv[pos] == 0xffff)
+            continue;
+        MIR_append_insn(g->c, g->func, labels[pos]);
+        poll_bail[0] = MIR_new_label(g->c);
+        poll_target = -1;
+        jit_insn(g, lv, pos, short_opcode_info(bc[pos]).size, poll_bail, &poll_target);
+        MIR_append_insn(g->c, g->func, poll_bail[0]);
+        if (poll_target >= 0)
+            jit_bail(g, poll_target, lv[poll_target]);
+        else
+            jit_bail(g, pos, lv[pos]);
+    }
+    (void)n_poll; (void)poll_targets; (void)entry_labels;
+
+    MIR_finish_func(g->c);
+    MIR_finish_module(g->c);
+    MIR_load_module(g->c, DLIST_TAIL(MIR_module_t, *MIR_get_module_list(g->c)));
+    MIR_link(g->c, MIR_set_gen_interface, NULL);
+    code->fn = MIR_gen(g->c, g->func);
+    if (!code->fn)
+        goto fail;
+    js_free_rt(rt, labels);
+    js_free_rt(rt, poll_targets);
+    js_free_rt(rt, lv);
+    return code;
+ fail:
+    if (code) {
+        js_free_rt(rt, code->entry_pc);
+        js_free_rt(rt, code->entry_level);
+        js_free_rt(rt, code);
+    }
+    js_free_rt(rt, labels);
+    js_free_rt(rt, poll_targets);
+    js_free_rt(rt, lv);
+    return NULL;
+}
+
+/* b->jit is NULL before a try, (void *)1 after a failed one */
+static JSJitCode *js_jit_get(JSContext *ctx, JSFunctionBytecode *b)
+{
+    JSJitCode *c = b->jit;
+
+    if (c == (void *)1)
+        return NULL;
+    if (c)
+        return c;
+    if (!js_jit_eligible(b)) {
+        b->jit = (void *)1;
+        return NULL;
+    }
+    c = js_jit_compile(ctx, b);
+    b->jit = c ? (void *)c : (void *)1;
+    if (js_jit_debug)
+        fprintf(stderr, "jit: %s len=%d %s %s\n", JS_AtomGetStr(ctx, (char[64]){0}, 64, b->func_name), b->byte_code_len,
+                c ? "compiled" : "failed", c ? "" : ((JSJitState *)ctx->rt->jit ? ((JSJitState *)ctx->rt->jit)->message : "no state"));
+    return c;
+}
+
+/* at the start of a call, from js_call_frame(): the instruction where the
+   interpreter goes on, or NULL to run the function in the interpreter */
+static uint8_t *js_jit_call(JSContext *ctx, JSInterpFrame *f, JSValue *var_buf)
+{
+    JSFunctionBytecode *b = f->b;
+    JSJitCode *c = b->jit;
+
+    if (!c) {
+        if (ctx->rt->jit_mode == 1 && ++b->jit_calls < JS_JIT_CALLS)
+            return NULL;
+        c = js_jit_get(ctx, b);
+    }
+    if (!c || c == (void *)1)
+        return NULL;
+    {
+        uint8_t *r = c->fn(ctx, f, var_buf, 0);
+        js_jit_count_exit(r);
+        return r;
+    }
+}
+
+/* at the head of a loop, from jsop_poll(): enters the machine code if it has an
+   entry at pc with the same stack */
+static JS_OP_FN(jsop_jit_osr)
+{
+    JSFunctionBytecode *b = f->b;
+    JSJitCode *c = b->jit;
+    int i, off = pc - b->byte_code_buf, level = sp - f->stack_buf;
+
+    if (c == (void *)1)
+        BREAK;
+    if (!c && !(c = js_jit_get(ctx, b)))
+        BREAK;
+    for (i = 1; i < c->entry_count; i++) {
+        if (c->entry_pc[i] == (uint32_t)off) {
+            if (c->entry_level[i] != level)
+                BREAK;
+            pc = c->fn(ctx, f, var_buf, i);
+            js_jit_count_exit(pc);
+            sp = f->jit_sp;
+            if (unlikely(f->throwing))
+                __attribute__((musttail)) return js_op_step(ctx, sp, pc, f, var_buf);
+            __attribute__((musttail)) return js_op_table[*pc](ctx, sp, pc + 1, f, var_buf);
+        }
+    }
+    BREAK;
+}
+
+#undef G_REG
+#undef G_INT
+#undef G_UINT
+#undef G_MEM
+#undef G_LAB
+#undef G_EMIT
+#undef G_SLOT
+#undef G_VAR
+#undef G_ARG

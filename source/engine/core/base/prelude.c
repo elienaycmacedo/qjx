@@ -345,6 +345,10 @@ typedef struct JSTailCall {
 
 struct JSRuntime {
     const void *temporal_host;
+#ifdef TUXPO_JIT
+    void *jit; /* the JIT's state (MIR), made on its first use */
+    int jit_mode; /* 0 off, 1 hot functions, 2 every function (TUXPO_JIT=all) */
+#endif
     JSMallocFunctions mf;
     JSMallocState malloc_state;
     JSArenaState arena_state;
@@ -990,6 +994,10 @@ typedef struct JSFunctionBytecode {
     /* the most properties that an object had when this function returned it to new (up to
        32): the room for properties that new gives the next ones */
     uint8_t ctor_prop_room;
+#ifdef TUXPO_JIT
+    uint16_t jit_calls; /* calls so far, until the JIT compiles it */
+    void *jit; /* its JSJitCode, (void *)1 if it cannot be compiled, or NULL */
+#endif
 } JSFunctionBytecode;
 
 /* Property cache of a get_field, get_field2, put_field or define_field site, for the cases
@@ -1468,6 +1476,11 @@ static JSAtom __JS_NewAtomInit(JSRuntime *rt, const char *str, int len,
                                int atom_type);
 static void JS_FreeAtomStruct(JSRuntime *rt, JSAtomStruct *p);
 static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b);
+#ifdef TUXPO_JIT
+static void js_jit_init(JSRuntime *rt);
+static void js_jit_free_rt(JSRuntime *rt);
+static void js_jit_free_code(JSRuntime *rt, JSFunctionBytecode *b);
+#endif
 static JSValue js_promise_constructor(JSContext *ctx, JSValueConst new_target,
                                       int argc, JSValueConst *argv);
 
