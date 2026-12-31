@@ -232,7 +232,7 @@ static JSJitCode *js_jit_get(JSContext *ctx, JSFunctionBytecode *b);
 /* a call from machine code of a function that has machine code too: the frame of
    js_call_frame() without its other cases, and straight into the callee's code */
 static JSValue js_jit_call_direct(JSContext *caller_ctx, JSValueConst func_obj, JSValueConst this_obj,
-                                  int argc, JSValueConst *argv)
+                                  int argc, JSValueConst *argv, bool copy_argv)
 {
     JSRuntime *rt = caller_ctx->rt;
     JSObject *p = JS_VALUE_GET_OBJ(func_obj);
@@ -255,7 +255,9 @@ static JSValue js_jit_call_direct(JSContext *caller_ctx, JSValueConst func_obj, 
 
     if (js_poll_interrupts(caller_ctx))
         return JS_EXCEPTION;
-    arg_allocated_size = argc < b->arg_count ? b->arg_count : 0;
+    /* the arguments in place, as js_call_frame() takes a caller's stack, unless the
+       caller keeps them (JS_CALL_FLAG_COPY_ARGV) */
+    arg_allocated_size = copy_argv || argc < b->arg_count ? b->arg_count : 0;
     alloca_size = sizeof(JSValue) * (arg_allocated_size + b->var_count + b->stack_size) +
         sizeof(JSVarRef *) * b->var_ref_count;
     if (js_check_stack_overflow(rt, alloca_size))
@@ -270,7 +272,8 @@ static JSValue js_jit_call_direct(JSContext *caller_ctx, JSValueConst func_obj, 
     local_buf = alloca(alloca_size);
     if (unlikely(arg_allocated_size)) {
         arg_buf = local_buf;
-        for (i = 0; i < argc; i++)
+        int n = min_int(argc, b->arg_count);
+        for (i = 0; i < n; i++)
             arg_buf[i] = js_dup(argv[i]);
         for (; i < b->arg_count; i++)
             arg_buf[i] = JS_UNDEFINED;
@@ -327,7 +330,7 @@ static int64_t js_jit_op_call(JSContext *ctx, JSInterpFrame *f, JSValue *sp, uin
     if (JS_VALUE_GET_TAG(fv) == JS_TAG_OBJECT &&
         JS_VALUE_GET_OBJ(fv)->class_id == JS_CLASS_BYTECODE_FUNCTION &&
         (uintptr_t)JS_VALUE_GET_OBJ(fv)->u.func.function_bytecode->jit > 1) {
-        ret = js_jit_call_direct(ctx, fv, method ? argv[-2] : JS_UNDEFINED, argc, vc(argv));
+        ret = js_jit_call_direct(ctx, fv, method ? argv[-2] : JS_UNDEFINED, argc, vc(argv), false);
         if (js_is_tail_call(ret))
             ret = js_do_tail_call(ctx);
     } else {
@@ -821,7 +824,16 @@ static int64_t js_jit_op_generic(JSContext *ctx, JSInterpFrame *f, JSValue *sp, 
                     tmp[i] = i < b->arg_count ? f->arg_buf[i] : argv[i];
                 vals = vc(tmp);
             }
-            ret = JS_Call(ctx, sp[-3], sp[-1], argc, vals);
+            if (JS_VALUE_GET_OBJ(sp[-3])->class_id == JS_CLASS_BYTECODE_FUNCTION &&
+                (uintptr_t)JS_VALUE_GET_OBJ(sp[-3])->u.func.function_bytecode->jit > 1) {
+                /* straight into its machine code, with a copy of the arguments, which
+                   stay this frame's */
+                ret = js_jit_call_direct(ctx, sp[-3], sp[-1], argc, vals, true);
+                if (js_is_tail_call(ret))
+                    ret = js_do_tail_call(ctx);
+            } else {
+                ret = JS_Call(ctx, sp[-3], sp[-1], argc, vals);
+            }
         } else {
             if (JS_IsUndefined(var_buf[idx])) {
                 JSValue args;
@@ -2328,14 +2340,14 @@ static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *
         if (next < g->b->byte_code_len && g->jt[next])
             jit_own_slots_now(g, level);
         break;
-    case OP_get_field: case OP_get_length: case OP_lnot:
+    case OP_get_field: case OP_get_length: case OP_lnot: case OP_neg:
     case OP_drop: case OP_is_null: case OP_is_undefined: case OP_is_undefined_or_null:
     case OP_if_false: case OP_if_true: case OP_if_false8: case OP_if_true8:
         jit_own_slots_now(g, level - 1);
         break;
     case OP_eq: case OP_neq: case OP_strict_eq: case OP_strict_neq:
     case OP_lt: case OP_lte: case OP_gt: case OP_gte: case OP_cmp_if_false8:
-    case OP_add: case OP_sub: case OP_mul: case OP_div:
+    case OP_add: case OP_sub: case OP_mul: case OP_div: case OP_mod:
     case OP_and: case OP_or: case OP_xor: case OP_shl: case OP_sar:
     case OP_get_array_el:
         jit_own_slots_now(g, level - 2);
@@ -2819,8 +2831,49 @@ static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *
         }
         jit_helper(g, JIT_H_GENERIC, level, next, 1, G_INT(op), G_INT(0));
         break;
-    case OP_mod: case OP_pow: case OP_shr:
-    case OP_neg: case OP_plus: case OP_not:
+    case OP_neg: {
+        /* an int other than 0 and INT32_MIN stays an int; any other number as a double */
+        MIR_label_t generic = jit_new_label(g), out = jit_new_label(g), fl = jit_new_label(g);
+        G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(level - 1));
+        G_EMIT(MIR_URSH, G_REG(g->t3), G_REG(t1), G_INT(32));
+        G_EMIT(MIR_BNE, G_LAB(fl), G_REG(g->t3), G_INT(0));
+        G_EMIT(MIR_EXT32, G_REG(t2), G_REG(t1));
+        G_EMIT(MIR_BEQ, G_LAB(fl), G_REG(t2), G_INT(0));
+        G_EMIT(MIR_BEQ, G_LAB(fl), G_REG(t2), G_INT(INT32_MIN));
+        G_EMIT(MIR_NEG, G_REG(t2), G_REG(t2));
+        G_EMIT(MIR_UEXT32, G_REG(t2), G_REG(t2));
+        G_EMIT(MIR_MOV, G_SLOT(level - 1), G_REG(t2));
+        G_EMIT(MIR_JMP, G_LAB(out));
+        MIR_append_insn(g->c, g->func, fl);
+        jit_load_number(g, level - 1, t1, g->d1, generic);
+        G_EMIT(MIR_DNEG, G_REG(g->d1), G_REG(g->d1));
+        jit_store_float(g, level - 1, g->d1);
+        G_EMIT(MIR_JMP, G_LAB(out));
+        MIR_append_insn(g->c, g->func, generic);
+        jit_helper(g, JIT_H_GENERIC, level, next, 1, G_INT(op), G_INT(0));
+        MIR_append_insn(g->c, g->func, out);
+        break;
+    }
+    case OP_mod: {
+        /* two ints, the first one not negative and the second one positive: an int */
+        MIR_label_t generic = jit_new_label(g), out = jit_new_label(g);
+        G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(level - 2));
+        G_EMIT(MIR_MOV, G_REG(t2), G_SLOT(level - 1));
+        jit_need_ints(g, t1, t2, generic);
+        G_EMIT(MIR_EXT32, G_REG(t1), G_REG(t1));
+        G_EMIT(MIR_EXT32, G_REG(t2), G_REG(t2));
+        G_EMIT(MIR_BLT, G_LAB(generic), G_REG(t1), G_INT(0));
+        G_EMIT(MIR_BLE, G_LAB(generic), G_REG(t2), G_INT(0));
+        G_EMIT(MIR_MOD, G_REG(t1), G_REG(t1), G_REG(t2));
+        G_EMIT(MIR_MOV, G_SLOT(level - 2), G_REG(t1));
+        G_EMIT(MIR_JMP, G_LAB(out));
+        MIR_append_insn(g->c, g->func, generic);
+        jit_helper(g, JIT_H_GENERIC, level, next, 1, G_INT(op), G_INT(0));
+        MIR_append_insn(g->c, g->func, out);
+        break;
+    }
+    case OP_pow: case OP_shr:
+    case OP_plus: case OP_not:
     case OP_instanceof: case OP_typeof:
     case OP_object:
     case OP_apply_arguments:
