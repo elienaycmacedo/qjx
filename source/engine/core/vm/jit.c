@@ -1034,6 +1034,7 @@ typedef struct JSJitGen {
     MIR_item_t func;
     MIR_reg_t ctx, f, vars, entry, stack, args, t1, t2, t3, t4;
     MIR_reg_t d1, d2; /* doubles */
+    MIR_reg_t f1; /* a float, for Float32Array */
     MIR_reg_t t5, t6;
     MIR_label_t *labels; /* one per instruction that a path reaches */
     MIR_reg_t *s; /* the stack slots, kept in registers between calls of C */
@@ -1221,14 +1222,28 @@ static void jit_array_probe(JSJitGen *g, MIR_reg_t obj, MIR_label_t miss)
     G_EMIT(MIR_BNE, G_LAB(miss), G_REG(g->t3), G_INT(JS_CLASS_ARRAY));
 }
 
+static void jit_element_probe2(JSJitGen *g, MIR_reg_t obj, MIR_reg_t idx, MIR_label_t miss, MIR_label_t other);
+
 /* jumps to miss unless obj is an array and idx a small integer below its count,
    which are the elements in u.array.u.values (as the interpreter takes them);
    the address of those values in t5 */
 static void jit_element_probe(JSJitGen *g, MIR_reg_t obj, MIR_reg_t idx, MIR_label_t miss)
 {
+    jit_element_probe2(g, obj, idx, miss, miss);
+}
+
+/* the same, but an object of another class goes to other (its JSObject in t5) */
+static void jit_element_probe2(JSJitGen *g, MIR_reg_t obj, MIR_reg_t idx, MIR_label_t miss, MIR_label_t other)
+{
     G_EMIT(MIR_URSH, G_REG(g->t3), G_REG(idx), G_INT(32));
     G_EMIT(MIR_BNE, G_LAB(miss), G_REG(g->t3), G_INT(0));
-    jit_array_probe(g, obj, miss);
+    G_EMIT(MIR_URSH, G_REG(g->t3), G_REG(obj), G_INT(48));
+    G_EMIT(MIR_BNE, G_LAB(miss), G_REG(g->t3), G_INT((uint16_t)JS_TAG_OBJECT));
+    G_EMIT(MIR_LSH, G_REG(g->t5), G_REG(obj), G_INT(16));
+    G_EMIT(MIR_RSH, G_REG(g->t5), G_REG(g->t5), G_INT(16));
+    G_EMIT(MIR_MOV, G_REG(g->t3),
+           MIR_new_mem_op(g->c, MIR_T_U16, offsetof(JSObject, class_id), g->t5, 0, 1));
+    G_EMIT(MIR_BNE, G_LAB(other), G_REG(g->t3), G_INT(JS_CLASS_ARRAY));
     G_EMIT(MIR_MOV, G_REG(g->t3),
            MIR_new_mem_op(g->c, MIR_T_U32, offsetof(JSObject, u.array.count), g->t5, 0, 1));
     /* idx holds the int32 as an unsigned 32-bit number: a negative one is above any count */
@@ -1242,6 +1257,27 @@ static void jit_need_not_ints(JSJitGen *g, MIR_reg_t a, MIR_reg_t b2, MIR_label_
     G_EMIT(MIR_OR, G_REG(g->t3), G_REG(a), G_REG(b2));
     G_EMIT(MIR_URSH, G_REG(g->t3), G_REG(g->t3), G_INT(32));
     G_EMIT(MIR_BEQ, G_LAB(generic), G_REG(g->t3), G_INT(0));
+}
+
+/* after jit_element_probe2() went to other: a typed array of one of the common
+   kinds with idx below its length goes to the label of its kind (int8 for the
+   bytes of Uint8Array and Uint8ClampedArray, i32, f32, f64), with the address of
+   its data in t5; anything else to miss */
+static void jit_typed_probe(JSJitGen *g, MIR_reg_t idx, MIR_label_t miss, MIR_label_t u8, MIR_label_t u8c,
+                            MIR_label_t i32, MIR_label_t f32, MIR_label_t f64)
+{
+    /* the class is in t3; u.array.count is a field of every object, meaningful
+       only for the classes below */
+    G_EMIT(MIR_MOV, G_REG(g->t4),
+           MIR_new_mem_op(g->c, MIR_T_U32, offsetof(JSObject, u.array.count), g->t5, 0, 1));
+    G_EMIT(MIR_UBGE, G_LAB(miss), G_REG(idx), G_REG(g->t4));
+    G_EMIT(MIR_MOV, G_REG(g->t5), G_MEM(g->t5, offsetof(JSObject, u.array.u.ptr)));
+    G_EMIT(MIR_BEQ, G_LAB(f64), G_REG(g->t3), G_INT(JS_CLASS_FLOAT64_ARRAY));
+    G_EMIT(MIR_BEQ, G_LAB(i32), G_REG(g->t3), G_INT(JS_CLASS_INT32_ARRAY));
+    G_EMIT(MIR_BEQ, G_LAB(u8), G_REG(g->t3), G_INT(JS_CLASS_UINT8_ARRAY));
+    G_EMIT(MIR_BEQ, G_LAB(u8c), G_REG(g->t3), G_INT(JS_CLASS_UINT8C_ARRAY));
+    G_EMIT(MIR_BEQ, G_LAB(f32), G_REG(g->t3), G_INT(JS_CLASS_FLOAT32_ARRAY));
+    G_EMIT(MIR_JMP, G_LAB(miss));
 }
 
 /* bails out at pos unless both values are small integers */
@@ -2516,13 +2552,37 @@ static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *
     }
     case OP_get_array_el: {
         /* an element of an array, at a small integer below its count */
-        MIR_label_t miss = jit_new_label(g), out = jit_new_label(g);
+        MIR_label_t miss = jit_new_label(g), out = jit_new_label(g), typed = jit_new_label(g);
+        MIR_label_t u8 = jit_new_label(g), i32 = jit_new_label(g), f32 = jit_new_label(g);
+        MIR_label_t f64 = jit_new_label(g), got = jit_new_label(g);
         G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(level - 2));
         G_EMIT(MIR_MOV, G_REG(t2), G_SLOT(level - 1));
-        jit_element_probe(g, t1, t2, miss);
+        jit_element_probe2(g, t1, t2, miss, typed);
         G_EMIT(MIR_MOV, G_REG(g->t6), MIR_new_mem_op(g->c, MIR_T_I64, 0, g->t5, t2, sizeof(JSValue)));
         jit_call_dup(g, g->t6);
         G_EMIT(MIR_MOV, G_SLOT(level - 2), G_REG(g->t6));
+        jit_free_slot(g, t1, level - 2);
+        G_EMIT(MIR_JMP, G_LAB(out));
+        /* typed arrays, as js_get_fast_array_element() reads them */
+        MIR_append_insn(g->c, g->func, typed);
+        jit_typed_probe(g, t2, miss, u8, u8, i32, f32, f64);
+        MIR_append_insn(g->c, g->func, u8);
+        G_EMIT(MIR_MOV, G_REG(g->t6), MIR_new_mem_op(g->c, MIR_T_U8, 0, g->t5, t2, 1));
+        G_EMIT(MIR_MOV, G_SLOT(level - 2), G_REG(g->t6));
+        G_EMIT(MIR_JMP, G_LAB(got));
+        MIR_append_insn(g->c, g->func, i32);
+        G_EMIT(MIR_MOV, G_REG(g->t6), MIR_new_mem_op(g->c, MIR_T_U32, 0, g->t5, t2, 4));
+        G_EMIT(MIR_MOV, G_SLOT(level - 2), G_REG(g->t6));
+        G_EMIT(MIR_JMP, G_LAB(got));
+        MIR_append_insn(g->c, g->func, f32);
+        G_EMIT(MIR_FMOV, G_REG(g->f1), MIR_new_mem_op(g->c, MIR_T_F, 0, g->t5, t2, 4));
+        G_EMIT(MIR_F2D, G_REG(g->d1), G_REG(g->f1));
+        jit_store_float(g, level - 2, g->d1);
+        G_EMIT(MIR_JMP, G_LAB(got));
+        MIR_append_insn(g->c, g->func, f64);
+        G_EMIT(MIR_DMOV, G_REG(g->d1), MIR_new_mem_op(g->c, MIR_T_D, 0, g->t5, t2, 8));
+        jit_store_float(g, level - 2, g->d1);
+        MIR_append_insn(g->c, g->func, got);
         jit_free_slot(g, t1, level - 2);
         G_EMIT(MIR_JMP, G_LAB(out));
         MIR_append_insn(g->c, g->func, miss);
@@ -2531,11 +2591,13 @@ static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *
         break;
     }
     case OP_put_array_el: {
-        MIR_label_t miss = jit_new_label(g), out = jit_new_label(g);
+        MIR_label_t miss = jit_new_label(g), out = jit_new_label(g), typed = jit_new_label(g);
+        MIR_label_t u8 = jit_new_label(g), i32 = jit_new_label(g), f32 = jit_new_label(g);
+        MIR_label_t f64 = jit_new_label(g), put = jit_new_label(g);
         MIR_op_t el;
         G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(level - 3));
         G_EMIT(MIR_MOV, G_REG(t2), G_SLOT(level - 2));
-        jit_element_probe(g, t1, t2, miss);
+        jit_element_probe2(g, t1, t2, miss, typed);
         el = MIR_new_mem_op(g->c, MIR_T_I64, 0, g->t5, t2, sizeof(JSValue));
         G_EMIT(MIR_MOV, G_REG(t2), el);
         G_EMIT(MIR_MOV, G_REG(g->t6), G_SLOT(level - 1));
@@ -2545,6 +2607,32 @@ static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *
         G_EMIT(MIR_MOV, G_REG(g->t4), G_SLOT(level - 2));
         G_EMIT(MIR_MOV, MIR_new_mem_op(g->c, MIR_T_I64, 0, g->t5, g->t4, sizeof(JSValue)), G_REG(g->t6));
         jit_call_free(g, t2);
+        jit_free_slot(g, t1, level - 3);
+        G_EMIT(MIR_JMP, G_LAB(out));
+        /* typed arrays, for a number value (Uint8ClampedArray rounds: the helper) */
+        MIR_append_insn(g->c, g->func, typed);
+        jit_typed_probe(g, t2, miss, u8, miss, i32, f32, f64);
+        MIR_append_insn(g->c, g->func, u8);
+        G_EMIT(MIR_MOV, G_REG(g->t6), G_SLOT(level - 1));
+        jit_to_int32(g, level - 1, g->t6, miss);
+        G_EMIT(MIR_MOV, MIR_new_mem_op(g->c, MIR_T_U8, 0, g->t5, t2, 1), G_REG(g->t6));
+        G_EMIT(MIR_JMP, G_LAB(put));
+        MIR_append_insn(g->c, g->func, i32);
+        G_EMIT(MIR_MOV, G_REG(g->t6), G_SLOT(level - 1));
+        jit_to_int32(g, level - 1, g->t6, miss);
+        G_EMIT(MIR_MOV, MIR_new_mem_op(g->c, MIR_T_U32, 0, g->t5, t2, 4), G_REG(g->t6));
+        G_EMIT(MIR_JMP, G_LAB(put));
+        MIR_append_insn(g->c, g->func, f32);
+        G_EMIT(MIR_MOV, G_REG(g->t6), G_SLOT(level - 1));
+        jit_load_number(g, level - 1, g->t6, g->d1, miss);
+        G_EMIT(MIR_D2F, G_REG(g->f1), G_REG(g->d1));
+        G_EMIT(MIR_FMOV, MIR_new_mem_op(g->c, MIR_T_F, 0, g->t5, t2, 4), G_REG(g->f1));
+        G_EMIT(MIR_JMP, G_LAB(put));
+        MIR_append_insn(g->c, g->func, f64);
+        G_EMIT(MIR_MOV, G_REG(g->t6), G_SLOT(level - 1));
+        jit_load_number(g, level - 1, g->t6, g->d1, miss);
+        G_EMIT(MIR_DMOV, MIR_new_mem_op(g->c, MIR_T_D, 0, g->t5, t2, 8), G_REG(g->d1));
+        MIR_append_insn(g->c, g->func, put);
         jit_free_slot(g, t1, level - 3);
         G_EMIT(MIR_JMP, G_LAB(out));
         MIR_append_insn(g->c, g->func, miss);
@@ -2872,6 +2960,7 @@ static JSJitCode *js_jit_compile(JSContext *ctx, JSFunctionBytecode *b)
     g->t4 = MIR_new_func_reg(g->c, g->func->u.func, MIR_T_I64, "t4");
     g->t5 = MIR_new_func_reg(g->c, g->func->u.func, MIR_T_I64, "t5");
     g->t6 = MIR_new_func_reg(g->c, g->func->u.func, MIR_T_I64, "t6");
+    g->f1 = MIR_new_func_reg(g->c, g->func->u.func, MIR_T_F, "f1");
     g->d1 = MIR_new_func_reg(g->c, g->func->u.func, MIR_T_D, "d1");
     g->d2 = MIR_new_func_reg(g->c, g->func->u.func, MIR_T_D, "d2");
     g->stack_size = b->stack_size;
