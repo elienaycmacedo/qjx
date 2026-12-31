@@ -40,6 +40,11 @@
 #undef free
 #undef realloc
 #include <setjmp.h>
+#if defined(_WIN32)
+#include <windows.h>
+#elif !(defined(__APPLE__) && defined(__aarch64__))
+#include <sys/mman.h>
+#endif
 #include "mir.h"
 #include "mir-gen.h"
 #pragma pop_macro("realloc")
@@ -73,6 +78,68 @@ static int js_jit_debug; /* TUXPO_JIT_DEBUG: a line on stderr for each compile *
 static uint32_t js_jit_exits[256]; /* with TUXPO_JIT_DEBUG: where the machine code hands over, by opcode */
 
 static void js_jit_find_htmldda(void);
+
+/* ---- the memory of the machine code: never writable and executable at once (W^X) ----
+
+   MIR writes code only between a protect to PROT_WRITE_EXEC and one back to
+   PROT_READ_EXEC (_MIR_set_code). Its own allocator makes the pages writable and
+   executable for that time; this one makes them only readable and writable, then
+   only readable and executable. A runtime runs on one thread, and while MIR writes
+   no machine code of that runtime runs: code that called into the compiler waits
+   in C until the pages are executable again. On Apple's ARM processors MIR's own
+   allocator already switches each thread between writing and running (MAP_JIT). */
+#if defined(__APPLE__) && defined(__aarch64__)
+static MIR_code_alloc_t js_jit_code_alloc(void)
+{
+    return NULL;
+}
+#else
+#if defined(_WIN32)
+static void *js_jit_mem_map(size_t len, void *opaque)
+{
+    return VirtualAlloc(NULL, len, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+}
+
+static int js_jit_mem_unmap(void *addr, size_t len, void *opaque)
+{
+    return VirtualFree(addr, 0, MEM_RELEASE) ? 0 : -1;
+}
+
+static int js_jit_mem_protect(void *addr, size_t len, MIR_mem_protect_t prot, void *opaque)
+{
+    DWORD old;
+    return VirtualProtect(addr, len, prot == PROT_WRITE_EXEC ? PAGE_READWRITE : PAGE_EXECUTE_READ, &old) ? 0 : -1;
+}
+#else
+static void *js_jit_mem_map(size_t len, void *opaque)
+{
+    void *p = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return p == (void *)-1 ? NULL : p;
+}
+
+static int js_jit_mem_unmap(void *addr, size_t len, void *opaque)
+{
+    return munmap(addr, len);
+}
+
+static int js_jit_mem_protect(void *addr, size_t len, MIR_mem_protect_t prot, void *opaque)
+{
+    return mprotect(addr, len, prot == PROT_WRITE_EXEC ? PROT_READ | PROT_WRITE : PROT_READ | PROT_EXEC);
+}
+#endif
+
+static struct MIR_code_alloc js_jit_code_alloc_wx = {
+    .mem_map = js_jit_mem_map,
+    .mem_unmap = js_jit_mem_unmap,
+    .mem_protect = js_jit_mem_protect,
+    .user_data = NULL,
+};
+
+static MIR_code_alloc_t js_jit_code_alloc(void)
+{
+    return &js_jit_code_alloc_wx;
+}
+#endif
 static int js_jit_free_inline = 1; /* TUXPO_JIT_FREE=call frees through a call, to compare */
 
 static void js_jit_count_exit(const uint8_t *pc)
@@ -676,7 +743,7 @@ static JSJitState *js_jit_state(JSRuntime *rt)
         js_free_rt(rt, j);
         return NULL;
     }
-    j->mir = MIR_init();
+    j->mir = MIR_init2(NULL, js_jit_code_alloc());
     MIR_set_error_func(j->mir, js_jit_error);
     MIR_gen_init(j->mir);
     js_jit_find_htmldda();

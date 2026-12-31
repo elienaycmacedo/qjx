@@ -215,8 +215,24 @@ fn staticObjects(b: *std.Build, target: std.Build.ResolvedTarget, host: std.Buil
 
     var objects: std.ArrayList(*std.Build.Step.Compile) = .empty;
     for (core) |file| {
-        const extra: []const []const u8 = if (std.mem.endsWith(u8, file, "tuxpo.c")) &rename else &.{};
-        objects.append(b.graph.arena, object(b, target, file, std.mem.concat(b.graph.arena, []const u8, &.{ engine_flags, extra }) catch @panic("OOM"), version, true)) catch @panic("OOM");
+        const is_engine = std.mem.endsWith(u8, file, "tuxpo.c");
+        const extra: []const []const u8 = if (is_engine) &rename else &.{};
+        const obj = object(b, target, file, std.mem.concat(b.graph.arena, []const u8, &.{ engine_flags, extra }) catch @panic("OOM"), version, true);
+        if (is_engine and jit_fetch != null) {
+            // -Djit=true: the engine with the JIT, and MIR as two more objects
+            obj.root_module.addIncludePath(b.path("output/tmp/mir"));
+            obj.root_module.addCMacro("TUXPO_JIT", "1");
+            waitJit(obj);
+        }
+        objects.append(b.graph.arena, obj) catch @panic("OOM");
+    }
+    if (jit_fetch != null) {
+        for ([_][]const u8{ "mir.c", "mir-gen.c" }) |file| {
+            const obj = object(b, target, b.fmt("output/tmp/mir/{s}", .{file}), engine_flags, version, false);
+            obj.root_module.addIncludePath(b.path("output/tmp/mir"));
+            waitJit(obj);
+            objects.append(b.graph.arena, obj) catch @panic("OOM");
+        }
     }
     if (windows) {
         objects.append(b.graph.arena, object(b, target, "source/export/qts_shim.c", engine_flags, version, true)) catch @panic("OOM");
