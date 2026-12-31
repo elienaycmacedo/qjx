@@ -830,6 +830,7 @@ typedef struct JSJitGen {
     MIR_label_t *labels; /* one per instruction that a path reaches */
     MIR_reg_t *s; /* the stack slots, kept in registers between calls of C */
     int stack_size;
+    int pos; /* the instruction being translated */
 } JSJitGen;
 
 #define G_REG(r) MIR_new_reg_op(g->c, r)
@@ -963,8 +964,24 @@ static void jit_helper(JSJitGen *g, int h, int level, int pc_after, int nextra, 
     G_EMIT(MIR_MOV, MIR_new_mem_op(g->c, MIR_T_U8, offsetof(JSInterpFrame, throwing), g->f, 0, 1), G_INT(1));
     MIR_append_insn(g->c, g->func, MIR_new_ret_insn(g->c, 1, G_UINT((uintptr_t)(g->b->byte_code_buf + pc_after))));
     MIR_append_insn(g->c, g->func, ok);
-    /* the helper wrote at most two slots above the level it was given */
-    jit_sync_in(g, level + 2);
+    /* the helper wrote where its instruction pops and pushes: from the deepest
+       slot that the instruction pops to the first above the level it was given */
+    {
+        const uint8_t *ip = g->b->byte_code_buf + g->pos;
+        const JSOpCode *oi = &short_opcode_info(*ip);
+        int k, lo, n_pop = oi->n_pop, hi = level + 1;
+        if (oi->fmt == OP_FMT_npop || oi->fmt == OP_FMT_npop_u16)
+            n_pop += get_u16(ip + 1);
+        else if (oi->fmt == OP_FMT_npopx)
+            n_pop += *ip - OP_call0;
+        lo = level - n_pop;
+        if (lo < 0)
+            lo = 0;
+        if (hi > g->stack_size)
+            hi = g->stack_size;
+        for (k = lo; k < hi; k++)
+            G_EMIT(MIR_MOV, G_SLOT(k), G_MSLOT(k));
+    }
 }
 
 
@@ -1221,15 +1238,19 @@ static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *
 {
     const uint8_t *p = g->b->byte_code_buf + pos;
     int op = p[0], level = lv[pos], idx, kind, var;
-    MIR_label_t bail = MIR_new_label(g->c), done = MIR_new_label(g->c);
+    MIR_label_t bail = MIR_new_label(g->c);
+    int bail_used = 0;
     /* the slow path of an operator: its C function, then the next instruction */
     MIR_label_t slow = MIR_new_label(g->c);
     int use_slow = 0;
     MIR_reg_t t1 = g->t1, t2 = g->t2;
     int next = pos + size;
 
+    g->pos = pos;
+
     /* the bailout of this instruction, after its code */
-#define BAIL_HERE() G_EMIT(MIR_JMP, G_LAB(bail))
+#define BAIL_LAB() (bail_used = 1, G_LAB(bail))
+#define BAIL_HERE() G_EMIT(MIR_JMP, BAIL_LAB())
     var = jit_var_op(p, &idx, &kind);
     if (var) {
         MIR_op_t slot = var == 1 ? G_VAR(idx) : G_ARG(idx);
@@ -1401,7 +1422,7 @@ static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *
         G_EMIT(MIR_MOV, G_REG(t1), G_MEM(g->f, offsetof(JSInterpFrame, this_obj)));
         if (!g->b->is_strict_mode) {
             G_EMIT(MIR_URSH, G_REG(g->t3), G_REG(t1), G_INT(48));
-            G_EMIT(MIR_BNE, G_LAB(bail), G_REG(g->t3), G_INT((uint16_t)JS_TAG_OBJECT));
+            G_EMIT(MIR_BNE, BAIL_LAB(), G_REG(g->t3), G_INT((uint16_t)JS_TAG_OBJECT));
         }
         G_EMIT(MIR_MOV, G_SLOT(level), G_REG(t1));
         jit_call_dup(g, t1);
@@ -1414,14 +1435,14 @@ static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *
     case OP_get_loc_check:
         /* an uninitialized let throws: the interpreter does that */
         G_EMIT(MIR_MOV, G_REG(t1), G_VAR(get_u16(p + 1)));
-        G_EMIT(MIR_BEQ, G_LAB(bail), G_REG(t1), G_UINT(JS_UNINITIALIZED));
+        G_EMIT(MIR_BEQ, BAIL_LAB(), G_REG(t1), G_UINT(JS_UNINITIALIZED));
         G_EMIT(MIR_MOV, G_SLOT(level), G_REG(t1));
         jit_call_dup(g, t1);
         break;
     case OP_put_loc_check:
     case OP_put_loc_check_init:
         G_EMIT(MIR_MOV, G_REG(t2), G_VAR(get_u16(p + 1)));
-        G_EMIT(op == OP_put_loc_check ? MIR_BEQ : MIR_BNE, G_LAB(bail), G_REG(t2), G_UINT(JS_UNINITIALIZED));
+        G_EMIT(op == OP_put_loc_check ? MIR_BEQ : MIR_BNE, BAIL_LAB(), G_REG(t2), G_UINT(JS_UNINITIALIZED));
         G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(level - 1));
         G_EMIT(MIR_MOV, G_VAR(get_u16(p + 1)), G_REG(t1));
         jit_call_free(g, t2);
@@ -1430,11 +1451,11 @@ static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *
     case OP_post_dec:
         G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(level - 1));
         G_EMIT(MIR_URSH, G_REG(g->t3), G_REG(t1), G_INT(32));
-        G_EMIT(MIR_BNE, G_LAB(bail), G_REG(g->t3), G_INT(0));
+        G_EMIT(MIR_BNE, BAIL_LAB(), G_REG(g->t3), G_INT(0));
         G_EMIT(MIR_EXT32, G_REG(t1), G_REG(t1));
         G_EMIT(MIR_ADD, G_REG(t1), G_REG(t1), G_INT(op == OP_post_inc ? 1 : -1));
         G_EMIT(MIR_EXT32, G_REG(t2), G_REG(t1));
-        G_EMIT(MIR_BNE, G_LAB(bail), G_REG(t1), G_REG(t2));
+        G_EMIT(MIR_BNE, BAIL_LAB(), G_REG(t1), G_REG(t2));
         G_EMIT(MIR_UEXT32, G_REG(t1), G_REG(t1));
         G_EMIT(MIR_MOV, G_SLOT(level), G_REG(t1));
         break;
@@ -1474,11 +1495,11 @@ static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *
         /* an integer that does not overflow */
         G_EMIT(MIR_MOV, G_REG(t1), G_VAR(p[1]));
         G_EMIT(MIR_URSH, G_REG(g->t3), G_REG(t1), G_INT(32));
-        G_EMIT(MIR_BNE, G_LAB(bail), G_REG(g->t3), G_INT(0));
+        G_EMIT(MIR_BNE, BAIL_LAB(), G_REG(g->t3), G_INT(0));
         G_EMIT(MIR_EXT32, G_REG(t1), G_REG(t1));
         G_EMIT(MIR_ADD, G_REG(t1), G_REG(t1), G_INT(op == OP_inc_loc ? 1 : -1));
         G_EMIT(MIR_EXT32, G_REG(t2), G_REG(t1));
-        G_EMIT(MIR_BNE, G_LAB(bail), G_REG(t1), G_REG(t2));
+        G_EMIT(MIR_BNE, BAIL_LAB(), G_REG(t1), G_REG(t2));
         G_EMIT(MIR_UEXT32, G_REG(t1), G_REG(t1));
         G_EMIT(MIR_MOV, G_VAR(p[1]), G_REG(t1));
         break;
@@ -1498,12 +1519,13 @@ static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *
     case OP_add_loc:
         G_EMIT(MIR_MOV, G_REG(t1), G_VAR(p[1]));
         G_EMIT(MIR_MOV, G_REG(t2), G_SLOT(level - 1));
+        bail_used = 1;
         jit_need_ints(g, t1, t2, bail);
         G_EMIT(MIR_EXT32, G_REG(t1), G_REG(t1));
         G_EMIT(MIR_EXT32, G_REG(t2), G_REG(t2));
         G_EMIT(MIR_ADD, G_REG(t1), G_REG(t1), G_REG(t2));
         G_EMIT(MIR_EXT32, G_REG(t2), G_REG(t1));
-        G_EMIT(MIR_BNE, G_LAB(bail), G_REG(t1), G_REG(t2));
+        G_EMIT(MIR_BNE, BAIL_LAB(), G_REG(t1), G_REG(t2));
         G_EMIT(MIR_UEXT32, G_REG(t1), G_REG(t1));
         G_EMIT(MIR_MOV, G_VAR(p[1]), G_REG(t1));
         break;
@@ -1724,10 +1746,12 @@ static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *
             jit_bail(g, next, level);
     }
     /* the fast path did not fit: the interpreter runs this instruction */
-    MIR_append_insn(g->c, g->func, bail);
-    jit_bail(g, pos, level);
-    MIR_append_insn(g->c, g->func, done);
+    if (bail_used) {
+        MIR_append_insn(g->c, g->func, bail);
+        jit_bail(g, pos, level);
+    }
 #undef BAIL_HERE
+#undef BAIL_LAB
 }
 
 /* whether the translator can run this function at all */
@@ -1914,11 +1938,10 @@ static JSJitCode *js_jit_compile(JSContext *ctx, JSFunctionBytecode *b)
         poll_bail[0] = MIR_new_label(g->c);
         poll_target = -1;
         jit_insn(g, lv, pos, short_opcode_info(bc[pos]).size, poll_bail, &poll_target);
-        MIR_append_insn(g->c, g->func, poll_bail[0]);
-        if (poll_target >= 0)
+        if (poll_target >= 0) {
+            MIR_append_insn(g->c, g->func, poll_bail[0]);
             jit_bail(g, poll_target, lv[poll_target]);
-        else
-            jit_bail(g, pos, lv[pos]);
+        }
     }
     (void)n_poll; (void)poll_targets; (void)entry_labels;
 
@@ -1980,7 +2003,7 @@ static JSJitCode *js_jit_get(JSContext *ctx, JSFunctionBytecode *b)
     c = js_jit_compile(ctx, b);
     b->jit = c ? (void *)c : (void *)1;
     if (js_jit_debug)
-        fprintf(stderr, "jit: %s line=%d len=%d %s %s\n", JS_AtomGetStr(ctx, (char[64]){0}, 64, b->func_name), b->line_num, b->byte_code_len,
+        fprintf(stderr, "jit: %s line=%d len=%d at=%p %s %s\n", JS_AtomGetStr(ctx, (char[64]){0}, 64, b->func_name), b->line_num, b->byte_code_len, c ? (void *)c->fn : NULL,
                 c ? "compiled" : "failed", c ? "" : ((JSJitState *)ctx->rt->jit ? ((JSJitState *)ctx->rt->jit)->message : "no state"));
     return c;
 }
