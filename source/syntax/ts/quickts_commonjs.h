@@ -24,7 +24,7 @@
  * In an ES module `require`, `__filename` and `__dirname` are read from
  * import.meta (`require`, `path` and `dir`) when nothing else defines them.
  *
- * Included from core/compiler/literals.c, a part of tuxpo.c.
+ * Included from core/compiler/literals.c, a part of wirch.c.
  */
 
 enum {

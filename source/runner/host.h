@@ -4,10 +4,10 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
-#include "tuxpo.h"
+#include "wirch.h"
 #include "cutils.h"
 #include "quicktemporal.h"
-#ifdef TUXPO_NO_INTL
+#ifdef WIRCH_NO_INTL
 #define core_intrinsics(ctx) JS_AddIntrinsicTemporal(ctx, NULL)
 #else
 #include "quickintl.h"

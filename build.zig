@@ -1,7 +1,7 @@
-//! Tuxpo: the engine, its executables and its test suites, built only with Zig (0.17.1).
+//! Wirch: the engine, its executables and its test suites, built only with Zig (0.17.1).
 //! build.bat and build.sh run this with the right Zig; `zig build` works as well.
 //!
-//!   zig build                  qjts (without Intl), qjtx and tuxpo (with Intl), into output/bin/
+//!   zig build                  qjts (without Intl), qjtx and wirch (with Intl), into output/bin/
 //!   zig build qjts             qjts alone, which needs no ICU
 //!   zig build static           the engine as objects, to link into other programs, into output/lib/
 //!   zig build qjsc             qjsc, quickjs-ng's compiler of JavaScript to bytecode or C
@@ -15,7 +15,7 @@
 //! (source/runner/fetch.zig): ICU 79.1, test262 and the TypeScript tests, at the versions below.
 //! -Dicu=PATH uses the icu/source folder of ICU 79.1 at PATH instead of downloading ICU.
 //! -Djit=true builds the JIT in (source/engine/core/vm/jit.c), with MIR downloaded to output/tmp/;
-//! it is still off at run time until TUXPO_JIT=1 is set (TUXPO_JIT=all compiles every function).
+//! it is still off at run time until WIRCH_JIT=1 is set (WIRCH_JIT=all compiles every function).
 const std = @import("std");
 
 const icu_url = "https://github.com/unicode-org/icu/releases/download/release-79.1/icu4c-79.1-sources.tgz";
@@ -28,7 +28,7 @@ const mir_url = "https://github.com/vnmakarov/mir";
 const mir_commit = "ed184d2b76211f07093ba4e43712a0eadab7c4a9"; // MIR 1.1.1, as tested in _studio
 const typescript_paths = [_][]const u8{ "tsc/testdata/tests/cases/compiler", "tsc/testdata/tests/cases/conformance", "tsc/testdata/baselines/reference/compiler", "tsc/testdata/baselines/reference/conformance" };
 
-const core = [_][]const u8{ "source/engine/tuxpo.c", "source/engine/libregexp.c", "source/engine/libunicode.c", "source/engine/dtoa.c" };
+const core = [_][]const u8{ "source/engine/wirch.c", "source/engine/libregexp.c", "source/engine/libunicode.c", "source/engine/dtoa.c" };
 const engine = core ++ [_][]const u8{"source/chrono/quicktemporal.c"};
 const runner_files = [_][]const u8{ "source/runner/qjs.c", "source/runner/libc.c", "source/runner/test262.c" };
 const folders = [_][]const u8{ "source/engine", "source/syntax/ts", "source/chrono", "source/locale", "source/runner" };
@@ -52,7 +52,7 @@ pub fn build(b: *std.Build) void {
     const windows = target.result.os.tag == .windows;
     const flags: []const []const u8 = if (windows) &c_windows else &c_posix;
     const version = b.fmt("\"{s}\"", .{std.mem.trim(u8, @embedFile("VERSION"), " \r\n")});
-    const jit_option = b.option(bool, "jit", "Build the JIT in, with MIR (off at run time until TUXPO_JIT=1)") orelse false;
+    const jit_option = b.option(bool, "jit", "Build the JIT in, with MIR (off at run time until WIRCH_JIT=1)") orelse false;
 
     // The tools that run on this machine during the build.
     const host_windows = b.graph.host.result.os.tag == .windows;
@@ -73,7 +73,7 @@ pub fn build(b: *std.Build) void {
     const bytecode = b.addExecutable(.{ .name = "bytecode", .root_module = tool });
     bytecode.stack_size = 8 << 20;
     const embedded = b.addWriteFiles();
-    for ([_][2][]const u8{ .{ "repl", "<repl>" }, .{ "base", "tuxpo:base" }, .{ "console", "tuxpo:console" }, .{ "inspect", "tuxpo:inspect" } }) |s| {
+    for ([_][2][]const u8{ .{ "repl", "<repl>" }, .{ "base", "wirch:base" }, .{ "console", "wirch:console" }, .{ "inspect", "wirch:inspect" } }) |s| {
         const run = b.addRunArtifact(bytecode);
         run.addFileArg(b.path(b.fmt("source/runner/{s}.js", .{s[0]})));
         run.addArg(s[1]);
@@ -81,19 +81,19 @@ pub fn build(b: *std.Build) void {
         _ = embedded.addCopyFile(run.addOutputFileArg(name), name);
     }
 
-    // qjts: the engine without Intl. qjtx and tuxpo: with Intl; tuxpo is qjtx under its own name
-    // for now, and gets the platform tools (fusion, the Tuxpo language, the agent harness) later.
+    // qjts: the engine without Intl. qjtx and wirch: with Intl; wirch is qjtx under its own name
+    // for now, and gets the platform tools (fusion, the Wirch language, the agent harness) later.
     const qjts = program(b, "qjts", target, flags, version, embedded.getDirectory());
-    qjts.root_module.addCMacro("TUXPO_NO_INTL", "1");
+    qjts.root_module.addCMacro("WIRCH_NO_INTL", "1");
     const qjtx = program(b, "qjtx", target, flags, version, embedded.getDirectory());
-    const tuxpo = program(b, "tuxpo", target, flags, version, embedded.getDirectory());
-    tuxpo.root_module.addCMacro("TUXPO_PROG_NAME", "\"tuxpo\"");
+    const wirch = program(b, "wirch", target, flags, version, embedded.getDirectory());
+    wirch.root_module.addCMacro("WIRCH_PROG_NAME", "\"wirch\"");
     const lib = intl(b, target, icu);
-    for ([_]*std.Build.Step.Compile{ qjtx, tuxpo }) |exe| withIntl(b, exe, flags, icu, lib);
+    for ([_]*std.Build.Step.Compile{ qjtx, wirch }) |exe| withIntl(b, exe, flags, icu, lib);
 
     const out = b.addUpdateSourceFiles();
     b.getInstallStep().dependOn(&out.step);
-    for ([_]*std.Build.Step.Compile{ qjts, qjtx, tuxpo }) |exe| put(b, out, exe);
+    for ([_]*std.Build.Step.Compile{ qjts, qjtx, wirch }) |exe| put(b, out, exe);
     const qjts_step = b.step("qjts", "Build qjts alone into output/bin/");
     const qjts_out = b.addUpdateSourceFiles();
     qjts_step.dependOn(&qjts_out.step);
@@ -126,14 +126,14 @@ pub fn build(b: *std.Build) void {
     // as quickjs-ng's own tests expect; run-test262 has Intl and Temporal, as qjtx has, so that
     // test262 runs whole.
     const tools_out = b.addUpdateSourceFiles();
-    // api-test runs with the 48-bit pointer check of tuxpo.h on, in the engine and in the test.
+    // api-test runs with the 48-bit pointer check of wirch.h on, in the engine and in the test.
     const api_test = helper(b, "api-test", "suites/engine/api-test.c", host, host_flags, version);
     api_test.root_module.addCMacro("JS_CHECK_PTR48", "1");
     put(b, tools_out, api_test);
     put(b, tools_out, helper(b, "run-test262-core", "suites/test262/run-test262.c", host, host_flags, version));
     const t262 = helper(b, "run-test262", "suites/test262/run-test262.c", host, host_flags, version);
     t262.root_module.addCSourceFiles(.{ .files = &[_][]const u8{"source/chrono/quicktemporal.c"}, .flags = host_flags });
-    t262.root_module.addCMacro("TUXPO_TEST262_INTL", "1");
+    t262.root_module.addCMacro("WIRCH_TEST262_INTL", "1");
     withIntl(b, t262, host_flags, icu, if (host.result.os.tag == target.result.os.tag and host.result.abi == target.result.abi and host.result.cpu.arch == target.result.cpu.arch) lib else intl(b, host, icu));
     put(b, tools_out, t262);
     put(b, tools_out, embed);
@@ -183,11 +183,11 @@ fn driver(b: *std.Build, built: *std.Build.Step.UpdateSourceFiles, steps: []cons
     return run;
 }
 
-/// `zig build static`: the engine (tuxpo.c, libregexp.c, libunicode.c, dtoa.c) as
-/// objects in output/lib/, with tuxpo.h, for a program written in any language
+/// `zig build static`: the engine (wirch.c, libregexp.c, libunicode.c, dtoa.c) as
+/// objects in output/lib/, with wirch.h, for a program written in any language
 /// to link. The host program supplies lre_realloc, lre_check_stack_overflow,
-/// lre_check_timeout and lre_hash_key to libregexp.c: tuxpo.c names its own
-/// tuxpo_lre_* here, so that the host can wrap them.
+/// lre_check_timeout and lre_hash_key to libregexp.c: wirch.c names its own
+/// wirch_lre_* here, so that the host can wrap them.
 ///
 /// On Windows the objects need no C library to be linked: they name no default
 /// library, the Win32 calls go through the thunks of qts_rt.c, and qts_shim.c and
@@ -204,9 +204,9 @@ fn staticObjects(b: *std.Build, target: std.Build.ResolvedTarget, host: std.Buil
     }
     const ext = if (windows) ".obj" else ".o";
     const out = b.addUpdateSourceFiles();
-    out.addCopyFileToSource(b.path("source/engine/tuxpo.h"), "output/lib/tuxpo.h");
+    out.addCopyFileToSource(b.path("source/engine/wirch.h"), "output/lib/wirch.h");
 
-    const rename = [_][]const u8{ "-Dlre_realloc=tuxpo_lre_realloc", "-Dlre_check_stack_overflow=tuxpo_lre_check_stack_overflow", "-Dlre_check_timeout=tuxpo_lre_check_timeout", "-Dlre_hash_key=tuxpo_lre_hash_key" };
+    const rename = [_][]const u8{ "-Dlre_realloc=wirch_lre_realloc", "-Dlre_check_stack_overflow=wirch_lre_check_stack_overflow", "-Dlre_check_timeout=wirch_lre_check_timeout", "-Dlre_hash_key=wirch_lre_hash_key" };
     const engine_flags: []const []const u8 = if (windows)
         &(c_windows ++ [_][]const u8{ "-fms-omit-default-lib", "-include", "source/export/qts_static.h" })
     else
@@ -215,13 +215,13 @@ fn staticObjects(b: *std.Build, target: std.Build.ResolvedTarget, host: std.Buil
 
     var objects: std.ArrayList(*std.Build.Step.Compile) = .empty;
     for (core) |file| {
-        const is_engine = std.mem.endsWith(u8, file, "tuxpo.c");
+        const is_engine = std.mem.endsWith(u8, file, "wirch.c");
         const extra: []const []const u8 = if (is_engine) &rename else &.{};
         const obj = object(b, target, file, std.mem.concat(b.graph.arena, []const u8, &.{ engine_flags, extra }) catch @panic("OOM"), version, true);
         if (is_engine and jit_fetch != null) {
             // -Djit=true: the engine with the JIT, and MIR as two more objects
             obj.root_module.addIncludePath(b.path("output/tmp/mir"));
-            obj.root_module.addCMacro("TUXPO_JIT", "1");
+            obj.root_module.addCMacro("WIRCH_JIT", "1");
             waitJit(obj);
         }
         objects.append(b.graph.arena, obj) catch @panic("OOM");
@@ -287,12 +287,12 @@ fn object(b: *std.Build, target: std.Build.ResolvedTarget, file: []const u8, fla
     return b.addObject(.{ .name = name, .root_module = m });
 }
 
-/// The JIT for -Djit=true: MIR's sources beside the engine, and TUXPO_JIT for tuxpo.c.
+/// The JIT for -Djit=true: MIR's sources beside the engine, and WIRCH_JIT for wirch.c.
 fn withJit(b: *std.Build, m: *std.Build.Module, flags: []const []const u8) void {
     if (jit_fetch == null) return;
     m.addCSourceFiles(.{ .root = b.path("output/tmp/mir"), .files = &.{ "mir.c", "mir-gen.c" }, .flags = flags });
     m.addIncludePath(b.path("output/tmp/mir"));
-    m.addCMacro("TUXPO_JIT", "1");
+    m.addCMacro("WIRCH_JIT", "1");
 }
 
 /// The compile of an executable that has the JIT waits for MIR's download.
@@ -310,7 +310,7 @@ fn put(b: *std.Build, out: *std.Build.Step.UpdateSourceFiles, exe: *std.Build.St
     out.addCopyFileToSource(exe.getEmittedBin(), b.fmt("output/bin/{s}{s}", .{ exe.name, ext }));
 }
 
-/// A program of the engine with quickjs-libc, without the Tuxpo command line.
+/// A program of the engine with quickjs-libc, without the Wirch command line.
 fn helper(b: *std.Build, name: []const u8, file: []const u8, target: std.Build.ResolvedTarget, flags: []const []const u8, version: []const u8) *std.Build.Step.Compile {
     const m = module(b, target);
     m.addCSourceFiles(.{ .files = &core ++ [_][]const u8{ "source/engine/quickjs-libc.c", file }, .flags = flags });

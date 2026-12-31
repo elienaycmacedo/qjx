@@ -1,4 +1,4 @@
-/* Part of tuxpo.c (MIT license, see tuxpo.c): compiles only inside tuxpo.c, which
+/* Part of wirch.c (MIT license, see wirch.c): compiles only inside wirch.c, which
  * includes its parts in order as one compilation unit. */
 /* WARNING: obj is freed */
 JSValue JS_Throw(JSContext *ctx, JSValue obj)
@@ -308,7 +308,7 @@ static bool js_is_hidden_frame(JSContext *ctx, JSStackFrame *sf)
     JSAtom file;
 
     if (!hide || !*hide)
-        hide = "tuxpo:";
+        hide = "wirch:";
     while (sf && !js_class_has_bytecode(JS_VALUE_GET_OBJ(sf->cur_func)->class_id))
         sf = sf->prev_frame;
     if (!sf)

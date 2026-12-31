@@ -23,7 +23,7 @@
  *  - what addInitializer() registered runs at the start of the function that
  *    initializes the fields, or after its field.
  *
- * Included from core/compiler/literals.c, a part of tuxpo.c.
+ * Included from core/compiler/literals.c, a part of wirch.c.
  */
 
 /* What js_parse_class() keeps while it parses the body of one class */

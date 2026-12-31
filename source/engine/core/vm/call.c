@@ -1,4 +1,4 @@
-/* Part of tuxpo.c (MIT license, see tuxpo.c): compiles only inside tuxpo.c, which
+/* Part of wirch.c (MIT license, see wirch.c): compiles only inside wirch.c, which
  * includes its parts in order as one compilation unit. */
 JSValue JS_Call(JSContext *ctx, JSValueConst func_obj, JSValueConst this_obj,
                 int argc, JSValueConst *argv)
@@ -274,7 +274,7 @@ static JSValue JS_CallConstructorInternal(JSContext *ctx,
         }
         if (JS_IsException(obj))
             return JS_EXCEPTION;
-#ifdef TUXPO_JIT
+#ifdef WIRCH_JIT
         /* a constructor with machine code: straight into it */
         if ((uintptr_t)b->jit > 1 && !(flags & JS_CALL_FLAG_COPY_ARGV)) {
             ret = js_jit_call_direct2(ctx, func_obj, obj, new_target, argc, argv, false, flags);

@@ -1,4 +1,4 @@
-/* Part of tuxpo.c (MIT license, see tuxpo.c): compiles only inside tuxpo.c, which
+/* Part of wirch.c (MIT license, see wirch.c): compiles only inside wirch.c, which
  * includes its parts in order as one compilation unit. */
 static int64_t math_mod(int64_t a, int64_t b) {
     /* return positive modulo */

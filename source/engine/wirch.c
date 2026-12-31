@@ -27,7 +27,7 @@
 
 /*
  * The engine is one compilation unit, kept as parts in core/ so each can be read and
- * changed on its own: tuxpo.c includes them in order, and building tuxpo.c is the same
+ * changed on its own: wirch.c includes them in order, and building wirch.c is the same
  * as building the file they were cut from. Every static function stays static and the
  * compiler sees the same code, so nothing changes in speed. A part does not compile on
  * its own, and new code goes into the part where it belongs, in the order it needs.
@@ -68,7 +68,7 @@
 #include "core/vm/interpreter.c"
 #include "core/vm/call.c"
 #include "core/vm/async.c"
-#ifdef TUXPO_JIT
+#ifdef WIRCH_JIT
 #include "core/vm/jit.c"
 #endif
 #include "core/compiler/lexer.c"

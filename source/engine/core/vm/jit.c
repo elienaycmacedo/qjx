@@ -1,5 +1,5 @@
-/* Part of tuxpo.c (MIT license, see tuxpo.c): compiles only inside tuxpo.c, which
- * includes its parts in order as one compilation unit. Built only with TUXPO_JIT
+/* Part of wirch.c (MIT license, see wirch.c): compiles only inside wirch.c, which
+ * includes its parts in order as one compilation unit. Built only with WIRCH_JIT
  * (zig build -Djit=true).
  *
  * The JIT: hot functions of bytecode become machine code through MIR
@@ -26,8 +26,8 @@
  * counter and bail out when it runs out, so that the interpreter polls the
  * interrupt handler as before and then enters the machine code again.
  *
- * It is off by default, at run time too: TUXPO_JIT=1 in the environment turns
- * it on (TUXPO_JIT=all compiles every function at its first call, for the test
+ * It is off by default, at run time too: WIRCH_JIT=1 in the environment turns
+ * it on (WIRCH_JIT=all compiles every function at its first call, for the test
  * suites). The code is written with MIR's own allocator, which never leaves a
  * page writable and executable at once where the system enforces that.
  */
@@ -54,7 +54,7 @@
 #pragma pop_macro("free")
 #pragma pop_macro("malloc")
 
-/* calls before a function is compiled, unless TUXPO_JIT=all */
+/* calls before a function is compiled, unless WIRCH_JIT=all */
 #define JS_JIT_CALLS 32
 
 /* functions compiled into one MIR context, which MIR frees only as a whole: a
@@ -106,9 +106,9 @@ typedef struct JSJitState {
 } JSJitState;
 
 static JSJitState *js_jit_now; /* MIR's error handler gets no context */
-static int js_jit_debug; /* TUXPO_JIT_DEBUG: a line on stderr for each compile */
-static uint32_t js_jit_exits[256]; /* with TUXPO_JIT_DEBUG: where the machine code hands over, by opcode */
-static uint32_t js_jit_generic[256]; /* with TUXPO_JIT_DEBUG: the instructions done by js_jit_op_generic */
+static int js_jit_debug; /* WIRCH_JIT_DEBUG: a line on stderr for each compile */
+static uint32_t js_jit_exits[256]; /* with WIRCH_JIT_DEBUG: where the machine code hands over, by opcode */
+static uint32_t js_jit_generic[256]; /* with WIRCH_JIT_DEBUG: the instructions done by js_jit_op_generic */
 
 static void js_jit_find_htmldda(void);
 static void js_jit_free_arena(JSRuntime *rt, JSJitState *j, JSJitArena *a);
@@ -174,7 +174,7 @@ static MIR_code_alloc_t js_jit_code_alloc(void)
     return &js_jit_code_alloc_wx;
 }
 #endif
-static int js_jit_free_inline = 1; /* TUXPO_JIT_FREE=call frees through a call, to compare */
+static int js_jit_free_inline = 1; /* WIRCH_JIT_FREE=call frees through a call, to compare */
 
 static void js_jit_count_exit(const uint8_t *pc)
 {
@@ -930,10 +930,10 @@ static const struct {
 
 static void js_jit_init(JSRuntime *rt)
 {
-    const char *s = getenv("TUXPO_JIT");
+    const char *s = getenv("WIRCH_JIT");
 
     rt->jit_mode = 0;
-    js_jit_debug = getenv("TUXPO_JIT_DEBUG") != NULL;
+    js_jit_debug = getenv("WIRCH_JIT_DEBUG") != NULL;
     if (s && s[0] && strcmp(s, "0") != 0)
         rt->jit_mode = strcmp(s, "all") == 0 ? 2 : 1;
 }
@@ -969,7 +969,7 @@ static void js_jit_free_rt(JSRuntime *rt)
     js_free_rt(rt, j);
     rt->jit = NULL;
 #if defined(__GLIBC__)
-    if (js_jit_debug && getenv("TUXPO_JIT_MALLINFO")) {
+    if (js_jit_debug && getenv("WIRCH_JIT_MALLINFO")) {
         struct mallinfo2 mi = mallinfo2();
         fprintf(stderr, "jit: heap in use %zu KB\n", mi.uordblks / 1024);
     }
@@ -1063,10 +1063,10 @@ static JSJitState *js_jit_state(JSRuntime *rt)
     if (!j)
         return NULL;
     js_jit_find_htmldda();
-    js_jit_free_inline = !(getenv("TUXPO_JIT_FREE") && !strcmp(getenv("TUXPO_JIT_FREE"), "call"));
-    /* TUXPO_JIT_O sets the level of the first compile (1 by default); a hot
+    js_jit_free_inline = !(getenv("WIRCH_JIT_FREE") && !strcmp(getenv("WIRCH_JIT_FREE"), "call"));
+    /* WIRCH_JIT_O sets the level of the first compile (1 by default); a hot
        function gets level 2 */
-    j->level = getenv("TUXPO_JIT_O") ? atoi(getenv("TUXPO_JIT_O")) : 1;
+    j->level = getenv("WIRCH_JIT_O") ? atoi(getenv("WIRCH_JIT_O")) : 1;
     rt->jit = j;
     return j;
 }
@@ -1079,7 +1079,7 @@ static JSJitArena *js_jit_new_arena(JSRuntime *rt, JSJitState *j)
 
     if (!a)
         return NULL;
-    a->mir = m = MIR_init2(NULL, getenv("TUXPO_JIT_DEFAULT_ALLOC") ? NULL : js_jit_code_alloc());
+    a->mir = m = MIR_init2(NULL, getenv("WIRCH_JIT_DEFAULT_ALLOC") ? NULL : js_jit_code_alloc());
     MIR_set_error_func(m, js_jit_error);
     MIR_gen_init(m);
     MIR_gen_set_optimize_level(m, j->level);
@@ -3447,7 +3447,7 @@ static JSJitCode *js_jit_compile(JSContext *ctx, JSFunctionBytecode *b)
     }
     MIR_finish_func(g->c);
     MIR_finish_module(g->c);
-    if (js_jit_debug && getenv("TUXPO_JIT_DUMP"))
+    if (js_jit_debug && getenv("WIRCH_JIT_DUMP"))
         MIR_output_item(g->c, stderr, g->func);
     MIR_load_module(g->c, DLIST_TAIL(MIR_module_t, *MIR_get_module_list(g->c)));
     code->level = j->next_level > j->level ? j->next_level : j->level;
@@ -3531,10 +3531,10 @@ static JSJitCode *js_jit_get(JSContext *ctx, JSFunctionBytecode *b)
         return NULL;
     }
     if (js_jit_debug) {
-        /* TUXPO_JIT_ONLY=name compiles only the functions of that name, to find the one that loses */
-        /* or TUXPO_JIT_ONLY=#n only the n-th function that comes to be compiled, counting from 0 */
+        /* WIRCH_JIT_ONLY=name compiles only the functions of that name, to find the one that loses */
+        /* or WIRCH_JIT_ONLY=#n only the n-th function that comes to be compiled, counting from 0 */
         static int count;
-        const char *only = getenv("TUXPO_JIT_ONLY");
+        const char *only = getenv("WIRCH_JIT_ONLY");
         char buf[64];
         int n = count++;
         if (only && (only[0] == '#' ? atoi(only + 1) != n
@@ -3559,7 +3559,7 @@ static uint8_t *js_jit_call(JSContext *ctx, JSInterpFrame *f, JSValue *var_buf)
     JSJitCode *c = b->jit;
 
     if (!c) {
-        /* TUXPO_JIT=all compiles a function at its first call, but the code of a
+        /* WIRCH_JIT=all compiles a function at its first call, but the code of a
            script or an eval only when it is hot, at a loop: it runs once */
         if ((ctx->rt->jit_mode == 1 || b->func_name == JS_ATOM__eval_) && ++b->jit_calls < JS_JIT_CALLS)
             return NULL;

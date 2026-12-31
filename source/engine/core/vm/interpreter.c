@@ -1,4 +1,4 @@
-/* Part of tuxpo.c (MIT license, see tuxpo.c): compiles only inside tuxpo.c, which
+/* Part of wirch.c (MIT license, see wirch.c): compiles only inside wirch.c, which
  * includes its parts in order as one compilation unit. */
 #ifdef ENABLE_DUMPS // JS_DUMP_BYTECODE_*
 static void dump_single_byte_code(JSContext *ctx, const uint8_t *pc,
@@ -226,7 +226,7 @@ typedef struct JSInterpFrame {
     JSValue *arg_buf;
     JSVarRef **var_refs;
     bool throwing;
-#ifdef TUXPO_JIT
+#ifdef WIRCH_JIT
     JSValue *jit_sp; /* where the machine code leaves the stack pointer (core/vm/jit.c) */
 #endif
 } JSInterpFrame;
@@ -235,7 +235,7 @@ typedef struct JSInterpFrame {
 typedef JS_OP_FN((*JSOpHandler));
 static JS_OP_FN(js_op_step);
 static const JSOpHandler js_op_table[256];
-#ifdef TUXPO_JIT
+#ifdef WIRCH_JIT
 static uint8_t *js_jit_call(JSContext *ctx, JSInterpFrame *f, JSValue *var_buf);
 static no_inline JSValue js_op_finish(JSContext *ctx, JSValue *sp, JSInterpFrame *f, JSValue ret_val);
 static JS_OP_FN(jsop_jit_osr);
@@ -392,7 +392,7 @@ static JSValue js_call_frame(JSContext *caller_ctx, JSValueConst func_obj,
     fr.throwing = throwing;
     if (throwing)
         return js_op_step(ctx, sp, pc, &fr, var_buf);
-#ifdef TUXPO_JIT
+#ifdef WIRCH_JIT
     if (unlikely(rt->jit_mode) && pc == b->byte_code_buf) {
         uint8_t *jit_pc = js_jit_call(ctx, &fr, var_buf);
         if (jit_pc) {
@@ -550,7 +550,7 @@ static __attribute__((noinline)) JS_OP_FN(jsop_poll)
 {
     if (__js_poll_interrupts(ctx))
         JS_THROW();
-#ifdef TUXPO_JIT
+#ifdef WIRCH_JIT
     if (unlikely(ctx->rt->jit_mode) && f->b->func_kind == JS_FUNC_NORMAL)
         __attribute__((musttail)) return jsop_jit_osr(ctx, sp, pc, f, var_buf);
 #endif

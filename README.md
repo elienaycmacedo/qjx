@@ -1,6 +1,6 @@
-# Tuxpo
+# Wirch
 
-Tuxpo is a JavaScript engine and runtime built on [QuickJS-ng] 0.19.0. It has the
+Wirch is a JavaScript engine and runtime built on [QuickJS-ng] 0.19.0. It has the
 features of ECMAScript 2026 and, from ES2027, Temporal, `using` and the new iterator methods,
 plus Intl, and it runs TypeScript and JSX directly. There is no transpiler, no generated
 source and no source map: the parser erases types as it reads them, turns the few constructs
@@ -29,7 +29,7 @@ R$ 1.234,50
 2026-12-31
 ```
 
-What Tuxpo adds to QuickJS-ng, inside the engine itself:
+What Wirch adds to QuickJS-ng, inside the engine itself:
 
 - **TypeScript and JSX in the parser**, from [quickts](#credits), extended with TC39
   decorators, `accessor` fields, namespaces that declare values, CommonJS and the automatic
@@ -47,7 +47,7 @@ It builds three executables:
 |---|---|
 | `qjts` | the engine, TypeScript, JSX and Temporal (UTC, fixed offsets and the ISO calendar) |
 | `qjtx` | all of `qjts`, plus Intl and the ICU time zones and calendars for Temporal |
-| `tuxpo` | all of `qjtx`, under its own name; the platform tools come to it later |
+| `wirch` | all of `qjtx`, under its own name; the platform tools come to it later |
 
 `qjs` is left to QuickJS and QuickJS-ng, so that they can sit on the same `PATH`.
 
@@ -57,12 +57,12 @@ It builds three executables:
 |---|---|
 | `output/` | what the build makes and downloads, not kept in git: `bin/` the executables, `lib/` the objects of `zig build static`, `log/` the logs of the test runs, `tmp/` the downloads |
 | `sample/` | small programs that use the engine |
-| `source/engine/` | the engine, `tuxpo.c` with `tuxpo.h`, which includes its parts in `core/` in order (`base/`, `object/`, `vm/`, `compiler/`, `builtins/`), and `quickjs-libc` and `qjsc` from QuickJS-ng |
+| `source/engine/` | the engine, `wirch.c` with `wirch.h`, which includes its parts in `core/` in order (`base/`, `object/`, `vm/`, `compiler/`, `builtins/`), and `quickjs-libc` and `qjsc` from QuickJS-ng |
 | `source/syntax/ts/` | quickts: TypeScript and JSX in the parser |
 | `source/locale/` | Intl over ICU |
 | `source/chrono/` | Temporal |
 | `source/export/` | shims and checks for the objects of `zig build static` on Windows, and `build-objs.bat`, which builds them with clang-cl |
-| `source/runner/` | the command line of `qjts`, `qjtx` and `tuxpo`, and `fetch.zig`, which downloads what the build needs |
+| `source/runner/` | the command line of `qjts`, `qjtx` and `wirch`, and `fetch.zig`, which downloads what the build needs |
 | `suites/bench/` | the benchmarks, with the V8 benchmark suite (version 7) in `suites/bench/v8/` |
 | `suites/cli/` | the command line tests |
 | `suites/engine/` | QuickJS-ng's engine tests and C API tests |
@@ -72,13 +72,13 @@ It builds three executables:
 
 ## Building
 
-Tuxpo builds with [Zig] 0.17.1 alone. `build.sh` (Linux) and `build.bat` (Windows) run
+Wirch builds with [Zig] 0.17.1 alone. `build.sh` (Linux) and `build.bat` (Windows) run
 `zig build` with the `zig` on the `PATH` when it is 0.17.1, and otherwise download that version
 once to `output/tmp/`; their arguments go to `zig build`, and calling `zig build` yourself works
 the same. The CI builds and tests on Linux and Windows.
 
 ```sh
-./build.sh                    # qjts, qjtx and tuxpo, into output/bin/
+./build.sh                    # qjts, qjtx and wirch, into output/bin/
 ./build.sh qjts               # qjts alone, which needs no ICU
 ./build.sh static             # the engine as objects, to link into other programs, into output/lib/
 ./build.sh qjsc               # qjsc, quickjs-ng's compiler of JavaScript to bytecode or C
@@ -200,12 +200,12 @@ options change what runs; every other option is ignored:
 | `strict`, `strictNullChecks` | how `emitDecoratorMetadata` writes a type with `null` or `undefined` |
 | `paths`, `baseUrl` | where a bare import is found, as Bun reads them |
 
-Tuxpo reads types without checking them, so `emitDecoratorMetadata` writes what the source
+Wirch reads types without checking them, so `emitDecoratorMetadata` writes what the source
 shows: a class, an interface (as `Object`), a primitive, an array, a function type, or an enum
 declared in the same file. A type that only the checker knows, such as an alias from another
 file, becomes `Object`.
 
-Tuxpo is a parser, not a type checker: it accepts some code that tsc refuses, so keep running
+Wirch is a parser, not a type checker: it accepts some code that tsc refuses, so keep running
 tsc for type errors.
 
 ## Embedding
@@ -213,7 +213,7 @@ tsc for type errors.
 The engine's C API is QuickJS-ng's. To add the rest to a context:
 
 ```c
-#include "tuxpo.h"
+#include "wirch.h"
 #include "quickintl.h"      /* link quickintl.c, quickintl_icu.cpp and ICU */
 #include "quicktemporal.h"  /* link quicktemporal.c */
 
@@ -241,16 +241,16 @@ Code evaluated without these flags goes through the JavaScript parser unchanged.
 zig build static
 ```
 
-builds the engine (`tuxpo.c`, `libregexp.c`, `libunicode.c` and `dtoa.c`, with TypeScript and
-JSX, without Intl and Temporal) as objects in `output/lib/`, with `tuxpo.h`, for a program in
+builds the engine (`wirch.c`, `libregexp.c`, `libunicode.c` and `dtoa.c`, with TypeScript and
+JSX, without Intl and Temporal) as objects in `output/lib/`, with `wirch.h`, for a program in
 any language that links object files. The program supplies four functions that `libregexp.c`
-calls, and can forward them to the engine's own, which `tuxpo.c` names `tuxpo_lre_*`:
+calls, and can forward them to the engine's own, which `wirch.c` names `wirch_lre_*`:
 
 ```c
-void *lre_realloc(void *opaque, void *ptr, size_t size)       { return tuxpo_lre_realloc(opaque, ptr, size); }
-bool lre_check_stack_overflow(void *opaque, size_t size)      { return tuxpo_lre_check_stack_overflow(opaque, size); }
-int lre_check_timeout(void *opaque)                           { return tuxpo_lre_check_timeout(opaque); }
-const uint64_t *lre_hash_key(void *opaque)                    { return tuxpo_lre_hash_key(opaque); }
+void *lre_realloc(void *opaque, void *ptr, size_t size)       { return wirch_lre_realloc(opaque, ptr, size); }
+bool lre_check_stack_overflow(void *opaque, size_t size)      { return wirch_lre_check_stack_overflow(opaque, size); }
+int lre_check_timeout(void *opaque)                           { return wirch_lre_check_timeout(opaque); }
+const uint64_t *lre_hash_key(void *opaque)                    { return wirch_lre_hash_key(opaque); }
 ```
 
 On Windows the objects are for the Microsoft ABI and need no C library at link time: they name
@@ -261,7 +261,7 @@ symbol is missing. `source/export/build-objs.bat` builds the same objects with c
 
 ## Compatibility
 
-Tuxpo has three references:
+Wirch has three references:
 
 - **JavaScript:** ECMAScript 2026, with the proposals for ES2027 that test262 covers. test262
   passes whole.
@@ -272,7 +272,7 @@ Tuxpo has three references:
 - **Runtime:** [Bun] 1.5.0, wherever the language leaves the behavior to the runtime: the output
   of `console` and the inspector, error messages and stack traces, the order of timers and
   immediates, how a file is told apart as an ES module or CommonJS, CommonJS itself, and how a
-  module or package is found. When the two differ there, Tuxpo is the one that changes. The
+  module or package is found. When the two differ there, Wirch is the one that changes. The
   command line tests check this against Bun's output, kept in `suites/cli/bun/`.
 
 ## Differences from QuickJS-ng
@@ -282,7 +282,7 @@ Tuxpo has three references:
 - Running out of memory throws an `InternalError` that a script can catch, and a string that is
   too long throws `RangeError: Out of memory`.
 - A growable `SharedArrayBuffer` needs no allocator hooks: `maxByteLength` is allocated up front.
-- The atom table has more names, so bytecode written by QuickJS-ng or by an older Tuxpo must be
+- The atom table has more names, so bytecode written by QuickJS-ng or by an older Wirch must be
   compiled again.
 - The engine holds no JavaScript: `Array.fromAsync`, `Iterator.zip` and `Iterator.zipKeyed`, which
   QuickJS-ng writes in JavaScript and embeds as bytecode, are written in C, so the objects of
@@ -290,7 +290,7 @@ Tuxpo has three references:
 - A `JSValue` is 8 bytes on 64-bit targets, as on 32-bit ones (NaN boxing): the top 16 bits hold
   the tag and the low 48 bits an int32, a bool or a pointer, and a double is stored with its bits
   moved so that it lands on no tag. The tag numbers differ from QuickJS-ng's, so a program that
-  links the objects of `zig build static` must be compiled again with this `tuxpo.h`, and a
+  links the objects of `zig build static` must be compiled again with this `wirch.h`, and a
   binding that copies the layout must follow it, or go through the functions of `qts_shim.c`.
   The engine keeps its objects below 2^48, and an allocation that lands above fails as out of
   memory. `-DJS_NAN_BOXING=0` builds the 16-byte value of QuickJS-ng, for comparison only, and
@@ -312,11 +312,11 @@ when it is asked for. Every step runs even when an earlier one fails. The log,
 summary of the steps, and the output of each step follows. Each suite also runs on its own, as
 below.
 
-**cli.** `suites/cli/run.js` runs the command line tests of `qjts`, `qjtx` and `tuxpo` in
+**cli.** `suites/cli/run.js` runs the command line tests of `qjts`, `qjtx` and `wirch` in
 `output/bin/`, and needs nothing but `qjtx` itself to run:
 
 ```sh
-output/bin/qjtx suites/cli/run.js [qjtx|qjts|tuxpo] [folder of the executables]
+output/bin/qjtx suites/cli/run.js [qjtx|qjts|wirch] [folder of the executables]
 ```
 
 Some of them compare with Bun's own output, kept in `suites/cli/bun/`. `suites/cli/bun-refs.js`
@@ -348,8 +348,8 @@ is not in `test262_errors.txt` counts as new, and one in the list that passes co
 
 **typescript.** The TypeScript suite is the `tests/cases/compiler` and `tests/cases/conformance`
 folders of [microsoft/TypeScript], with the baselines that tsc writes for them. Most of those
-cases test the type checker, and Tuxpo erases types without checking them, so
-`suites/typescript/run.js` measures what Tuxpo does with them:
+cases test the type checker, and Wirch erases types without checking them, so
+`suites/typescript/run.js` measures what Wirch does with them:
 
 - **parse:** every file that tsc reads without a syntax error compiles in `qjtx`, read as `qjtx`
   reads it from disk, with the case's options in a `tsconfig.json`. Files that tsc reads with an
@@ -362,7 +362,7 @@ cases test the type checker, and Tuxpo erases types without checking them, so
   that is not in the case) or whose output is random.
 
 Where tsc's JavaScript breaks ECMAScript, such as a JSON file with a trailing comma that tsc
-reads, Tuxpo follows ECMAScript. `run.js` lists those cases, with the reason for each, and the
+reads, Wirch follows ECMAScript. `run.js` lists those cases, with the reason for each, and the
 summary counts them apart.
 
 The comment at the top of `run.js` has the details. The build downloads the suite to
@@ -378,7 +378,7 @@ A whole run takes about 4 minutes with 8 processes (`-j` changes that); `-p` mea
 parse, which takes seconds, and `-f text` takes only the cases whose path has `text`. As with
 test262, the failures in `suites/typescript/typescript_errors.txt` are known, the summary names
 new failures and known ones that now pass, and `-u` writes the list again. The list is empty:
-every file and case that does not pass is one of the 14 exceptions, where Tuxpo follows
+every file and case that does not pass is one of the 14 exceptions, where Wirch follows
 ECMAScript.
 
 ```
@@ -425,7 +425,7 @@ positive when this build is faster, and their geometric mean for the whole run. 
 programs while it runs; a whole run takes some minutes.
 
 `./build.sh test -- bench` (or `build.bat test -- bench`) does it all against `origin/main` (or
-the commit in `TUXPO_BENCH_BASE`): it builds this tree, and that commit in
+the commit in `WIRCH_BENCH_BASE`): it builds this tree, and that commit in
 `output/tmp/bench-base`, runs both in the same rounds and keeps the results in
 `output/log/bench-linux.json` or `output/log/bench-windows.json`, with its log beside them in
 `bench-linux.log` or `bench-windows.log`, so that the log of the suites stays. The step is not part of the
@@ -435,9 +435,9 @@ default run, nor of the CI, whose machines are too noisy to measure on.
 
 - **[QuickJS]** by Fabrice Bellard and Charlie Gordon: the engine.
 - **[QuickJS-ng]** by Ben Noordhuis, Saúl Ibarra Corretgé and its contributors: the fork that
-  Tuxpo is built on.
-- **[quickts]** by Marius Andra, written for [FrameOS]: most of Tuxpo's TypeScript and JSX code,
-  which is type erasure, enums, parameter properties and JSX. Tuxpo added decorators, `accessor`
+  Wirch is built on.
+- **[quickts]** by Marius Andra, written for [FrameOS]: most of Wirch's TypeScript and JSX code,
+  which is type erasure, enums, parameter properties and JSX. Wirch added decorators, `accessor`
   fields, namespaces that declare values, CommonJS and the automatic JSX runtime on top of it.
 - **[ICU]** by the Unicode Consortium, under the Unicode license: Intl.
 - **[ICU4X]** by the Unicode Consortium, under the Unicode license: the table of the Chinese
@@ -448,7 +448,7 @@ default run, nor of the CI, whose machines are too noisy to measure on.
 ## License
 
 MIT, as QuickJS, QuickJS-ng and quickts; see [LICENSE](LICENSE). Their copyright notices are
-kept there unchanged, and the Tuxpo additions are Copyright (c) 2026 Elienay C. Macedo, under the
+kept there unchanged, and the Wirch additions are Copyright (c) 2026 Elienay C. Macedo, under the
 same terms.
 
 [QuickJS]: https://bellard.org/quickjs/

@@ -1,4 +1,4 @@
-/* Part of tuxpo.c (MIT license, see tuxpo.c): compiles only inside tuxpo.c, which
+/* Part of wirch.c (MIT license, see wirch.c): compiles only inside wirch.c, which
  * includes its parts in order as one compilation unit. */
 /* Minimum amount of objects to be able to compile code and display
    error messages. No JSAtom should be allocated by this function. */

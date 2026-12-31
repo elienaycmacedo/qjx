@@ -13,7 +13,7 @@
  * Bun rewrites a file before running it, and its messages show the rewritten
  * text; what goes through eval() shows as it was written (`raw`).
  *
- * Included by core/base/errors.c, a part of tuxpo.c.
+ * Included by core/base/errors.c, a part of wirch.c.
  */
 
 typedef enum {

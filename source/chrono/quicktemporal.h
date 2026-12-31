@@ -3,7 +3,7 @@
 // and the ISO calendar; with JS_GetIntlTemporalHost (quickintl.h), the zones and calendars of ICU.
 #ifndef QUICKTEMPORAL_H
 #define QUICKTEMPORAL_H
-#include "tuxpo.h"
+#include "wirch.h"
 #ifdef __cplusplus
 extern "C" {
 #endif

@@ -1,4 +1,4 @@
-// Tuxpo benchmarks: output/bin/qjts suites/bench/run.js [options] [group...]
+// Wirch benchmarks: output/bin/qjts suites/bench/run.js [options] [group...]
 //
 // Runs each group in processes of its own, several rounds, and prints the median of each
 // benchmark with its spread (the distance from the fastest to the slowest round, against the

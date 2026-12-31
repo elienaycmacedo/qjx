@@ -1,6 +1,6 @@
 // The console and util.inspect, written in JavaScript today (source/runner/base.js and inspect.js).
 // run.js sends the standard output of this case to a file it throws away.
-const flat = { id: 42, name: "Tuxpo", ok: true, ratio: 0.5 };
+const flat = { id: 42, name: "Wirch", ok: true, ratio: 0.5 };
 const nested = { list: [1, 2, 3, { deep: [4, 5, { deeper: "x" }] }], map: new Map([["a", 1], ["b", 2]]), set: new Set([1, 2]), date: new Date(0), re: /x+/g };
 bench("console: log a string", () => console.log("hello world"));
 bench("console: log numbers and a string", () => console.log("line", 1, 2.5, true));

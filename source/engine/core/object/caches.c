@@ -1,4 +1,4 @@
-/* Part of tuxpo.c (MIT license, see tuxpo.c): compiles only inside tuxpo.c, which
+/* Part of wirch.c (MIT license, see wirch.c): compiles only inside wirch.c, which
  * includes its parts in order as one compilation unit. */
 static void free_property(JSRuntime *rt, JSProperty *pr, int prop_flags)
 {
@@ -66,7 +66,7 @@ static inline __attribute__((always_inline)) JSShapeProperty *find_own_property(
    cache needs no invalidation when shapes change or are freed. Objects of the same layout
    share the index, so a site that sees several shapes still hits. The miss path stays out of
    line, so that the interpreter keeps only the few instructions of a hit. */
-#ifdef TUXPO_JIT
+#ifdef WIRCH_JIT
 /* type feedback: the hashed shape of the object at the site (see b->jit_shape) */
 static void js_jit_note_shape(JSRuntime *rt, JSFunctionBytecode *b, size_t off, JSShape *sh)
 {
@@ -132,7 +132,7 @@ static no_inline JSShapeProperty *find_own_property_ic_miss(JSContext *ctx,
         /* 255: the object itself did not have it (a method on the prototype, as a rule) */
         g = pr ? pr - get_shape_prop(p->shape) : 254;
         ic[off] = g < 254 ? g + 1 : 255;
-#ifdef TUXPO_JIT
+#ifdef WIRCH_JIT
         if (unlikely(ctx->rt->jit_mode) && pr && p->shape->is_hashed)
             js_jit_note_shape(ctx->rt, b, off, p->shape);
 #endif

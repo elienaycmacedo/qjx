@@ -16,7 +16,7 @@
  * This is the 2023-11 version of the TC39 proposal, as Bun, esbuild and
  * TypeScript 5 implement it.
  *
- * Included from core/object/closures.c, a part of tuxpo.c.
+ * Included from core/object/closures.c, a part of wirch.c.
  */
 
 typedef enum {

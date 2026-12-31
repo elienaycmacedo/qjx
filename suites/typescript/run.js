@@ -1,11 +1,11 @@
-// Tuxpo against the TypeScript test suite (tests/cases/compiler and tests/cases/conformance of
+// Wirch against the TypeScript test suite (tests/cases/compiler and tests/cases/conformance of
 // microsoft/TypeScript), run by qjtx itself:
 //
 //   output/bin/qjtx suites/typescript/run.js [options] [testdata]
 //
 // testdata is the tsc/testdata folder of a TypeScript checkout, output/tmp/typescript/tsc/testdata
 // by default (the Tests section of README.md says how to fetch it). Most of the suite tests the
-// type checker, and Tuxpo erases types without checking them, so it is measured on what it does:
+// type checker, and Wirch erases types without checking them, so it is measured on what it does:
 //
 //   parse  Every file that tsc reads without a syntax error compiles in qjtx, which reads it as it
 //          would read it from disk: by its extension, and TypeScript and JSX files as modules, as

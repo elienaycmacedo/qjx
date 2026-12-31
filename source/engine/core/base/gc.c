@@ -1,4 +1,4 @@
-/* Part of tuxpo.c (MIT license, see tuxpo.c): compiles only inside tuxpo.c, which
+/* Part of wirch.c (MIT license, see wirch.c): compiles only inside wirch.c, which
  * includes its parts in order as one compilation unit. */
 static void js_array_finalizer(JSRuntime *rt, JSValueConst val)
 {
@@ -446,7 +446,7 @@ static void mark_children(JSRuntime *rt, JSGCObjectHeader *gp,
             }
             if (b->ctor_shape)
                 mark_func(rt, &b->ctor_shape->header);
-#ifdef TUXPO_JIT
+#ifdef WIRCH_JIT
             if (b->jit_shape) {
                 for(i = 0; i <= b->byte_code_len; i++) {
                     JSShape *sh = b->jit_shape[i];

@@ -22,7 +22,7 @@
  * THE SOFTWARE.
  */
 
-#include <tuxpo.h>
+#include <wirch.h>
 
 #define countof(x) (sizeof(x) / sizeof((x)[0]))
 

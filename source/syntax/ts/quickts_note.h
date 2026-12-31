@@ -1,6 +1,6 @@
 /*
  * QuickTS: where the text of each expression that can fail is, for the messages
- * of quickts_message.h. Included by core/compiler/emit.c, a part of tuxpo.c, after
+ * of quickts_message.h. Included by core/compiler/emit.c, a part of wirch.c, after
  * quickts_source.h.
  */
 

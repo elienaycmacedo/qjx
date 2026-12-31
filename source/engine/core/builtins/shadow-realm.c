@@ -1,4 +1,4 @@
-/* Part of tuxpo.c (MIT license, see tuxpo.c): compiles only inside tuxpo.c, which
+/* Part of wirch.c (MIT license, see wirch.c): compiles only inside wirch.c, which
  * includes its parts in order as one compilation unit. */
 /* spec: GetWrappedValue. 'ctx' is the realm that receives the value */
 static JSValue js_get_wrapped_value(JSContext *ctx, JSValueConst val)
