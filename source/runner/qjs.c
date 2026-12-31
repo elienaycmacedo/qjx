@@ -857,12 +857,26 @@ js:
 }
 
 
+/* Whether a plain source needs module syntax. Most sources compile as a classic script, so that
+   is tried first in the context at hand; JS_DetectModule makes a whole runtime of its own, which
+   costs more than starting wirch, and is left for the sources that fail as a script. */
+static bool detect_module(JSContext *ctx, const char *buf, size_t len)
+{
+    JSValue v = JS_Eval(ctx, buf, len, "<unnamed>", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
+    if (!JS_IsException(v)) {
+        JS_FreeValue(ctx, v);
+        return false;
+    }
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    return JS_DetectModule(buf, len);
+}
+
 /* TypeScript and JSX are always modules, except .cts, and --jsx also asks for one, because of the runtime import; the rest is whatever the source shows. */
 static bool is_module(JSContext *ctx, const char *name, const char *buf, size_t len, int lang)
 {
     if (*name != '<' && js__has_suffix(name, ".js")) {   /* with automatic JSX it must be a module, because it imports the runtime */
         JSValue v; const char *s; bool jsx = false;
-        if (JS_DetectModule(buf, len)) return true;
+        if (detect_module(ctx, buf, len)) return true;
         if (!(lang & JS_EVAL_FLAG_JSX) || !memchr(buf, '<', len)) return false;
         v = JS_Eval(ctx, buf, len, name, lang | JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
         if (JS_IsException(v)) {
@@ -897,7 +911,7 @@ static bool is_module(JSContext *ctx, const char *name, const char *buf, size_t 
     }
     if (*name != '<' && (lang || js__has_suffix(name, ".mjs")))
         return true;
-    return (*name == '<' && lang & JS_EVAL_FLAG_JSX) || JS_DetectModule(buf, len);
+    return (*name == '<' && lang & JS_EVAL_FLAG_JSX) || detect_module(ctx, buf, len);
 }
 
 /* The main code threw an error. As in Bun, the microtasks it left behind still run; then the error is printed. */

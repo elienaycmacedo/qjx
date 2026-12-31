@@ -293,6 +293,11 @@ Wirch has three references:
   `-DJS_CHECK_PTR48=1` has `JS_MKPTR` stop the program on a pointer above 2^48.
 - The global console and the timers are written in C (`source/runner/console.c`), with Bun's
   output; `console.Console` and `util.inspect` are JavaScript that loads at its first use.
+- The objects of `Intl` and `Temporal` are made at their first use (`JS_DefinePropertyLazy`),
+  and Intl's also when a method that formats, such as `toLocaleString` or `localeCompare`,
+  first runs. To tell a script from a module, `wirch` compiles the source as a script in its own
+  context, and only a source that fails as one goes to `JS_DetectModule`, which makes a runtime
+  of its own.
 - `wirch` ends without freeing the runtime object by object, since the system takes back all of
   a process's memory at once; this is about a quarter of the time of `wirch -q`. `-d`, `-T` and
   the variable `WIRCH_FREE_AT_EXIT` keep the full teardown, and the cli suite sets that variable

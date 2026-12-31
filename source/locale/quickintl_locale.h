@@ -267,7 +267,7 @@ static void locale_free(JSRuntime *rt, JSValueConst v) { js_free_rt(rt, JS_GetOp
 static void *intl_this(JSContext *ctx, JSValueConst v, int kind) { return JS_GetOpaque2(ctx, v, intl_id(kind)); }
 static JSValue locale_wrap(JSContext *ctx, JSValueConst target, const char *tag)
 {
-    JSValue o = JS_NewObjectFromCtor(ctx, target, intl_id(I_LOCALE)); Locale *l;
+    JSValue o = intl_object(ctx, target, intl_id(I_LOCALE)); Locale *l;
     if (JS_IsException(o)) return o;
     if (!(l = js_malloc(ctx, sizeof *l))) { JS_FreeValue(ctx, o); return JS_EXCEPTION; }
     strcpy(l->tag, tag); JS_SetOpaque(o, l); return o;
