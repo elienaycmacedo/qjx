@@ -2366,9 +2366,20 @@ static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *
         jit_helper(g, JIT_H_GENERIC, level, next, 1, G_INT(op), G_INT(0));
         break;
     case OP_get_length: {
-        /* an array: its length is its first property */
-        MIR_label_t miss = jit_new_label(g), out = jit_new_label(g);
+        /* a string: the low 31 bits of its first word; an array: its length is its
+           first property */
+        MIR_label_t miss = jit_new_label(g), out = jit_new_label(g), not_str = jit_new_label(g);
         G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(level - 1));
+        G_EMIT(MIR_URSH, G_REG(g->t3), G_REG(t1), G_INT(48));
+        G_EMIT(MIR_BNE, G_LAB(not_str), G_REG(g->t3), G_INT((uint16_t)JS_TAG_STRING));
+        G_EMIT(MIR_LSH, G_REG(g->t5), G_REG(t1), G_INT(16));
+        G_EMIT(MIR_RSH, G_REG(g->t5), G_REG(g->t5), G_INT(16));
+        G_EMIT(MIR_MOV, G_REG(g->t6), MIR_new_mem_op(g->c, MIR_T_U32, 0, g->t5, 0, 1));
+        G_EMIT(MIR_AND, G_REG(g->t6), G_REG(g->t6), G_INT(0x7fffffff));
+        G_EMIT(MIR_MOV, G_SLOT(level - 1), G_REG(g->t6));
+        jit_free_slot(g, t1, level - 1);
+        G_EMIT(MIR_JMP, G_LAB(out));
+        MIR_append_insn(g->c, g->func, not_str);
         jit_array_probe(g, t1, miss);
         G_EMIT(MIR_MOV, G_REG(g->t5), G_MEM(g->t5, offsetof(JSObject, prop)));
         G_EMIT(MIR_MOV, G_REG(g->t6), G_MEM(g->t5, offsetof(JSProperty, u.value)));
