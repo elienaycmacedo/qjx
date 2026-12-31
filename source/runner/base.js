@@ -214,7 +214,7 @@ class Fmt {
   close(est) { this.line(); this.out += "}"; this.est = est; }
   prop(o, k, self) {
     const d = getDesc(o, k); if (this.eager && o === self && (d.get || d.set)) return this.value(o[k], true);   // bun:test shows the value
-    if (self !== undefined && d.get && temporals.has(o)) { let v; try { v = self[k]; } catch {} return this.value(v, true); }
+    if (self !== undefined && d.get && temporals().has(o)) { let v; try { v = self[k]; } catch {} return this.value(v, true); }
     if (self !== undefined && d.get && (N.shown.has(o) || N.shown.has(getProto(o)) && !(o instanceof DOMException) || hooks.modules.isModuleObject(self) || isIntl(self))) return this.value(self[k], true);   // `module`: shows the values
     if (d.get || d.set) this.mark(36, d.get ? d.set ? "[Getter/Setter]" : "[Getter]" : "[Setter]"); else this.field(d.value);
   }
@@ -302,7 +302,8 @@ function cut(t) {
   let n = 0, i = 0; for (; i < t.length; i++) { const c = t.codePointAt(i), k = c < 128 ? 1 : c < 2048 ? 2 : c < 65536 ? 3 : 4; if (n + k > 1024) break; n += k; if (k === 4) i++; }
   return t.slice(0, i);
 }
-const temporals = new Set(Object.values(Object.getOwnPropertyDescriptors(G.Temporal)).map(d => d.value?.prototype).filter(Boolean));   // their getters show with the value
+// their getters show with the value; read at the first need, since the engine makes Temporal at its first use
+let temporalSet; const temporals = () => temporalSet ??= new Set(Object.values(Object.getOwnPropertyDescriptors(G.Temporal ?? {})).map(d => d.value?.prototype).filter(Boolean));
 function isIntl(o) { const t = tagOf(o); return typeof t === "string" && t.startsWith("Intl.") && typeof G.Intl?.[t.slice(5)] === "function" && o instanceof G.Intl[t.slice(5)]; }
 function frames(stack) {
   if (typeof stack !== "string") return [];

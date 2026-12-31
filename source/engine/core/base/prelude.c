@@ -612,6 +612,7 @@ typedef enum {
     JS_AUTOINIT_ID_PROTOTYPE,
     JS_AUTOINIT_ID_MODULE_NS,
     JS_AUTOINIT_ID_PROP,
+    JS_AUTOINIT_ID_HOOK, /* JS_DefinePropertyLazy(): the value made by a C function at first use */
 } JSAutoInitIDEnum;
 
 /* must be large enough to have a negligible runtime cost and small

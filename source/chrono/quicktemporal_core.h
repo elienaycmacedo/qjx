@@ -10,9 +10,12 @@ static Temporal *as_any(JSValueConst v)
     int id = (int)JS_GetClassID(v) - (int)class_id(0); return id >= 0 && id < T_COUNT ? JS_GetOpaque(v, class_id(id)) : NULL;
 }
 static Temporal *get(JSContext *ctx, JSValueConst v, int kind) { return JS_GetOpaque2(ctx, v, class_id(kind)); }
+static int temporal_ready(JSContext *ctx);
 static JSValue wrap(JSContext *ctx, JSValueConst target, const Temporal *t)
 {
-    JSValue o = JS_NewObjectFromCtor(ctx, target, class_id(t->kind)); Temporal *p;
+    JSValue o; Temporal *p;
+    if (JS_IsUndefined(target) && temporal_ready(ctx)) return JS_EXCEPTION;
+    o = JS_NewObjectFromCtor(ctx, target, class_id(t->kind));
     if (JS_IsException(o)) return o;
     if (!(p = js_malloc(ctx, sizeof *p))) { JS_FreeValue(ctx, o); return JS_EXCEPTION; }
     *p = *t; JS_SetOpaque(o, p); return o;
