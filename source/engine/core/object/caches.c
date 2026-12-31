@@ -75,12 +75,38 @@ static void js_jit_note_shape(JSRuntime *rt, JSFunctionBytecode *b, size_t off, 
         if (!b->jit_shape)
             return;
     }
-    /* a second shape: the site is polymorphic, marked 1, and no longer recorded */
-    if (!b->jit_shape[off]) {
+    JSShape *cur = b->jit_shape[off];
+    JSJitShapeSet *set;
+    int i;
+
+    if (!cur) {
         b->jit_shape[off] = js_dup_shape(sh);
-    } else if (b->jit_shape[off] != sh && b->jit_shape[off] != JS_JIT_POLY_SHAPE) {
-        js_free_shape(rt, b->jit_shape[off]);
-        b->jit_shape[off] = JS_JIT_POLY_SHAPE;
+    } else if (cur == JS_JIT_POLY_SHAPE || cur == sh) {
+        return;
+    } else if (!JS_JIT_IS_SET(cur)) {
+        /* a second shape: the site keeps both in a set */
+        set = js_malloc_rt(rt, sizeof(*set));
+        if (!set)
+            return;
+        set->count = 2;
+        set->shapes[0] = cur;
+        set->shapes[1] = js_dup_shape(sh);
+        b->jit_shape[off] = (JSShape *)((uintptr_t)set | 2);
+    } else {
+        set = JS_JIT_SET(cur);
+        for (i = 0; i < set->count; i++) {
+            if (set->shapes[i] == sh)
+                return;
+        }
+        if (set->count < JS_JIT_MAX_SHAPES) {
+            set->shapes[set->count++] = js_dup_shape(sh);
+        } else {
+            /* too many: the site is polymorphic, marked 1, and no longer recorded */
+            for (i = 0; i < set->count; i++)
+                js_free_shape(rt, set->shapes[i]);
+            js_free_rt(rt, set);
+            b->jit_shape[off] = JS_JIT_POLY_SHAPE;
+        }
     }
 }
 #endif

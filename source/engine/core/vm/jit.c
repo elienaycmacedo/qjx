@@ -817,8 +817,17 @@ static void js_jit_free_code(JSRuntime *rt, JSFunctionBytecode *b)
     b->jit = NULL;
     if (b->jit_shape) {
         for (int i = 0; i <= b->byte_code_len; i++) {
-            if (b->jit_shape[i] && b->jit_shape[i] != JS_JIT_POLY_SHAPE)
-                js_free_shape(rt, b->jit_shape[i]);
+            JSShape *sh = b->jit_shape[i];
+            if (!sh || sh == JS_JIT_POLY_SHAPE)
+                continue;
+            if (JS_JIT_IS_SET(sh)) {
+                JSJitShapeSet *set = JS_JIT_SET(sh);
+                for (int k = 0; k < set->count; k++)
+                    js_free_shape(rt, set->shapes[k]);
+                js_free_rt(rt, set);
+            } else {
+                js_free_shape(rt, sh);
+            }
         }
         js_free_rt(rt, b->jit_shape);
         b->jit_shape = NULL;
@@ -1509,29 +1518,63 @@ static bool jit_hold_shape(JSJitGen *g, JSShape *sh)
     return true;
 }
 
-/* type feedback for an own-property site: the hashed shape that the interpreter saw
-   there and the index of the property in it, if it fits the access (a plain data
-   property; for a write a writable one that is not an array's length) */
-static JSShape *jit_feedback_shape(JSJitGen *g, int pc_after, JSAtom atom, bool write, int *pidx)
+/* the index of a property in a shape that fits the access (a plain data property;
+   for a write a writable one that is not an array's length), or -1; guess is
+   tried first (the site's cache byte) */
+static int jit_shape_index(JSShape *sh, JSAtom atom, bool write, int guess)
 {
-    JSFunctionBytecode *b = g->b;
-    JSShape *sh;
     JSShapeProperty *prs;
-    int idx;
+    int idx = -1, i;
 
-    if (!b->jit_shape || !b->ic || !(sh = b->jit_shape[pc_after]) || sh == JS_JIT_POLY_SHAPE || !sh->is_hashed)
-        return NULL;
-    idx = b->ic[pc_after] - 1;
-    if (idx < 0 || idx >= sh->prop_count)
-        return NULL;
+    if (guess >= 0 && guess < (int)sh->prop_count && get_shape_prop(sh)[guess].atom == atom) {
+        idx = guess;
+    } else {
+        for (i = 0; i < (int)sh->prop_count; i++) {
+            if (get_shape_prop(sh)[i].atom == atom) {
+                idx = i;
+                break;
+            }
+        }
+    }
+    if (idx < 0)
+        return -1;
     prs = &get_shape_prop(sh)[idx];
-    if (prs->atom != atom)
-        return NULL;
     if (write ? (prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE | JS_PROP_LENGTH)) != JS_PROP_WRITABLE
               : (prs->flags & JS_PROP_TMASK) != 0)
-        return NULL;
-    *pidx = idx;
-    return sh;
+        return -1;
+    return idx;
+}
+
+/* type feedback for an own-property site: the hashed shapes (up to
+   JS_JIT_MAX_SHAPES) that the interpreter saw there, with the index of the
+   property in each, for those where it fits the access. Their count. */
+static int jit_feedback_shapes(JSJitGen *g, int pc_after, JSAtom atom, bool write,
+                               JSShape **shapes, int *idxs)
+{
+    JSFunctionBytecode *b = g->b;
+    JSShape *sh, *list[JS_JIT_MAX_SHAPES];
+    int n = 0, count = 0, i, guess;
+
+    if (!b->jit_shape || !b->ic || !(sh = b->jit_shape[pc_after]) || sh == JS_JIT_POLY_SHAPE)
+        return 0;
+    if (JS_JIT_IS_SET(sh)) {
+        JSJitShapeSet *set = JS_JIT_SET(sh);
+        for (i = 0; i < set->count; i++)
+            list[n++] = set->shapes[i];
+    } else {
+        list[n++] = sh;
+    }
+    guess = b->ic[pc_after] - 1;
+    for (i = 0; i < n; i++) {
+        int idx;
+        if (!list[i]->is_hashed || (idx = jit_shape_index(list[i], atom, write, guess)) < 0)
+            continue;
+        if (!jit_hold_shape(g, list[i]))
+            continue;
+        shapes[count] = list[i];
+        idxs[count++] = idx;
+    }
+    return count;
 }
 
 /* the inline cache of a get_field, get_field2, get_loc_field, get_arg_field or
@@ -1546,22 +1589,30 @@ static void jit_ic_probe(JSJitGen *g, MIR_reg_t obj, int pc_after, JSAtom atom, 
        prototype cache (find_own_property_ic with proto) */
     MIR_label_t own_miss = write ? miss : jit_new_label(g), found = jit_new_label(g);
     MIR_label_t hit_end = jit_new_label(g);
-    JSShape *fsh;
-    int fidx;
+    JSShape *fsh[JS_JIT_MAX_SHAPES];
+    int fidx[JS_JIT_MAX_SHAPES], nsh;
 
-    /* the shape that the interpreter saw here: one comparison, then the property's
-       address; the shape cannot change while the code holds it */
-    if ((fsh = jit_feedback_shape(g, pc_after, atom, write, &fidx)) && jit_hold_shape(g, fsh)) {
-        MIR_label_t general = jit_new_label(g);
+    /* the shapes that the interpreter saw here: a comparison with each, then the
+       property's address; a shape cannot change while the code holds it */
+    if ((nsh = jit_feedback_shapes(g, pc_after, atom, write, fsh, fidx)) > 0) {
+        MIR_label_t general = jit_new_label(g), hit[JS_JIT_MAX_SHAPES];
+        int k;
         G_EMIT(MIR_URSH, G_REG(t3), G_REG(obj), G_INT(48));
         G_EMIT(MIR_BNE, G_LAB(miss), G_REG(t3), G_INT((uint16_t)JS_TAG_OBJECT));
         G_EMIT(MIR_LSH, G_REG(t4), G_REG(obj), G_INT(16));
         G_EMIT(MIR_RSH, G_REG(t4), G_REG(t4), G_INT(16));
         G_EMIT(MIR_MOV, G_REG(t5), G_MEM(t4, offsetof(JSObject, shape)));
-        G_EMIT(MIR_BNE, G_LAB(general), G_REG(t5), G_UINT((uintptr_t)fsh));
-        G_EMIT(MIR_MOV, G_REG(t5), G_MEM(t4, offsetof(JSObject, prop)));
-        G_EMIT(MIR_ADD, G_REG(t5), G_REG(t5), G_INT((int64_t)fidx * (int64_t)sizeof(JSProperty)));
-        G_EMIT(MIR_JMP, G_LAB(hit_end));
+        for (k = 0; k < nsh; k++) {
+            hit[k] = jit_new_label(g);
+            G_EMIT(MIR_BEQ, G_LAB(hit[k]), G_REG(t5), G_UINT((uintptr_t)fsh[k]));
+        }
+        G_EMIT(MIR_JMP, G_LAB(general));
+        for (k = 0; k < nsh; k++) {
+            MIR_append_insn(g->c, g->func, hit[k]);
+            G_EMIT(MIR_MOV, G_REG(t5), G_MEM(t4, offsetof(JSObject, prop)));
+            G_EMIT(MIR_ADD, G_REG(t5), G_REG(t5), G_INT((int64_t)fidx[k] * (int64_t)sizeof(JSProperty)));
+            G_EMIT(MIR_JMP, G_LAB(hit_end));
+        }
         MIR_append_insn(g->c, g->func, general);
     } else if (!write && g->b->ic && g->b->ic[pc_after] == 255) {
         /* a method on a prototype, as the site's prototype cache saw it: the shape of

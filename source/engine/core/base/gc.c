@@ -449,8 +449,16 @@ static void mark_children(JSRuntime *rt, JSGCObjectHeader *gp,
 #ifdef TUXPO_JIT
             if (b->jit_shape) {
                 for(i = 0; i <= b->byte_code_len; i++) {
-                    if (b->jit_shape[i] && b->jit_shape[i] != JS_JIT_POLY_SHAPE)
-                        mark_func(rt, &b->jit_shape[i]->header);
+                    JSShape *sh = b->jit_shape[i];
+                    if (!sh || sh == JS_JIT_POLY_SHAPE)
+                        continue;
+                    if (JS_JIT_IS_SET(sh)) {
+                        JSJitShapeSet *set = JS_JIT_SET(sh);
+                        for (int k = 0; k < set->count; k++)
+                            mark_func(rt, &set->shapes[k]->header);
+                    } else {
+                        mark_func(rt, &sh->header);
+                    }
                 }
             }
             for(i = 0; i < b->jit_held_count; i++)

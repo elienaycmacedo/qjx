@@ -940,6 +940,15 @@ typedef enum JSFunctionKindEnum {
 
 #ifdef TUXPO_JIT
 #define JS_JIT_POLY_SHAPE ((JSShape *)1)
+/* a site that saw from 2 to JS_JIT_MAX_SHAPES shapes keeps them in a set, whose
+   address in jit_shape has bit 1 set */
+#define JS_JIT_MAX_SHAPES 4
+typedef struct JSJitShapeSet {
+    int count;
+    struct JSShape *shapes[JS_JIT_MAX_SHAPES];
+} JSJitShapeSet;
+#define JS_JIT_IS_SET(sh) (((uintptr_t)(sh) & 2) != 0)
+#define JS_JIT_SET(sh) ((JSJitShapeSet *)((uintptr_t)(sh) & ~(uintptr_t)2))
 #define JS_JIT_FB_FLOAT 1 /* two numbers, one of them a float */
 #define JS_JIT_FB_OTHER 2 /* any other values */
 #endif
@@ -1008,7 +1017,7 @@ typedef struct JSFunctionBytecode {
        set the byte, counted; and the shapes that the machine code compares objects with,
        counted so that they are never changed in place (a hashed shape with another
        reference is cloned first) nor reused */
-    JSShape **jit_shape; /* JS_JIT_POLY_SHAPE where it saw two shapes */
+    JSShape **jit_shape; /* a shape, a set (JS_JIT_IS_SET) or JS_JIT_POLY_SHAPE past JS_JIT_MAX_SHAPES */
     JSShape **jit_held;
     int jit_held_count;
     /* per arithmetic or comparison site, at the offset just past its opcode: what it saw
