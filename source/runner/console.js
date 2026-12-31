@@ -1,4 +1,4 @@
-// console.Console: the Node console over streams (or any object with write), with the util.inspect format. The global console is another one: base.js.
+// console.Console: the Node console over streams (or any object with write), with the util.inspect format. The global console is another one: console.c.
 (function (N, G, global) {
 "use strict";
 const { classOf } = N, made = new WeakSet([global]), isMade = made.has.bind(made), inspect = (...a) => N.inspector().inspect(...a), formatWithOptions = (...a) => N.inspector().formatWithOptions(...a), { keys, defineProperty, hasOwn, getPrototypeOf: getProto } = Object, { isArray } = Array, nothing = () => {};
