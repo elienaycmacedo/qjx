@@ -938,6 +938,12 @@ typedef enum JSFunctionKindEnum {
     JS_FUNC_ASYNC_GENERATOR = (JS_FUNC_GENERATOR | JS_FUNC_ASYNC),
 } JSFunctionKindEnum;
 
+#ifdef TUXPO_JIT
+#define JS_JIT_POLY_SHAPE ((JSShape *)1)
+#define JS_JIT_FB_FLOAT 1 /* two numbers, one of them a float */
+#define JS_JIT_FB_OTHER 2 /* any other values */
+#endif
+
 typedef struct JSFunctionBytecode {
     JSGCObjectHeader header; /* must come first */
     uint8_t is_strict_mode : 1;
@@ -997,6 +1003,17 @@ typedef struct JSFunctionBytecode {
 #ifdef TUXPO_JIT
     uint16_t jit_calls; /* calls so far, until the JIT compiles it */
     void *jit; /* its JSJitCode, (void *)1 if it cannot be compiled, or NULL */
+    /* type feedback for the JIT, only while it is on: per site of an own-property inline
+       cache (at the offset of its cache byte), the hashed shape of the object that last
+       set the byte, counted; and the shapes that the machine code compares objects with,
+       counted so that they are never changed in place (a hashed shape with another
+       reference is cloned first) nor reused */
+    JSShape **jit_shape; /* JS_JIT_POLY_SHAPE where it saw two shapes */
+    JSShape **jit_held;
+    int jit_held_count;
+    /* per arithmetic or comparison site, at the offset just past its opcode: what it saw
+       besides two small integers (JS_JIT_FB_) */
+    uint8_t *jit_fb;
 #endif
 } JSFunctionBytecode;
 

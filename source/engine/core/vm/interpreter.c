@@ -239,6 +239,12 @@ static const JSOpHandler js_op_table[256];
 static uint8_t *js_jit_call(JSContext *ctx, JSInterpFrame *f, JSValue *var_buf);
 static no_inline JSValue js_op_finish(JSContext *ctx, JSValue *sp, JSInterpFrame *f, JSValue ret_val);
 static JS_OP_FN(jsop_jit_osr);
+/* type feedback: an operator that found other values than two small integers */
+static no_inline void js_jit_note_num(JSRuntime *rt, JSFunctionBytecode *b, const uint8_t *pc,
+                                      JSValueConst a, JSValueConst c);
+#define JS_JIT_NOTE(pcp, a, c) (unlikely(ctx->rt->jit_mode) ? js_jit_note_num(ctx->rt, f->b, (pcp), (a), (c)) : (void)0)
+#else
+#define JS_JIT_NOTE(pcp, a, c) ((void)0)
 #endif
 
 #ifdef ENABLE_DUMPS // JS_DUMP_BYTECODE_STEP
@@ -4139,7 +4145,7 @@ static __attribute__((noinline)) JS_OP_FN(jsop_cmp_if_false8_full)
                     res = a < b;
                 else
                     res = (js_cmp_int_mask[cmp - OP_lt] >> ((a > b) - (a < b) + 1)) & 1;
-            } else if (JS_VALUE_IS_BOTH_FLOAT(op1, op2)) {
+            } else if ((JS_JIT_NOTE(pc - 2, op1, op2), JS_VALUE_IS_BOTH_FLOAT(op1, op2))) {
                 res = js_cmp_double(cmp, JS_VALUE_GET_FLOAT64(op1), JS_VALUE_GET_FLOAT64(op2));
             } else if (cmp >= OP_eq &&
                        ((JS_VALUE_GET_TAG(op1) == JS_TAG_OBJECT &&
@@ -6258,7 +6264,7 @@ static JS_OP_FN(jsop_add)
                 else
                     sp[-2] = js_int32(r);
                 sp--;
-            } else if (JS_VALUE_IS_BOTH_FLOAT(op1, op2)) {
+            } else if ((JS_JIT_NOTE(pc, op1, op2), JS_VALUE_IS_BOTH_FLOAT(op1, op2))) {
                 JS_X87_FPCW_SAVE_AND_ADJUST(fpcw);
                 sp[-2] = js_float64(JS_VALUE_GET_FLOAT64(op1) +
                                     JS_VALUE_GET_FLOAT64(op2));
@@ -7087,7 +7093,7 @@ static JS_OP_FN(jsop_lt)
             if (likely(JS_VALUE_IS_BOTH_INT(op1, op2))) {
                 sp[-2] = js_bool(JS_VALUE_GET_INT(op1) < JS_VALUE_GET_INT(op2));
                 sp--;
-            } else if (JS_VALUE_IS_BOTH_FLOAT(op1, op2)) {
+            } else if ((JS_JIT_NOTE(pc, op1, op2), JS_VALUE_IS_BOTH_FLOAT(op1, op2))) {
                 sp[-2] = js_bool(JS_VALUE_GET_FLOAT64(op1) < JS_VALUE_GET_FLOAT64(op2));
                 sp--;
             } else if (js_value_is_number(op1) && js_value_is_number(op2)) {
@@ -7141,7 +7147,7 @@ static JS_OP_FN(jsop_lte)
             if (likely(JS_VALUE_IS_BOTH_INT(op1, op2))) {
                 sp[-2] = js_bool(JS_VALUE_GET_INT(op1) <= JS_VALUE_GET_INT(op2));
                 sp--;
-            } else if (JS_VALUE_IS_BOTH_FLOAT(op1, op2)) {
+            } else if ((JS_JIT_NOTE(pc, op1, op2), JS_VALUE_IS_BOTH_FLOAT(op1, op2))) {
                 sp[-2] = js_bool(JS_VALUE_GET_FLOAT64(op1) <= JS_VALUE_GET_FLOAT64(op2));
                 sp--;
             } else if (js_value_is_number(op1) && js_value_is_number(op2)) {
@@ -7195,7 +7201,7 @@ static JS_OP_FN(jsop_gt)
             if (likely(JS_VALUE_IS_BOTH_INT(op1, op2))) {
                 sp[-2] = js_bool(JS_VALUE_GET_INT(op1) > JS_VALUE_GET_INT(op2));
                 sp--;
-            } else if (JS_VALUE_IS_BOTH_FLOAT(op1, op2)) {
+            } else if ((JS_JIT_NOTE(pc, op1, op2), JS_VALUE_IS_BOTH_FLOAT(op1, op2))) {
                 sp[-2] = js_bool(JS_VALUE_GET_FLOAT64(op1) > JS_VALUE_GET_FLOAT64(op2));
                 sp--;
             } else if (js_value_is_number(op1) && js_value_is_number(op2)) {
@@ -7249,7 +7255,7 @@ static JS_OP_FN(jsop_gte)
             if (likely(JS_VALUE_IS_BOTH_INT(op1, op2))) {
                 sp[-2] = js_bool(JS_VALUE_GET_INT(op1) >= JS_VALUE_GET_INT(op2));
                 sp--;
-            } else if (JS_VALUE_IS_BOTH_FLOAT(op1, op2)) {
+            } else if ((JS_JIT_NOTE(pc, op1, op2), JS_VALUE_IS_BOTH_FLOAT(op1, op2))) {
                 sp[-2] = js_bool(JS_VALUE_GET_FLOAT64(op1) >= JS_VALUE_GET_FLOAT64(op2));
                 sp--;
             } else if (js_value_is_number(op1) && js_value_is_number(op2)) {
@@ -7303,7 +7309,7 @@ static JS_OP_FN(jsop_eq)
             if (likely(JS_VALUE_IS_BOTH_INT(op1, op2))) {
                 sp[-2] = js_bool(JS_VALUE_GET_INT(op1) == JS_VALUE_GET_INT(op2));
                 sp--;
-            } else if (JS_VALUE_IS_BOTH_FLOAT(op1, op2)) {
+            } else if ((JS_JIT_NOTE(pc, op1, op2), JS_VALUE_IS_BOTH_FLOAT(op1, op2))) {
                 sp[-2] = js_bool(JS_VALUE_GET_FLOAT64(op1) == JS_VALUE_GET_FLOAT64(op2));
                 sp--;
             } else if (js_value_is_number(op1) && js_value_is_number(op2)) {
@@ -7357,7 +7363,7 @@ static JS_OP_FN(jsop_neq)
             if (likely(JS_VALUE_IS_BOTH_INT(op1, op2))) {
                 sp[-2] = js_bool(JS_VALUE_GET_INT(op1) != JS_VALUE_GET_INT(op2));
                 sp--;
-            } else if (JS_VALUE_IS_BOTH_FLOAT(op1, op2)) {
+            } else if ((JS_JIT_NOTE(pc, op1, op2), JS_VALUE_IS_BOTH_FLOAT(op1, op2))) {
                 sp[-2] = js_bool(JS_VALUE_GET_FLOAT64(op1) != JS_VALUE_GET_FLOAT64(op2));
                 sp--;
             } else if (js_value_is_number(op1) && js_value_is_number(op2)) {
@@ -7411,7 +7417,7 @@ static JS_OP_FN(jsop_strict_eq)
             if (likely(JS_VALUE_IS_BOTH_INT(op1, op2))) {
                 sp[-2] = js_bool(JS_VALUE_GET_INT(op1) == JS_VALUE_GET_INT(op2));
                 sp--;
-            } else if (JS_VALUE_IS_BOTH_FLOAT(op1, op2)) {
+            } else if ((JS_JIT_NOTE(pc, op1, op2), JS_VALUE_IS_BOTH_FLOAT(op1, op2))) {
                 sp[-2] = js_bool(JS_VALUE_GET_FLOAT64(op1) == JS_VALUE_GET_FLOAT64(op2));
                 sp--;
             } else if (js_value_is_number(op1) && js_value_is_number(op2)) {
@@ -7465,7 +7471,7 @@ static JS_OP_FN(jsop_strict_neq)
             if (likely(JS_VALUE_IS_BOTH_INT(op1, op2))) {
                 sp[-2] = js_bool(JS_VALUE_GET_INT(op1) != JS_VALUE_GET_INT(op2));
                 sp--;
-            } else if (JS_VALUE_IS_BOTH_FLOAT(op1, op2)) {
+            } else if ((JS_JIT_NOTE(pc, op1, op2), JS_VALUE_IS_BOTH_FLOAT(op1, op2))) {
                 sp[-2] = js_bool(JS_VALUE_GET_FLOAT64(op1) != JS_VALUE_GET_FLOAT64(op2));
                 sp--;
             } else if (js_value_is_number(op1) && js_value_is_number(op2)) {
@@ -8181,7 +8187,7 @@ static JS_OP_FN(jsop_sub)
                 else
                     sp[-2] = js_int32(r);
                 sp--;
-            } else if (JS_VALUE_IS_BOTH_FLOAT(op1, op2)) {
+            } else if ((JS_JIT_NOTE(pc, op1, op2), JS_VALUE_IS_BOTH_FLOAT(op1, op2))) {
                 JS_X87_FPCW_SAVE_AND_ADJUST(fpcw);
                 sp[-2] = js_float64(JS_VALUE_GET_FLOAT64(op1) -
                                     JS_VALUE_GET_FLOAT64(op2));
@@ -8248,7 +8254,7 @@ static JS_OP_FN(jsop_mul)
                 }
                 sp[-2] = js_int32(r);
                 sp--;
-            } else if (JS_VALUE_IS_BOTH_FLOAT(op1, op2)) {
+            } else if ((JS_JIT_NOTE(pc, op1, op2), JS_VALUE_IS_BOTH_FLOAT(op1, op2))) {
                 JS_X87_FPCW_SAVE_AND_ADJUST(fpcw);
                 d = JS_VALUE_GET_FLOAT64(op1) * JS_VALUE_GET_FLOAT64(op2);
                 JS_X87_FPCW_RESTORE(fpcw);
@@ -8304,7 +8310,7 @@ static JS_OP_FN(jsop_div)
                 v2 = JS_VALUE_GET_INT(op2);
                 sp[-2] = js_number((double)v1 / (double)v2);
                 sp--;
-            } else if (JS_VALUE_IS_BOTH_FLOAT(op1, op2)) {
+            } else if ((JS_JIT_NOTE(pc, op1, op2), JS_VALUE_IS_BOTH_FLOAT(op1, op2))) {
                 JS_X87_FPCW_SAVE_AND_ADJUST(fpcw);
                 sp[-2] = js_number(JS_VALUE_GET_FLOAT64(op1) /
                                    JS_VALUE_GET_FLOAT64(op2));
