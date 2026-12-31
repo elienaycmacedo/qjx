@@ -639,6 +639,52 @@ static int64_t js_jit_op_generic(JSContext *ctx, JSInterpFrame *f, JSValue *sp, 
             abort(); /* the translator hands only these to C */
         }
     }
+    case OP_apply_arguments: {
+        /* as jsop_apply_arguments(): x.apply(y, arguments) without the object
+           when apply is Function.prototype.apply */
+        uint32_t v = get_u32(pc - 4);
+        int idx = v & 0xffff, i, argc = f->argc;
+        bool mapped = v >> 16;
+        JSValue *var_buf = sf->var_buf, ret;
+        JSValueConst *argv = f->argv;
+
+        sf->cur_pc = pc;
+        if (likely(JS_IsUndefined(var_buf[idx]) &&
+                   JS_IsCFunction(ctx, sp[-2], (JSCFunction *)js_function_apply, 0) &&
+                   JS_IsFunction(ctx, sp[-3])) &&
+            (!mapped || f->arg_buf == argv || argc <= 16)) {
+            JSValueConst *vals = argv;
+            JSValue tmp[16];
+            if (mapped && f->arg_buf != argv) {
+                for (i = 0; i < argc; i++)
+                    tmp[i] = i < b->arg_count ? f->arg_buf[i] : argv[i];
+                vals = vc(tmp);
+            }
+            ret = JS_Call(ctx, sp[-3], sp[-1], argc, vals);
+        } else {
+            if (JS_IsUndefined(var_buf[idx])) {
+                JSValue args;
+                if (mapped)
+                    args = js_build_mapped_arguments(ctx, argc, argv, sf, min_int(argc, b->arg_count));
+                else
+                    args = js_build_arguments(ctx, argc, argv);
+                if (unlikely(JS_IsException(args)))
+                    goto exception;
+                var_buf[idx] = args;
+            }
+            {
+                JSValue call_args[2] = { sp[-1], var_buf[idx] };
+                ret = JS_CallInternal(ctx, sp[-2], sp[-3], JS_UNDEFINED, 2, vc(call_args), 0);
+            }
+        }
+        if (unlikely(JS_IsException(ret)))
+            goto exception;
+        JS_FreeValue(ctx, sp[-3]);
+        JS_FreeValue(ctx, sp[-2]);
+        JS_FreeValue(ctx, sp[-1]);
+        sp[-3] = ret;
+        return 0;
+    }
     default:
         abort();
     }
@@ -2316,6 +2362,7 @@ static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *
     case OP_neg: case OP_plus: case OP_not:
     case OP_instanceof: case OP_typeof:
     case OP_object:
+    case OP_apply_arguments:
         jit_helper(g, JIT_H_GENERIC, level, next, 1, G_INT(op), G_INT(0));
         break;
     case OP_get_length: {
