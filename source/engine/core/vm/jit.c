@@ -764,7 +764,7 @@ static void js_jit_free_code(JSRuntime *rt, JSFunctionBytecode *b)
     b->jit = NULL;
     if (b->jit_shape) {
         for (int i = 0; i <= b->byte_code_len; i++) {
-            if (b->jit_shape[i])
+            if (b->jit_shape[i] && b->jit_shape[i] != JS_JIT_POLY_SHAPE)
                 js_free_shape(rt, b->jit_shape[i]);
         }
         js_free_rt(rt, b->jit_shape);
@@ -1346,7 +1346,7 @@ static JSShape *jit_feedback_shape(JSJitGen *g, int pc_after, JSAtom atom, bool 
     JSShapeProperty *prs;
     int idx;
 
-    if (!b->jit_shape || !b->ic || !(sh = b->jit_shape[pc_after]) || !sh->is_hashed)
+    if (!b->jit_shape || !b->ic || !(sh = b->jit_shape[pc_after]) || sh == JS_JIT_POLY_SHAPE || !sh->is_hashed)
         return NULL;
     idx = b->ic[pc_after] - 1;
     if (idx < 0 || idx >= sh->prop_count)

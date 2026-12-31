@@ -75,10 +75,12 @@ static void js_jit_note_shape(JSRuntime *rt, JSFunctionBytecode *b, size_t off, 
         if (!b->jit_shape)
             return;
     }
-    if (b->jit_shape[off] != sh) {
-        if (b->jit_shape[off])
-            js_free_shape(rt, b->jit_shape[off]);
+    /* a second shape: the site is polymorphic, marked 1, and no longer recorded */
+    if (!b->jit_shape[off]) {
         b->jit_shape[off] = js_dup_shape(sh);
+    } else if (b->jit_shape[off] != sh && b->jit_shape[off] != JS_JIT_POLY_SHAPE) {
+        js_free_shape(rt, b->jit_shape[off]);
+        b->jit_shape[off] = JS_JIT_POLY_SHAPE;
     }
 }
 #endif

@@ -938,6 +938,10 @@ typedef enum JSFunctionKindEnum {
     JS_FUNC_ASYNC_GENERATOR = (JS_FUNC_GENERATOR | JS_FUNC_ASYNC),
 } JSFunctionKindEnum;
 
+#ifdef TUXPO_JIT
+#define JS_JIT_POLY_SHAPE ((JSShape *)1)
+#endif
+
 typedef struct JSFunctionBytecode {
     JSGCObjectHeader header; /* must come first */
     uint8_t is_strict_mode : 1;
@@ -1002,7 +1006,7 @@ typedef struct JSFunctionBytecode {
        set the byte, counted; and the shapes that the machine code compares objects with,
        counted so that they are never changed in place (a hashed shape with another
        reference is cloned first) nor reused */
-    JSShape **jit_shape;
+    JSShape **jit_shape; /* JS_JIT_POLY_SHAPE where it saw two shapes */
     JSShape **jit_held;
     int jit_held_count;
 #endif
