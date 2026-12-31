@@ -231,8 +231,20 @@ static JSJitCode *js_jit_get(JSContext *ctx, JSFunctionBytecode *b);
 
 /* a call from machine code of a function that has machine code too: the frame of
    js_call_frame() without its other cases, and straight into the callee's code */
+static JSValue js_jit_call_direct2(JSContext *caller_ctx, JSValueConst func_obj, JSValueConst this_obj,
+                                   JSValueConst new_target, int argc, JSValueConst *argv,
+                                   bool copy_argv, int flags);
+
 static JSValue js_jit_call_direct(JSContext *caller_ctx, JSValueConst func_obj, JSValueConst this_obj,
                                   int argc, JSValueConst *argv, bool copy_argv)
+{
+    return js_jit_call_direct2(caller_ctx, func_obj, this_obj, JS_UNDEFINED, argc, argv, copy_argv, 0);
+}
+
+/* the same, for a constructor too (flags JS_CALL_FLAG_CONSTRUCTOR, with new_target) */
+static JSValue js_jit_call_direct2(JSContext *caller_ctx, JSValueConst func_obj, JSValueConst this_obj,
+                                   JSValueConst new_target, int argc, JSValueConst *argv,
+                                   bool copy_argv, int flags)
 {
     JSRuntime *rt = caller_ctx->rt;
     JSObject *p = JS_VALUE_GET_OBJ(func_obj);
@@ -244,7 +256,7 @@ static JSValue js_jit_call_direct(JSContext *caller_ctx, JSValueConst func_obj, 
         (c->level < 2 && ++b->jit_calls >= JS_JIT_HOT_CALLS)) {
         c = js_jit_get(caller_ctx, b);
         if (!c)
-            return JS_CallInternal(caller_ctx, func_obj, this_obj, JS_UNDEFINED, argc, argv, 0);
+            return JS_CallInternal(caller_ctx, func_obj, this_obj, new_target, argc, argv, flags);
     }
     JSInterpFrame fr;
     JSValue *local_buf, *var_buf, *stack_buf, *arg_buf;
@@ -263,7 +275,7 @@ static JSValue js_jit_call_direct(JSContext *caller_ctx, JSValueConst func_obj, 
     if (js_check_stack_overflow(rt, alloca_size))
         return JS_ThrowStackOverflow(caller_ctx);
     sf->is_strict_mode = b->is_strict_mode;
-    sf->is_constructor = false;
+    sf->is_constructor = (flags & JS_CALL_FLAG_CONSTRUCTOR) != 0;
     arg_buf = (JSValue *)argv;
     sf->arg_count = argc;
     sf->argc = argc;
@@ -298,10 +310,10 @@ static JSValue js_jit_call_direct(JSContext *caller_ctx, JSValueConst func_obj, 
     fr.caller_ctx = caller_ctx;
     fr.func_obj = func_obj;
     fr.this_obj = this_obj;
-    fr.new_target = JS_UNDEFINED;
+    fr.new_target = new_target;
     fr.argc = argc;
     fr.argv = argv;
-    fr.flags = 0;
+    fr.flags = flags;
     fr.b = b;
     fr.sf = sf;
     fr.local_buf = local_buf;
