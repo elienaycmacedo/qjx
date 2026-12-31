@@ -291,6 +291,11 @@ Wirch has three references:
   The engine keeps its objects below 2^48, and an allocation that lands above fails as out of
   memory. `-DJS_NAN_BOXING=0` builds the 16-byte value of QuickJS-ng, for comparison only, and
   `-DJS_CHECK_PTR48=1` has `JS_MKPTR` stop the program on a pointer above 2^48.
+- `wirch` ends without freeing the runtime object by object, since the system takes back all of
+  a process's memory at once; this is about a quarter of the time of `wirch -q`. `-d`, `-T` and
+  the variable `WIRCH_FREE_AT_EXIT` keep the full teardown, and the cli suite sets that variable
+  for every case. A program that embeds the engine still frees everything with
+  `JS_FreeRuntime`.
 
 ## Tests
 

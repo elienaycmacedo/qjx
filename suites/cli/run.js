@@ -13,13 +13,15 @@ const only = scriptArgs[1]; let failed = 0, n = 0, files = 0; const queue = [];
 // At most 3 processes at a time, in order of arrival.
 let active = 0; const waiting = [];
 async function slot(fn) { if (active >= 3) await new Promise(r => waiting.push(r)); active++; try { return await fn(); } finally { active--; waiting.shift()?.(); } }
+// Every case runs with WIRCH_FREE_AT_EXIT, so wirch frees the whole runtime at exit, as an embedder does, and a bad free shows here.
+const ENV = { ...std.getenviron(), WIRCH_FREE_AT_EXIT: "1" };
 // Runs a program with its output in files, which are read once it ends; ends it after 20 seconds.
 async function run(exe, args, input, cwd = here) {
   const k = files++, name = s => join(tmp, `run-${k}.${s}`), fds = [];
   try {
     std.writeFile(name("in"), input ?? "");
     for (const s of ["in", "out", "err"]) fds.push(os.open(name(s), s === "in" ? os.O_RDONLY : os.O_WRONLY | os.O_CREAT | os.O_TRUNC));
-    const pid = os.exec([exe, ...args], { block: false, cwd, stdin: fds[0], stdout: fds[1], stderr: fds[2] });
+    const pid = os.exec([exe, ...args], { block: false, cwd, env: ENV, stdin: fds[0], stdout: fds[1], stderr: fds[2] });
     for (const fd of fds.splice(0)) os.close(fd);
     let c = null;
     for (let t = Date.now(); c === null; await sleep(5)) {
