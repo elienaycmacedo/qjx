@@ -96,6 +96,7 @@ typedef struct JSJitState {
 static JSJitState *js_jit_now; /* MIR's error handler gets no context */
 static int js_jit_debug; /* TUXPO_JIT_DEBUG: a line on stderr for each compile */
 static uint32_t js_jit_exits[256]; /* with TUXPO_JIT_DEBUG: where the machine code hands over, by opcode */
+static uint32_t js_jit_generic[256]; /* with TUXPO_JIT_DEBUG: the instructions done by js_jit_op_generic */
 
 static void js_jit_find_htmldda(void);
 static void js_jit_free_arena(JSRuntime *rt, JSJitState *j, JSJitArena *a);
@@ -421,6 +422,8 @@ static int64_t js_jit_op_generic(JSContext *ctx, JSInterpFrame *f, JSValue *sp, 
     JSValue val;
     int ret;
 
+    if (unlikely(js_jit_debug))
+        js_jit_generic[op & 255]++;
     switch (op) {
     case OP_add:
         sf->cur_pc = pc;
@@ -721,6 +724,9 @@ static void js_jit_free_rt(JSRuntime *rt)
         for (int i = 0; i < 256; i++)
             if (js_jit_exits[i])
                 fprintf(stderr, "jit exits at op %d: %u\n", i, js_jit_exits[i]);
+        for (int i = 0; i < 256; i++)
+            if (js_jit_generic[i])
+                fprintf(stderr, "jit generic op %d: %u\n", i, js_jit_generic[i]);
     }
     if (j->cur)
         js_jit_free_arena(rt, j, j->cur);
@@ -1183,6 +1189,14 @@ static void jit_element_probe(JSJitGen *g, MIR_reg_t obj, MIR_reg_t idx, MIR_lab
     G_EMIT(MIR_MOV, G_REG(g->t5), G_MEM(g->t5, offsetof(JSObject, u.array.u.values)));
 }
 
+/* jumps to generic if both values are small integers */
+static void jit_need_not_ints(JSJitGen *g, MIR_reg_t a, MIR_reg_t b2, MIR_label_t generic)
+{
+    G_EMIT(MIR_OR, G_REG(g->t3), G_REG(a), G_REG(b2));
+    G_EMIT(MIR_URSH, G_REG(g->t3), G_REG(g->t3), G_INT(32));
+    G_EMIT(MIR_BEQ, G_LAB(generic), G_REG(g->t3), G_INT(0));
+}
+
 /* bails out at pos unless both values are small integers */
 static void jit_need_ints(JSJitGen *g, MIR_reg_t a, MIR_reg_t b2, MIR_label_t bail)
 {
@@ -1276,6 +1290,29 @@ static void jit_store_float(JSJitGen *g, int k, MIR_reg_t d)
     G_EMIT(MIR_JMP, G_LAB(done));
     MIR_append_insn(g->c, g->func, nan);
     G_EMIT(MIR_MOV, G_SLOT(k), G_UINT(JS_NAN));
+    MIR_append_insn(g->c, g->func, done);
+}
+
+/* the value of slot k, in reg, as an int32 in the low half of reg (an int as it
+   is, a float whose integer part fits in an int32 truncated, as ToInt32 does);
+   any other value to slow, with reg changed but the slot as it was */
+static void jit_to_int32(JSJitGen *g, int k, MIR_reg_t reg, MIR_label_t slow)
+{
+    MIR_label_t done = jit_new_label(g);
+
+    G_EMIT(MIR_URSH, G_REG(g->t3), G_REG(reg), G_INT(32));
+    G_EMIT(MIR_BEQ, G_LAB(done), G_REG(g->t3), G_INT(0));
+    G_EMIT(MIR_RSH, G_REG(g->t3), G_REG(reg), G_INT(48));
+    G_EMIT(MIR_ADD, G_REG(g->t3), G_REG(g->t3), G_INT(-JS_TAG_FIRST));
+    G_EMIT(MIR_UBLT, G_LAB(slow), G_REG(g->t3), G_INT(JS_TAG_FLOAT64 - JS_TAG_FIRST));
+    G_EMIT(MIR_ADD, G_REG(g->t4), G_REG(reg), G_UINT((uint64_t)JS_FLOAT64_TAG_ADDEND << 48));
+    G_EMIT(MIR_MOV, G_MSLOT(k), G_REG(g->t4));
+    G_EMIT(MIR_DMOV, G_REG(g->d1), G_DSLOT(k));
+    /* NaN, infinities and numbers outside the int32 range do not come back the same */
+    G_EMIT(MIR_D2I, G_REG(g->t4), G_REG(g->d1));
+    G_EMIT(MIR_EXT32, G_REG(g->t3), G_REG(g->t4));
+    G_EMIT(MIR_BNE, G_LAB(slow), G_REG(g->t3), G_REG(g->t4));
+    G_EMIT(MIR_UEXT32, G_REG(reg), G_REG(g->t4));
     MIR_append_insn(g->c, g->func, done);
 }
 
@@ -2141,7 +2178,9 @@ static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *
         use_slow = 1;
         G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(level - 2));
         G_EMIT(MIR_MOV, G_REG(t2), G_SLOT(level - 1));
-        jit_need_ints(g, t1, t2, slow);
+        /* a float whose integer part is an int32 too, as in x | 0 */
+        jit_to_int32(g, level - 2, t1, slow);
+        jit_to_int32(g, level - 1, t2, slow);
         G_EMIT(op == OP_and ? MIR_AND : op == OP_or ? MIR_OR : MIR_XOR, G_REG(t1), G_REG(t1), G_REG(t2));
         G_EMIT(MIR_MOV, G_SLOT(level - 2), G_REG(t1));
         break;
@@ -2150,7 +2189,8 @@ static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *
         use_slow = 1;
         G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(level - 2));
         G_EMIT(MIR_MOV, G_REG(t2), G_SLOT(level - 1));
-        jit_need_ints(g, t1, t2, slow);
+        jit_to_int32(g, level - 2, t1, slow);
+        jit_to_int32(g, level - 1, t2, slow);
         G_EMIT(MIR_AND, G_REG(t2), G_REG(t2), G_INT(31));
         G_EMIT(op == OP_shl ? MIR_LSHS : MIR_RSHS, G_REG(t1), G_REG(t1), G_REG(t2));
         G_EMIT(MIR_UEXT32, G_REG(t1), G_REG(t1));
@@ -2222,8 +2262,58 @@ static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *
         jit_free_slot(g, t1, level - 1);
         g->out_kind = JK_PRIM | JK_BOOL;
         break;
-    case OP_div: case OP_mod: case OP_pow: case OP_shr:
-    case OP_neg: case OP_plus: case OP_not: case OP_lnot:
+    case OP_lnot: {
+        /* int, bool, null and undefined: their low half is zero when they are falsy
+           (as the interpreter tests them); an object is truthy unless it is IsHTMLDDA */
+        MIR_label_t generic = jit_new_label(g), out = jit_new_label(g), obj = jit_new_label(g);
+        G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(level - 1));
+        if (g->kind[level - 1] & JK_BOOL) {
+            G_EMIT(MIR_XOR, G_REG(t1), G_REG(t1), G_INT(1));
+            G_EMIT(MIR_MOV, G_SLOT(level - 1), G_REG(t1));
+            g->out_kind = JK_PRIM | JK_BOOL;
+            break;
+        }
+        G_EMIT(MIR_URSH, G_REG(g->t3), G_REG(t1), G_INT(48));
+        G_EMIT(MIR_BEQ, G_LAB(obj), G_REG(g->t3), G_INT((uint16_t)JS_TAG_OBJECT));
+        G_EMIT(MIR_UBGT, G_LAB(generic), G_REG(g->t3), G_INT(JS_TAG_UNDEFINED));
+        G_EMIT(MIR_UEXT32, G_REG(g->t6), G_REG(t1));
+        G_EMIT(MIR_EQ, G_REG(g->t6), G_REG(g->t6), G_INT(0));
+        G_EMIT(MIR_OR, G_REG(g->t6), G_REG(g->t6), G_UINT(JS_MKVAL(JS_TAG_BOOL, 0)));
+        G_EMIT(MIR_MOV, G_SLOT(level - 1), G_REG(g->t6));
+        G_EMIT(MIR_JMP, G_LAB(out));
+        MIR_append_insn(g->c, g->func, obj);
+        jit_if_htmldda(g, t1, g->t6, generic);
+        G_EMIT(MIR_MOV, G_SLOT(level - 1), G_UINT(JS_MKVAL(JS_TAG_BOOL, 0)));
+        jit_free_slot(g, t1, level - 1);
+        G_EMIT(MIR_JMP, G_LAB(out));
+        MIR_append_insn(g->c, g->func, generic);
+        jit_helper(g, JIT_H_GENERIC, level, next, 1, G_INT(op), G_INT(0));
+        MIR_append_insn(g->c, g->func, out);
+        g->out_kind = JK_PRIM | JK_BOOL;
+        break;
+    }
+    case OP_div:
+        if (jit_fb(g, pos) & JS_JIT_FB_FLOAT) {
+            /* where the interpreter saw floats: in doubles, with a float result as
+               the interpreter gives for two floats (two ints go to the helper, which
+               gives an int when the quotient is one) */
+            MIR_label_t generic = jit_new_label(g), out = jit_new_label(g);
+            G_EMIT(MIR_MOV, G_REG(t1), G_SLOT(level - 2));
+            G_EMIT(MIR_MOV, G_REG(t2), G_SLOT(level - 1));
+            jit_need_not_ints(g, t1, t2, generic);
+            jit_load_numbers(g, level - 2, t1, t2, generic);
+            G_EMIT(MIR_DDIV, G_REG(g->d1), G_REG(g->d1), G_REG(g->d2));
+            jit_store_float(g, level - 2, g->d1);
+            G_EMIT(MIR_JMP, G_LAB(out));
+            MIR_append_insn(g->c, g->func, generic);
+            jit_helper(g, JIT_H_GENERIC, level, next, 1, G_INT(op), G_INT(0));
+            MIR_append_insn(g->c, g->func, out);
+            break;
+        }
+        jit_helper(g, JIT_H_GENERIC, level, next, 1, G_INT(op), G_INT(0));
+        break;
+    case OP_mod: case OP_pow: case OP_shr:
+    case OP_neg: case OP_plus: case OP_not:
     case OP_instanceof: case OP_typeof:
     case OP_object:
         jit_helper(g, JIT_H_GENERIC, level, next, 1, G_INT(op), G_INT(0));
