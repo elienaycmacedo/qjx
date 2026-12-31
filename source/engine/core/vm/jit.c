@@ -1898,7 +1898,8 @@ static void jit_if_htmldda(JSJitGen *g, MIR_reg_t reg, MIR_reg_t tmp, MIR_label_
    generic. The values stay on the stack, with their references */
 static void jit_eq_simple(JSJitGen *g, int op, MIR_reg_t a, MIR_reg_t b, MIR_reg_t res, MIR_label_t generic)
 {
-    MIR_label_t same = jit_new_label(g), done = jit_new_label(g);
+    MIR_label_t same = jit_new_label(g), done = jit_new_label(g), str = jit_new_label(g);
+    MIR_label_t after = jit_new_label(g);
     MIR_reg_t t3 = g->t3, t4 = g->t4;
     bool loose = op == OP_eq || op == OP_neq, neg = op == OP_neq || op == OP_strict_neq;
 
@@ -1906,11 +1907,42 @@ static void jit_eq_simple(JSJitGen *g, int op, MIR_reg_t a, MIR_reg_t b, MIR_reg
     G_EMIT(MIR_URSH, G_REG(t3), G_REG(a), G_INT(48));
     G_EMIT(MIR_ADD, G_REG(res), G_REG(t3), G_INT(1));
     G_EMIT(MIR_AND, G_REG(res), G_REG(res), G_INT(0xffff));
-    G_EMIT(MIR_UBGT, G_LAB(generic), G_REG(res), G_INT(4));
+    G_EMIT(MIR_UBGT, G_LAB(str), G_REG(res), G_INT(4));
     G_EMIT(MIR_URSH, G_REG(t4), G_REG(b), G_INT(48));
     G_EMIT(MIR_ADD, G_REG(res), G_REG(t4), G_INT(1));
     G_EMIT(MIR_AND, G_REG(res), G_REG(res), G_INT(0xffff));
     G_EMIT(MIR_UBGT, G_LAB(generic), G_REG(res), G_INT(4));
+    G_EMIT(MIR_JMP, G_LAB(after));
+    /* two flat strings (== and === alike): the same string, or different lengths,
+       or two different atoms (an atom is the only string of its contents) decide;
+       other pairs compare their characters in the helper */
+    MIR_append_insn(g->c, g->func, str);
+    G_EMIT(MIR_BNE, G_LAB(generic), G_REG(t3), G_INT((uint16_t)JS_TAG_STRING));
+    G_EMIT(MIR_URSH, G_REG(t4), G_REG(b), G_INT(48));
+    G_EMIT(MIR_BNE, G_LAB(generic), G_REG(t4), G_INT((uint16_t)JS_TAG_STRING));
+    G_EMIT(MIR_BEQ, G_LAB(same), G_REG(a), G_REG(b));
+    {
+        MIR_label_t differ = jit_new_label(g);
+        G_EMIT(MIR_LSH, G_REG(t3), G_REG(a), G_INT(16));
+        G_EMIT(MIR_RSH, G_REG(t3), G_REG(t3), G_INT(16));
+        G_EMIT(MIR_LSH, G_REG(t4), G_REG(b), G_INT(16));
+        G_EMIT(MIR_RSH, G_REG(t4), G_REG(t4), G_INT(16));
+        G_EMIT(MIR_MOV, G_REG(res), MIR_new_mem_op(g->c, MIR_T_U32, 0, t3, 0, 1));
+        G_EMIT(MIR_XOR, G_REG(res), G_REG(res), MIR_new_mem_op(g->c, MIR_T_U32, 0, t4, 0, 1));
+        G_EMIT(MIR_AND, G_REG(res), G_REG(res), G_INT(0x7fffffff));
+        G_EMIT(MIR_BNE, G_LAB(differ), G_REG(res), G_INT(0));
+        /* the same length: both atoms (atom_type, the top 2 bits of the second word) differ */
+        G_EMIT(MIR_MOV, G_REG(res), MIR_new_mem_op(g->c, MIR_T_U32, 4, t3, 0, 1));
+        G_EMIT(MIR_URSH, G_REG(res), G_REG(res), G_INT(30));
+        G_EMIT(MIR_BEQ, G_LAB(generic), G_REG(res), G_INT(0));
+        G_EMIT(MIR_MOV, G_REG(res), MIR_new_mem_op(g->c, MIR_T_U32, 4, t4, 0, 1));
+        G_EMIT(MIR_URSH, G_REG(res), G_REG(res), G_INT(30));
+        G_EMIT(MIR_BEQ, G_LAB(generic), G_REG(res), G_INT(0));
+        MIR_append_insn(g->c, g->func, differ);
+        G_EMIT(MIR_MOV, G_REG(res), G_INT(neg));
+        G_EMIT(MIR_JMP, G_LAB(done));
+    }
+    MIR_append_insn(g->c, g->func, after);
     if (loose) {
         MIR_label_t a_not_nullish = jit_new_label(g), both = jit_new_label(g), unequal = jit_new_label(g);
         G_EMIT(MIR_BEQ, G_LAB(same), G_REG(t3), G_REG(t4));
