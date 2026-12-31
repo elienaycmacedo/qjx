@@ -14,8 +14,11 @@
 extern int (*js_std_zone_changed)(const char *name);   /* quickjs-libc.c: std.setenv("TZ", ...) */
 #define core_intrinsics(ctx) (js_std_zone_changed = JS_SetLocalZone, JS_AddIntrinsicIntl(ctx) || JS_AddIntrinsicTemporal(ctx, JS_GetIntlTemporalHost()))
 #endif
-/* .ts, .tsx, .jsx... by the name; --ts and --jsx apply to what has no file ("<cmdline>", "<stdin>", "<evalScript>") */
+/* the global console and the timers (console.c); what they hold goes with the context, also in a worker */
 int qjs_base(JSContext *ctx);
+void qjs_base_free(JSContext *ctx);
+#define JS_FreeContext(ctx) (qjs_base_free(ctx), JS_FreeContext(ctx))
+/* .ts, .tsx, .jsx... by the name; --ts and --jsx apply to what has no file ("<cmdline>", "<stdin>", "<evalScript>") */
 extern int qjs_lang;
 extern bool qjs_pure;   /* a context with only the language */
 int qjs_tsconfig(const char *name);   /* the flags that its tsconfig.json gives a TypeScript file, see tsconfig.h */

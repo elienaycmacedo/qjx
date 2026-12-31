@@ -79,7 +79,7 @@ pub fn build(b: *std.Build) void {
     const bytecode = b.addExecutable(.{ .name = "bytecode", .root_module = tool });
     bytecode.stack_size = 8 << 20;
     const embedded = b.addWriteFiles();
-    for ([_][2][]const u8{ .{ "repl", "<repl>" }, .{ "base", "wirch:base" }, .{ "console", "wirch:console" }, .{ "inspect", "wirch:inspect" } }) |s| {
+    for ([_][2][]const u8{ .{ "repl", "<repl>" }, .{ "console", "wirch:console" }, .{ "inspect", "wirch:inspect" } }) |s| {
         const run = b.addRunArtifact(bytecode);
         run.addFileArg(b.path(b.fmt("source/runner/{s}.js", .{s[0]})));
         run.addArg(s[1]);

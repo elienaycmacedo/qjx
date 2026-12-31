@@ -1,4 +1,4 @@
-// util.inspect, util.format and util.formatWithOptions, in the Node format that Bun 1.5.0 uses (the console has another format: see base.js).
+// util.inspect, util.format and util.formatWithOptions, in the Node format that Bun 1.5.0 uses (the console has another format: see console.c).
 (function (N, G) {
 "use strict";
 const { E, classOf } = N, { apply, ownKeys } = Reflect, { getPrototypeOf, getOwnPropertyDescriptor: descriptor, getOwnPropertyNames, getOwnPropertySymbols, keys: keysOf, hasOwn } = Object;

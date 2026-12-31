@@ -298,8 +298,9 @@ static bool js_in_proto_chain(JSValueConst obj, JSValueConst val)
     return false;
 }
 
-/* own error stack mode: frame of the runtime itself, or a native function
-   called by it */
+/* own error stack mode: frame of the runtime itself, a native function
+   called by it, or a native function of the host named with its prefix (the
+   one that runs a timer's callback) */
 static bool js_is_hidden_frame(JSContext *ctx, JSStackFrame *sf)
 {
     const char *hide = ctx->rt->own_error_stack;
@@ -309,6 +310,13 @@ static bool js_is_hidden_frame(JSContext *ctx, JSStackFrame *sf)
 
     if (!hide || !*hide)
         hide = "wirch:";
+    if (!js_class_has_bytecode(JS_VALUE_GET_OBJ(sf->cur_func)->class_id)) {
+        const char *name = get_func_name(ctx, sf->cur_func);
+        bool own = name && !strncmp(name, hide, strlen(hide));
+        JS_FreeCString(ctx, name);
+        if (own)
+            return true;
+    }
     while (sf && !js_class_has_bytecode(JS_VALUE_GET_OBJ(sf->cur_func)->class_id))
         sf = sf->prev_frame;
     if (!sf)
