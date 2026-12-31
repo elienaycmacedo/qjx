@@ -1,11 +1,11 @@
 //! Wirch: the engine, its executables and its test suites, built only with Zig (0.17.1).
 //! build.bat and build.sh run this with the right Zig; `zig build` works as well.
 //!
-//!   zig build                  qjts (without Intl), qjtx and wirch (with Intl), into output/bin/
-//!   zig build qjts             qjts alone, which needs no ICU
+//!   zig build                  wirch, the one executable (with Intl), into output/bin/
 //!   zig build static           the engine as objects, to link into other programs, into output/lib/
 //!   zig build qjsc             qjsc, quickjs-ng's compiler of JavaScript to bytecode or C
-//!   zig build bench            qjts and bench-embed, the C API benchmark of suites/bench/
+//!   zig build bench            wirch and bench-embed, the C API benchmark of suites/bench/
+//!   zig build others           Bellard's QuickJS and quickjs-ng, for suites/bench/run.js --others
 //!   zig build test             every test suite, with one log in output/log/ (see suites/run.js)
 //!   zig build test -- STEP...  only these steps: cli typescript engine static test262 bench
 //!   zig build test-cli         one suite: test-cli, test-typescript, test-engine, test-static,
@@ -26,6 +26,12 @@ const typescript_url = "https://github.com/microsoft/TypeScript";
 const typescript_commit = "89f33179f4362995cc4a9d523e49493f52127b31";
 const mir_url = "https://github.com/vnmakarov/mir";
 const mir_commit = "ed184d2b76211f07093ba4e43712a0eadab7c4a9"; // MIR 1.1.1, as tested in _studio
+// The engines that `zig build others` builds for suites/bench/run.js --others.
+const quickjs_url = "https://github.com/bellard/quickjs";
+const quickjs_commit = "f0fd61a8dcbd85ab6cacd6fb48bef919c0bb6930"; // QuickJS 2026-06-04
+const quickjs_version = "\"2026-06-04\"";
+const quickjs_ng_url = "https://github.com/quickjs-ng/quickjs";
+const quickjs_ng_commit = "1be9d97be830a174ac53ff64fa3d819d264c62df"; // quickjs-ng v0.19.0, Wirch's base
 const typescript_paths = [_][]const u8{ "tsc/testdata/tests/cases/compiler", "tsc/testdata/tests/cases/conformance", "tsc/testdata/baselines/reference/compiler", "tsc/testdata/baselines/reference/conformance" };
 
 const core = [_][]const u8{ "source/engine/wirch.c", "source/engine/libregexp.c", "source/engine/libunicode.c", "source/engine/dtoa.c" };
@@ -81,23 +87,16 @@ pub fn build(b: *std.Build) void {
         _ = embedded.addCopyFile(run.addOutputFileArg(name), name);
     }
 
-    // qjts: the engine without Intl. qjtx and wirch: with Intl; wirch is qjtx under its own name
-    // for now, and gets the platform tools (fusion, the Wirch language, the agent harness) later.
-    const qjts = program(b, "qjts", target, flags, version, embedded.getDirectory());
-    qjts.root_module.addCMacro("WIRCH_NO_INTL", "1");
-    const qjtx = program(b, "qjtx", target, flags, version, embedded.getDirectory());
+    // wirch: the one executable, with Intl; it gets the platform tools (fusion, the Wirch
+    // language, the agent harness) later. The engine without Intl is for embedding only, as
+    // the objects of `zig build static` (WIRCH_NO_INTL in source/runner/host.h).
     const wirch = program(b, "wirch", target, flags, version, embedded.getDirectory());
-    wirch.root_module.addCMacro("WIRCH_PROG_NAME", "\"wirch\"");
     const lib = intl(b, target, icu);
-    for ([_]*std.Build.Step.Compile{ qjtx, wirch }) |exe| withIntl(b, exe, flags, icu, lib);
+    withIntl(b, wirch, flags, icu, lib);
 
     const out = b.addUpdateSourceFiles();
     b.getInstallStep().dependOn(&out.step);
-    for ([_]*std.Build.Step.Compile{ qjts, qjtx, wirch }) |exe| put(b, out, exe);
-    const qjts_step = b.step("qjts", "Build qjts alone into output/bin/");
-    const qjts_out = b.addUpdateSourceFiles();
-    qjts_step.dependOn(&qjts_out.step);
-    put(b, qjts_out, qjts);
+    put(b, out, wirch);
 
     const qjsc = b.step("qjsc", "Build qjsc into output/bin/");
     const qjsc_out = b.addUpdateSourceFiles();
@@ -105,7 +104,7 @@ pub fn build(b: *std.Build) void {
     put(b, qjsc_out, helper(b, "qjsc", "source/engine/qjsc.c", host, host_flags, version));
 
     // The C API benchmark: the engine's sources alone, as the objects of `zig build static` hold them.
-    const bench = b.step("bench", "Build qjts and bench-embed, the C API benchmark of suites/bench/, into output/bin/");
+    const bench = b.step("bench", "Build wirch and bench-embed, the C API benchmark of suites/bench/, into output/bin/");
     const bench_out = b.addUpdateSourceFiles();
     bench.dependOn(&bench_out.step);
     const bm = module(b, target);
@@ -120,10 +119,10 @@ pub fn build(b: *std.Build) void {
         embed.stack_size = 8 << 20;
     }
     put(b, bench_out, embed);
-    put(b, bench_out, qjts);
+    put(b, bench_out, wirch);
 
     // What the suites run, for this machine: api-test and run-test262-core test the engine alone,
-    // as quickjs-ng's own tests expect; run-test262 has Intl and Temporal, as qjtx has, so that
+    // as quickjs-ng's own tests expect; run-test262 has Intl and Temporal, as wirch has, so that
     // test262 runs whole.
     const tools_out = b.addUpdateSourceFiles();
     // api-test runs with the 48-bit pointer check of wirch.h on, in the engine and in the test.
@@ -141,6 +140,69 @@ pub fn build(b: *std.Build) void {
 
     tests(b, fetcher, tools_out);
     staticObjects(b, target, host, host_flags, version);
+    others(b, fetcher, target, host, flags, host_flags);
+}
+
+/// `zig build others`: Bellard's QuickJS and quickjs-ng, from their sources, with this Zig and
+/// the same flags as Wirch's own executables, into output/bin/others/, so that
+/// suites/bench/run.js --others compares the three on the same machine. Each one is built as
+/// its own makefile builds qjs, without Bellard's optional Intl and Temporal.
+fn others(b: *std.Build, fetcher: *std.Build.Step.Compile, target: std.Build.ResolvedTarget, host: std.Build.ResolvedTarget, flags: []const []const u8, host_flags: []const []const u8) void {
+    const step = b.step("others", "Build Bellard's QuickJS and quickjs-ng into output/bin/others/, for suites/bench/run.js --others");
+    const out = b.addUpdateSourceFiles();
+    step.dependOn(&out.step);
+    const windows = target.result.os.tag == .windows;
+    // on Windows, with the MinGW ABI, which both of their libcs are written for
+    const gnu = struct {
+        fn of(bb: *std.Build, t: std.Build.ResolvedTarget) std.Build.ResolvedTarget {
+            if (t.result.os.tag != .windows) return t;
+            return bb.resolveTargetQuery(.{ .cpu_arch = t.result.cpu.arch, .os_tag = .windows, .abi = .gnu });
+        }
+    };
+    const target_gnu = gnu.of(b, target);
+    const host_gnu = gnu.of(b, host);
+    const libs = [_][]const u8{ "ws2_32", "advapi32" };
+
+    // quickjs-ng: the qjs of its CMakeLists.txt, whose REPL comes with it in gen/
+    const ng_fetch = fetch(b, fetcher, &.{ "git", "output/tmp/quickjs-ng", quickjs_ng_url, quickjs_ng_commit });
+    const ng_root = b.path("output/tmp/quickjs-ng");
+    const ngm = module(b, target_gnu);
+    ngm.addCSourceFiles(.{ .root = ng_root, .files = &.{ "qjs.c", "gen/repl.c", "gen/standalone.c", "quickjs.c", "libregexp.c", "libunicode.c", "dtoa.c", "quickjs-libc.c" }, .flags = cat(b, flags, &.{"-funsigned-char"}) });
+    ngm.addIncludePath(ng_root);
+    const ng = b.addExecutable(.{ .name = "qjs-quickjs-ng", .root_module = ngm });
+    ng.step.dependOn(ng_fetch);
+
+    // QuickJS: its qjsc, built for this machine, writes the REPL's C file from repl.js first
+    const qf = fetch(b, fetcher, &.{ "git", "output/tmp/quickjs", quickjs_url, quickjs_commit });
+    const q_root = b.path("output/tmp/quickjs");
+    const q_lib = [_][]const u8{ "quickjs.c", "dtoa.c", "libregexp.c", "libunicode.c", "cutils.c", "quickjs-libc.c" };
+    const q_extra = [_][]const u8{ "-fwrapv", "-DCONFIG_VERSION=" ++ quickjs_version, "-D__USE_MINGW_ANSI_STDIO" };
+    const qcm = module(b, host_gnu);
+    qcm.addCSourceFiles(.{ .root = q_root, .files = &(q_lib ++ [_][]const u8{"qjsc.c"}), .flags = cat(b, host_flags, &q_extra) });
+    qcm.addIncludePath(q_root);
+    const qjsc = b.addExecutable(.{ .name = "qjsc-quickjs", .root_module = qcm });
+    qjsc.step.dependOn(qf);
+    if (host.result.os.tag == .windows) for (libs) |lib| qcm.linkSystemLibrary(lib, .{});
+    const gen = b.addRunArtifact(qjsc);
+    gen.setCwd(q_root);
+    gen.addArgs(&.{ "-s", "-c", "-o" });
+    const repl = gen.addOutputFileArg("repl.c");
+    gen.addArgs(&.{ "-m", "repl.js" });
+    const qm = module(b, target_gnu);
+    qm.addCSourceFiles(.{ .root = q_root, .files = &(q_lib ++ [_][]const u8{"qjs.c"}), .flags = cat(b, flags, &q_extra) });
+    qm.addCSourceFile(.{ .file = repl, .flags = cat(b, flags, &q_extra) });
+    qm.addIncludePath(q_root);
+    const q = b.addExecutable(.{ .name = "qjs-quickjs", .root_module = qm });
+    q.step.dependOn(qf);
+
+    for ([_]*std.Build.Step.Compile{ ng, q }) |exe| {
+        if (windows) {
+            for (libs) |lib| exe.root_module.linkSystemLibrary(lib, .{});
+            exe.stack_size = 8 << 20;
+        }
+        const ext = if (windows) ".exe" else "";
+        out.addCopyFileToSource(exe.getEmittedBin(), b.fmt("output/bin/others/{s}{s}", .{ exe.name, ext }));
+    }
 }
 
 /// A step that runs the fetch tool (source/runner/fetch.zig) in the root of the repository.
@@ -153,7 +215,7 @@ fn fetch(b: *std.Build, fetcher: *std.Build.Step.Compile, args: []const []const 
     return &run.step;
 }
 
-/// `zig build test` and one step for each suite: qjtx runs suites/run.js after the build. The
+/// `zig build test` and one step for each suite: wirch runs suites/run.js after the build. The
 /// steps fetch-test262 and fetch-typescript download the data of those suites, and suites/run.js
 /// runs them before the suites, so that only the suites that run are downloaded.
 fn tests(b: *std.Build, fetcher: *std.Build.Step.Compile, built: *std.Build.Step.UpdateSourceFiles) void {
@@ -170,7 +232,7 @@ fn tests(b: *std.Build, fetcher: *std.Build.Step.Compile, built: *std.Build.Step
 }
 
 fn driver(b: *std.Build, built: *std.Build.Step.UpdateSourceFiles, steps: []const []const u8) *std.Build.Step.Run {
-    const exe = if (b.graph.host.result.os.tag == .windows) "output/bin/qjtx.exe" else "output/bin/qjtx";
+    const exe = if (b.graph.host.result.os.tag == .windows) "output/bin/wirch.exe" else "output/bin/wirch";
     const run = std.Build.Step.Run.create(b, "run suites/run.js");
     run.addFileArg(b.path(exe));
     run.addFileArg(b.path("suites/run.js"));
@@ -378,4 +440,9 @@ fn intl(b: *std.Build, target: std.Build.ResolvedTarget, icu: Icu) *std.Build.St
     const lib = b.addLibrary(.{ .name = "intl", .linkage = .static, .root_module = m });
     if (icu.fetch) |step| lib.step.dependOn(step);
     return lib;
+}
+
+/// Two lists of flags as one.
+fn cat(b: *std.Build, a: []const []const u8, c: []const []const u8) []const []const u8 {
+    return std.mem.concat(b.graph.arena, []const u8, &.{ a, c }) catch @panic("OOM");
 }

@@ -271,10 +271,17 @@ int JS_IsInstanceOf(JSContext *ctx, JSValueConst val, JSValueConst obj)
 /* return the value associated to the autoinit property or an exception */
 typedef JSValue JSAutoInitFunc(JSContext *ctx, JSObject *p, JSAtom atom, void *opaque);
 
+static JSValue js_autoinit_hook(JSContext *ctx, JSObject *p, JSAtom atom, void *opaque)
+{
+    JSLazyValueFunc *init = (JSLazyValueFunc *)opaque;
+    return init(ctx);
+}
+
 static JSAutoInitFunc *const js_autoinit_func_table[] = {
     js_instantiate_prototype, /* JS_AUTOINIT_ID_PROTOTYPE */
     js_module_ns_autoinit, /* JS_AUTOINIT_ID_MODULE_NS */
     JS_InstantiateFunctionListItem2, /* JS_AUTOINIT_ID_PROP */
+    js_autoinit_hook, /* JS_AUTOINIT_ID_HOOK */
 };
 
 /* warning: 'prs' is reallocated after it */

@@ -3,7 +3,7 @@
 # downloaded once to output/tmp/ (the PyPI wheel of Zig, checked by its SHA-256). The arguments
 # go to zig build as they are:
 #
-#   ./build.sh                  qjts, qjtx and wirch, into output/bin/
+#   ./build.sh                  wirch, into output/bin/
 #   ./build.sh test             every test suite, with a log in output/log/
 #   ./build.sh test -- engine   some of them (see build.zig for the steps)
 #

@@ -1,4 +1,4 @@
-// A declaration file only declares types: qjtx runs nothing from it.
+// A declaration file only declares types: wirch runs nothing from it.
 export const version: string;
 export function parse(text: string): Node;
 export default interface Node { kind: string }

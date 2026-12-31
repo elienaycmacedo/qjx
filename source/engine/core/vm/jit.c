@@ -211,10 +211,32 @@ static void js_jit_free_zero(JSContext *ctx, JSValue v)
 /* where the machine code goes on with a return after a tail call */
 static const uint8_t js_jit_return_op = OP_return;
 
-/* the interrupt poll of the backward branches: -1 with an exception pending */
+/* the interrupt poll of the backward branches: 1 with an exception pending, 2 when
+   the type feedback changed under the code of the running function, which then
+   goes back to the interpreter at the head of the loop: the interpreter polls at
+   once (interrupt_counter 1) and comes into new code from jsop_jit_osr(), so that
+   a long loop in a single call does not stay on the generic paths */
 static int64_t js_jit_poll(JSContext *ctx)
 {
-    return __js_poll_interrupts(ctx);
+    JSStackFrame *sf;
+    JSObject *p;
+    JSFunctionBytecode *b;
+
+    if (__js_poll_interrupts(ctx))
+        return 1;
+    sf = ctx->rt->current_stack_frame;
+    if (!sf || JS_VALUE_GET_TAG(sf->cur_func) != JS_TAG_OBJECT)
+        return 0;
+    p = JS_VALUE_GET_OBJ(sf->cur_func);
+    if (p->class_id != JS_CLASS_BYTECODE_FUNCTION)
+        return 0;
+    b = p->u.func.function_bytecode;
+    if (b->jit_changes && b->jit_recompiles < JS_JIT_RECOMPILES &&
+        (uintptr_t)b->jit > 1 && b->func_kind == JS_FUNC_NORMAL) {
+        ctx->interrupt_counter = 1;
+        return 2;
+    }
+    return 0;
 }
 
 
@@ -423,20 +445,21 @@ static int64_t js_jit_op_put_field(JSContext *ctx, JSInterpFrame *f, JSValue *sp
     int ret;
 
     if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT)) {
+        JSPropIC *e;
         p = JS_VALUE_GET_OBJ(obj);
-        prs = find_own_property_ic(ctx, b, pc, &pr, p, atom, false);
-        if (!prs) {
-            JSPropIC *e;
-            if (b->ic && (e = pic_get(b, pc - b->byte_code_buf)) &&
-                (e = pic_find(e, p->shape)) && e->to &&
-                e->epoch == rt->proto_epoch && p->extensible &&
-                p->class_id == JS_CLASS_OBJECT &&
-                pic_add(ctx, p, e, sp[-1])) {
-                JS_FreeValue(ctx, obj);
-                return 0;
-            }
-            goto slow_path;
+        /* the machine code tried the properties that the site has seen: a cached
+           addition first, since an entry with 'to' says the shape lacks the property */
+        if (b->ic && (e = pic_get(b, pc - b->byte_code_buf)) &&
+            (e = pic_find(e, p->shape)) && e->to &&
+            e->epoch == rt->proto_epoch && p->extensible &&
+            p->class_id == JS_CLASS_OBJECT &&
+            pic_add(ctx, p, e, sp[-1])) {
+            JS_FreeValue(ctx, obj);
+            return 0;
         }
+        prs = find_own_property_ic(ctx, b, pc, &pr, p, atom, false);
+        if (!prs)
+            goto slow_path;
         if (likely((prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE | JS_PROP_LENGTH)) == JS_PROP_WRITABLE)) {
             set_value(ctx, &pr->u.value, sp[-1]);
             JS_FreeValue(ctx, obj);
@@ -1730,6 +1753,102 @@ static int jit_fb(JSJitGen *g, int pos)
     return b->jit_fb ? b->jit_fb[pos + 1] : 0;
 }
 
+/* where JSObject.extensible is: its byte and bit, found once from a zeroed object */
+static int jit_ext_off = -1, jit_ext_mask;
+
+static void jit_find_extensible(void)
+{
+    JSObject a, b;
+    size_t i;
+
+    memset(&a, 0, sizeof(a));
+    memset(&b, 0, sizeof(b));
+    b.extensible = 1;
+    for (i = 0; i < sizeof(a); i++) {
+        if (((uint8_t *)&a)[i] != ((uint8_t *)&b)[i]) {
+            jit_ext_off = i;
+            jit_ext_mask = ((uint8_t *)&a)[i] ^ ((uint8_t *)&b)[i];
+            return;
+        }
+    }
+}
+
+static bool jit_hold_shape(JSJitGen *g, JSShape *sh);
+
+/* put_field that adds the property, inline, for the additions that the site's
+   cache recorded (pic_add): the object's shape is the old one, the object is a
+   plain extensible Object, the prototypes are as they were (proto_epoch) and the
+   new shape needs no larger property array. Each path stores the value, takes
+   the object to the new shape and frees the object's reference, then the
+   caller jumps over the helper; the code falls through to the helper when no
+   path fits. false when nothing was emitted */
+static bool jit_put_field_add(JSJitGen *g, MIR_reg_t obj, int level, int pc_after, MIR_label_t out)
+{
+    MIR_reg_t t3 = g->t3, t4 = g->t4, t5 = g->t5, t6 = g->t6;
+    JSFunctionBytecode *b = g->b;
+    JSPropIC *e;
+    MIR_label_t general;
+    int w, n = 0, way[JS_PIC_WAYS];
+
+    if (!b->ic || pc_after < 4 || !(e = pic_get(b, pc_after)))
+        return false;
+    if (jit_ext_off < 0)
+        jit_find_extensible();
+    for (w = 0; w < JS_PIC_WAYS; w++) {
+        JSShape *from = e[w].shape, *to = e[w].to;
+        if (from && to && from->is_hashed && to->is_hashed &&
+            e[w].epoch == g->rt->proto_epoch &&
+            from->prop_size == to->prop_size && to->prop_count >= 1 &&
+            jit_hold_shape(g, from) && jit_hold_shape(g, to))
+            way[n++] = w;
+    }
+    if (!n)
+        return false;
+    general = jit_new_label(g);
+    /* a plain extensible Object */
+    G_EMIT(MIR_MOV, G_REG(obj), G_SLOT(level - 2));
+    G_EMIT(MIR_URSH, G_REG(t3), G_REG(obj), G_INT(48));
+    G_EMIT(MIR_BNE, G_LAB(general), G_REG(t3), G_INT((uint16_t)JS_TAG_OBJECT));
+    G_EMIT(MIR_LSH, G_REG(t4), G_REG(obj), G_INT(16));
+    G_EMIT(MIR_RSH, G_REG(t4), G_REG(t4), G_INT(16));
+    G_EMIT(MIR_MOV, G_REG(t3), MIR_new_mem_op(g->c, MIR_T_U16, offsetof(JSObject, class_id), t4, 0, 1));
+    G_EMIT(MIR_BNE, G_LAB(general), G_REG(t3), G_INT(JS_CLASS_OBJECT));
+    G_EMIT(MIR_MOV, G_REG(t3), MIR_new_mem_op(g->c, MIR_T_U8, jit_ext_off, t4, 0, 1));
+    G_EMIT(MIR_AND, G_REG(t3), G_REG(t3), G_INT(jit_ext_mask));
+    G_EMIT(MIR_BEQ, G_LAB(general), G_REG(t3), G_INT(0));
+    /* the prototypes as the cache saw them */
+    G_EMIT(MIR_MOV, G_REG(t3), G_MEM(g->ctx, offsetof(JSContext, rt)));
+    G_EMIT(MIR_MOV, G_REG(t3), MIR_new_mem_op(g->c, MIR_T_U32, offsetof(JSRuntime, proto_epoch), t3, 0, 1));
+    for (w = 0; w < n; w++) {
+        JSShape *from = e[way[w]].shape, *to = e[way[w]].to;
+        MIR_label_t other = w + 1 < n ? jit_new_label(g) : general;
+        G_EMIT(MIR_MOV, G_REG(t5), G_MEM(t4, offsetof(JSObject, shape)));
+        G_EMIT(MIR_BNE, G_LAB(other), G_REG(t5), G_UINT((uintptr_t)from));
+        G_EMIT(MIR_BNE, G_LAB(general), G_REG(t3), G_UINT(e[way[w]].epoch));
+        /* the new shape, and the counts of both: the code holds the two shapes,
+           so the old one cannot go to zero here */
+        G_EMIT(MIR_MOV, G_MEM(t4, offsetof(JSObject, shape)), G_UINT((uintptr_t)to));
+        G_EMIT(MIR_MOV, G_REG(t6), G_UINT((uintptr_t)&JS_REF_COUNT(to)));
+        G_EMIT(MIR_MOV, G_REG(t5), MIR_new_mem_op(g->c, MIR_T_I32, 0, t6, 0, 1));
+        G_EMIT(MIR_ADD, G_REG(t5), G_REG(t5), G_INT(1));
+        G_EMIT(MIR_MOV, MIR_new_mem_op(g->c, MIR_T_I32, 0, t6, 0, 1), G_REG(t5));
+        G_EMIT(MIR_MOV, G_REG(t6), G_UINT((uintptr_t)&JS_REF_COUNT(from)));
+        G_EMIT(MIR_MOV, G_REG(t5), MIR_new_mem_op(g->c, MIR_T_I32, 0, t6, 0, 1));
+        G_EMIT(MIR_SUB, G_REG(t5), G_REG(t5), G_INT(1));
+        G_EMIT(MIR_MOV, MIR_new_mem_op(g->c, MIR_T_I32, 0, t6, 0, 1), G_REG(t5));
+        /* the value, moved from the stack into the new last property */
+        G_EMIT(MIR_MOV, G_REG(t5), G_MEM(t4, offsetof(JSObject, prop)));
+        G_EMIT(MIR_MOV, G_REG(t6), G_SLOT(level - 1));
+        G_EMIT(MIR_MOV, G_MEM(t5, (int64_t)(to->prop_count - 1) * (int64_t)sizeof(JSProperty)), G_REG(t6));
+        jit_call_free(g, obj);
+        G_EMIT(MIR_JMP, G_LAB(out));
+        if (w + 1 < n)
+            MIR_append_insn(g->c, g->func, other);
+    }
+    MIR_append_insn(g->c, g->func, general);
+    return true;
+}
+
 /* keeps a reference to a shape that the machine code compares with, for as long as
    the bytecode lives; false if out of memory */
 static bool jit_hold_shape(JSJitGen *g, JSShape *sh)
@@ -1978,6 +2097,8 @@ static void jit_poll(JSJitGen *g, int target, MIR_label_t to_bail)
                                                      MIR_new_ref_op(g->c, g->j->import_poll),
                                                      G_REG(g->t3), G_REG(g->ctx)));
     G_EMIT(MIR_BEQ, G_LAB(go_on), G_REG(g->t3), G_INT(0));
+    /* 2: new type feedback, the interpreter goes on at target (no exception) */
+    G_EMIT(MIR_BEQ, G_LAB(to_bail), G_REG(g->t3), G_INT(2));
     G_EMIT(MIR_MOV, MIR_new_mem_op(g->c, MIR_T_U8, offsetof(JSInterpFrame, throwing), g->f, 0, 1), G_INT(1));
     G_EMIT(MIR_JMP, G_LAB(to_bail));
     MIR_append_insn(g->c, g->func, go_on);
@@ -2495,6 +2616,7 @@ static void jit_insn(JSJitGen *g, uint16_t *lv, int pos, int size, MIR_label_t *
         jit_call_free(g, t1);
         G_EMIT(MIR_JMP, G_LAB(out));
         MIR_append_insn(g->c, g->func, miss);
+        jit_put_field_add(g, t1, level, next, out);
         jit_helper(g, JIT_H_PUT_FIELD, level, next, 0, G_INT(0), G_INT(0));
         MIR_append_insn(g->c, g->func, out);
         break;
@@ -3587,6 +3709,13 @@ static JS_OP_FN(jsop_jit_osr)
 
     if (c == (void *)1)
         BREAK;
+    if (c && b->jit_changes && b->jit_recompiles < JS_JIT_RECOMPILES) {
+        /* the code left a loop for new type feedback (js_jit_poll): a new compile now,
+           even for a single change, since the loop may run long in this one call */
+        if (b->jit_changes < JS_JIT_RECOMPILE_CHANGES)
+            b->jit_changes = JS_JIT_RECOMPILE_CHANGES;
+        c = js_jit_get(ctx, b);
+    }
     if (!c && !(c = js_jit_get(ctx, b)))
         BREAK;
     for (i = 1; i < c->entry_count; i++) {

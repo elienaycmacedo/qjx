@@ -368,6 +368,30 @@ static int JS_DefineAutoInitProperty(JSContext *ctx, JSValueConst this_obj,
     return true;
 }
 
+/* a data property whose value 'init' makes the first time anything reads, defines or lists
+   it, as the engine does for its own prototypes: for objects that are costly to build and
+   that most programs never use. -1 with an exception, or if obj is not an object or the
+   property is there already */
+int JS_DefinePropertyLazy(JSContext *ctx, JSValueConst obj, const char *name,
+                          JSLazyValueFunc *init, int flags)
+{
+    JSAtom atom;
+    JSProperty *pr;
+    int ret;
+
+    if (JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT)
+        return -1;
+    atom = JS_NewAtom(ctx, name);
+    if (atom == JS_ATOM_NULL)
+        return -1;
+    if (find_own_property(&pr, JS_VALUE_GET_OBJ(obj), atom))
+        ret = -1;
+    else
+        ret = JS_DefineAutoInitProperty(ctx, obj, atom, JS_AUTOINIT_ID_HOOK, (void *)init, flags) < 0 ? -1 : 0;
+    JS_FreeAtom(ctx, atom);
+    return ret;
+}
+
 /* Like JS_DefinePropertyValue but borrows val (does not free it) */
 static int JS_DefinePropertyValueConst(JSContext *ctx, JSValueConst this_obj,
                                        JSAtom prop, JSValueConst val, int flags)

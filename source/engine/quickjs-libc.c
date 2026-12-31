@@ -1449,7 +1449,7 @@ static JSValue js_evalScript(JSContext *ctx, JSValueConst this_val,
         if (!str)
             return JS_EXCEPTION;
         /* Wirch: { filename } names the source, for its stack, its
-           relative imports and, in qjtx, its language (.ts, .d.ts, .tsx...) */
+           relative imports and, in wirch, its language (.ts, .d.ts, .tsx...) */
         if (argc >= 2) {
             obj = JS_GetPropertyStr(ctx, argv[1], "filename");
             if (JS_IsException(obj) ||

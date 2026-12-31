@@ -761,6 +761,12 @@ JS_EXTERN void JS_SetContextOpaque(JSContext *ctx, void *opaque);
 JS_EXTERN JSRuntime *JS_GetRuntime(JSContext *ctx);
 JS_EXTERN void JS_SetClassProto(JSContext *ctx, JSClassID class_id, JSValue obj);
 JS_EXTERN JSValue JS_GetClassProto(JSContext *ctx, JSClassID class_id);
+/* a data property of obj whose value init(ctx) makes the first time it is used (read,
+   defined, listed); flags are JS_PROP_CONFIGURABLE, JS_PROP_WRITABLE and JS_PROP_ENUMERABLE.
+   0, or -1 if obj is not an object, the property is there already or memory runs out */
+typedef JSValue JSLazyValueFunc(JSContext *ctx);
+JS_EXTERN int JS_DefinePropertyLazy(JSContext *ctx, JSValueConst obj, const char *name,
+                                    JSLazyValueFunc *init, int flags);
 JS_EXTERN JSValue JS_GetFunctionProto(JSContext *ctx);
 
 /* the following functions are used to select the intrinsic object to

@@ -1,5 +1,5 @@
-// Tests of Wirch's executables, qjtx and wirch (with Intl) and qjts (without Intl), run by qjtx itself:
-// output/bin/qjtx suites/cli/run.js [qjtx|qjts|wirch] [folder of the executables].
+// Tests of Wirch's executable, run by wirch itself:
+// output/bin/wirch suites/cli/run.js [wirch] [folder of the executables].
 // The expected output of the files in bun-files.js is Bun 1.5.0's, kept in bun/ and written again by bun-refs.js.
 import * as std from "qjs:std";
 import * as os from "qjs:os";
@@ -13,13 +13,15 @@ const only = scriptArgs[1]; let failed = 0, n = 0, files = 0; const queue = [];
 // At most 3 processes at a time, in order of arrival.
 let active = 0; const waiting = [];
 async function slot(fn) { if (active >= 3) await new Promise(r => waiting.push(r)); active++; try { return await fn(); } finally { active--; waiting.shift()?.(); } }
+// Every case runs with WIRCH_FREE_AT_EXIT, so wirch frees the whole runtime at exit, as an embedder does, and a bad free shows here.
+const ENV = { ...std.getenviron(), WIRCH_FREE_AT_EXIT: "1" };
 // Runs a program with its output in files, which are read once it ends; ends it after 20 seconds.
 async function run(exe, args, input, cwd = here) {
   const k = files++, name = s => join(tmp, `run-${k}.${s}`), fds = [];
   try {
     std.writeFile(name("in"), input ?? "");
     for (const s of ["in", "out", "err"]) fds.push(os.open(name(s), s === "in" ? os.O_RDONLY : os.O_WRONLY | os.O_CREAT | os.O_TRUNC));
-    const pid = os.exec([exe, ...args], { block: false, cwd, stdin: fds[0], stdout: fds[1], stderr: fds[2] });
+    const pid = os.exec([exe, ...args], { block: false, cwd, env: ENV, stdin: fds[0], stdout: fds[1], stderr: fds[2] });
     for (const fd of fds.splice(0)) os.close(fd);
     let c = null;
     for (let t = Date.now(); c === null; await sleep(5)) {
@@ -43,9 +45,9 @@ const fromBun = {}; for (const f of BUN) fromBun[f] = std.loadFile(join(here, "b
 const CLONE = `DataCloneError DataCloneError DataCloneError DataCloneError DataCloneError RangeError\n` + [["base", "Error", "e"], ["type", "TypeError", "t"], ["agg", "Error", "a"], ["sub", "Error", "s"], ["nomsg", "Error"], ["empty", "RangeError"], ["objmsg", "Error", "conv"], ["getmsg", "Error"], ["nullproto", "Error", "p"], ["nm", "SyntaxError", "nm"]].map(([k, t, m]) => { const s = `${t} ${t} ${m ?? ""} ${m === undefined ? "stack" : "message,stack"} string true undefined undefined`; return `${k} ${s} | ${s}\n`; }).join("") + "same true true\n";
 const CONSUME2 = "MapIterator { \n  [ 1, 2 ],\n} MapIterator { \n  [ 1, 2 ],\n}\n[\n  SetIterator { \n    \"a\",\n  }, SetIterator { \n    \"a\",\n  }\n]\n{\n  s: SetIterator { \n    \"a\",\n  },\n} SetIterator { \n  \"a\",\n}\nMapIterator { \n  [ 1, 2 ],\n} MapIterator { \n  [ 1, 2 ],\n}\n┌───┬────────┐\n│   │ Values │\n├───┼────────┤\n│ 0 │ a      │\n└───┴────────┘\n┌───┬────────┐\n│   │ Values │\n├───┼────────┤\n│ 0 │ a      │\n└───┴────────┘\n[\n  [ 1, 2 ]\n] [ \"a\" ] MapIterator { } SetIterator { }\n";
 const TS = "3 4 Blue 5 z naïve 2 olé 4\n9 true true\n9\n", JSX = '"x" k 3 1 true\n';
-for (const v of ["qjtx", "qjts", "wirch"]) {
+for (const v of ["wirch"]) {
   if (only && only !== v) continue;
-  const q = join(BIN, v + EXE), small = v === "qjts", c = (name, args, expected, o) => addCase(`${v} ${name}`, q, args, expected, o);
+  const q = join(BIN, v + EXE), c = (name, args, expected, o) => addCase(`${v} ${name}`, q, args, expected, o);
   c("ts", ["ts.ts"], TS); c("ts with a backslash", [join(here, "ts.ts")], TS); c("tsx", ["jsx.tsx"], JSX); c("classic jsx", ["classic.jsx"], "<a href><b>hi</b></a>\n");
   const d = join(tmp, v + " ç"); mkdirSync(d, { recursive: true });
   c("std", ["std.js", d.replaceAll("\\", "/")], `line 1 line 2 null\n${WIN ? "16 16" : "14 14"} true\n0 null\n00042 x 1.50 undefined string\n{"a":[1,"é",null]}\nundefined undefined undefined function object Wirch\npopen\ns m t1 t2\n`);
@@ -57,9 +59,9 @@ for (const v of ["qjtx", "qjts", "wirch"]) {
   c("corrupt bjson", ["-m", "bjson-corrupt.js"], "true true\nTypeError\nTypeError\n");
   c("regular expression error", ["-e", "try { eval('1;\\n /[z-a]/') } catch (e) { print(e.name, /<input>:2:2/.test(e.stack)) }"], "SyntaxError true\n");
   c("worker in ts", ["worker.js"], "double 42\n"); c("waitAsync", ["wait.js"], "timed-out true\nok\ntimed-out\n");
-  c("language", ["language.js"], `${small ? "undefined" : "object"} 2025-02-28 2024-01-01T05:30:00+05:30[+05:30]\nobjectundefined false true\ntail\nRangeError\n`);
-  if (!small) c("intl", ["intl.js"], "R$ 1.234,50 janeiro\n-04:00 M05L aäz\n");
-  if (!small) c("time zone", ["timezone.mjs"], "Asia/Tokyo 21 -540 Asia/Tokyo Asia/Tokyo\nBogus/Zone 21 -540 Asia/Tokyo Asia/Tokyo\namerica/new_york 21 -540 Asia/Tokyo Asia/Tokyo\nGMT+3 12 0 UTC UTC\nEurope/Paris 14 -60 Europe/Paris Europe/Paris\n");
+  c("language", ["language.js"], `object 2025-02-28 2024-01-01T05:30:00+05:30[+05:30]\nobjectundefined false true\ntail\nRangeError\n`);
+  c("intl", ["intl.js"], "R$ 1.234,50 janeiro\n-04:00 M05L aäz\n");
+  c("time zone", ["timezone.mjs"], "Asia/Tokyo 21 -540 Asia/Tokyo Asia/Tokyo\nBogus/Zone 21 -540 Asia/Tokyo Asia/Tokyo\namerica/new_york 21 -540 Asia/Tokyo Asia/Tokyo\nGMT+3 12 0 UTC UTC\nEurope/Paris 14 -60 Europe/Paris Europe/Paris\n");
   c("tla that never settles", ["tla.mjs"], "before\n", { code: 1, error: /never settled/ }); c("error", ["error.js"], "", { code: 1, error: /TypeError.*\n.*error\.js:1/ }); c("syntax", ["syntax.ts"], "", { code: 1, error: /SyntaxError.*\n.*syntax\.ts:1/ }); c("module that throws", ["throws.mjs"], "", { code: 1, error: /RangeError: end\n.*throws\.mjs:2/ });
   c("-e", ["-e", "print(6*7, 'é')"], "42 é\n"); c("-e --ts", ["--ts", "-e", "let a: number = 1; print(a)"], "1\n"); c("-e module", ["-e", "import * as o from 'qjs:os'; print(typeof o.now)"], "function\n"); c("stdin", ["-"], "oi\n", { input: "print('oi')" });
   c("--std", ["--std", "-e", "print(typeof std.open, typeof os.open, typeof bjson.read)"], "function function function\n"); c("-v", ["-v"], "0.19.0\n"); c("-I", ["-I", "lib/sum2.js", "-e", "print(inc)"], "7\n");

@@ -3,7 +3,7 @@ rem Runs `zig build` with Zig 0.17.1: the zig on the PATH when it is that versio
 rem downloaded once to output\tmp\ (the PyPI wheel of Zig, checked by its SHA-256). The arguments
 rem go to zig build as they are:
 rem
-rem   build.bat                  qjts, qjtx and wirch, into output\bin\
+rem   build.bat                  wirch, into output\bin\
 rem   build.bat test             every test suite, with a log in output\log\
 rem   build.bat test -- engine   some of them (see build.zig for the steps)
 rem

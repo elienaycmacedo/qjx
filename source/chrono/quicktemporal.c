@@ -541,19 +541,53 @@ static const struct { const char *name, *cls; JSCFunction *ctor; int len; const 
     [T_MONTHDAY] = { "PlainMonthDay", "Temporal.PlainMonthDay", ctor_monthday, 2, L(monthday_proto, monthday_statics) }, [T_ZONED] = { "ZonedDateTime", "Temporal.ZonedDateTime", ctor_zoned, 2, L(zoned_proto, zoned_statics) } };
 static void finalize(JSRuntime *rt, JSValueConst v) { js_free_rt(rt, as_any(v)); }
 
-int JS_AddIntrinsicTemporal(JSContext *ctx, const JSTemporalHost *host)
+/* the Temporal object, its constructors and the prototypes of its classes, for the context:
+   made at the first use of the global Temporal (JS_DefinePropertyLazy), since most programs
+   never use it and it is a good part of the time that a context takes to start */
+static JSValue temporal_make(JSContext *ctx)
 {
-    JSRuntime *rt = JS_GetRuntime(ctx); JSValue o = JS_NewObject(ctx), g, d, p;
-    if (JS_IsException(o)) return -1;
-    JS_SetTemporalHostOpaque(rt, host); JS_SetPropertyFunctionList(ctx, o, temporal_funcs, countof(temporal_funcs));
+    JSValue o = JS_NewObject(ctx), p;
+    if (JS_IsException(o)) return o;
+    JS_SetPropertyFunctionList(ctx, o, temporal_funcs, countof(temporal_funcs));
     for (int i = 0; i < T_COUNT; i++) {
-        JSClassDef def = { classes[i].cls, .finalizer = finalize }; JSValue f;
-        if (!JS_IsRegisteredClass(rt, class_id(i)) && JS_NewClass(rt, class_id(i), &def)) { JS_FreeValue(ctx, o); return -1; }
+        JSValue f;
         p = JS_NewObject(ctx); f = JS_NewCFunction2(ctx, classes[i].ctor, classes[i].name, classes[i].len, JS_CFUNC_constructor, 0);
         JS_SetPropertyFunctionList(ctx, p, classes[i].proto, classes[i].nproto); JS_SetPropertyFunctionList(ctx, f, classes[i].statics, classes[i].nstatics);
         JS_SetConstructorBit(ctx, f, true); JS_SetConstructor(ctx, f, p); JS_SetClassProto(ctx, class_id(i), p); JS_DefinePropertyValueStr(ctx, o, classes[i].name, f, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
     }
-    g = JS_GetGlobalObject(ctx); JS_DefinePropertyValueStr(ctx, g, "Temporal", o, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+    return o;
+}
+
+/* before an object of a Temporal class is made without a constructor (as by
+   Date.prototype.toTemporalInstant): the prototypes, through the global Temporal if it is
+   still there and was never used, or made alone if the program deleted it first */
+static int temporal_ready(JSContext *ctx)
+{
+    JSValue p = JS_GetClassProto(ctx, class_id(0)), g, o;
+    bool ready = JS_IsObject(p);
+    JS_FreeValue(ctx, p);
+    if (ready) return 0;
+    g = JS_GetGlobalObject(ctx); o = JS_GetPropertyStr(ctx, g, "Temporal"); JS_FreeValue(ctx, g);
+    if (JS_IsException(o)) return -1;
+    JS_FreeValue(ctx, o);
+    p = JS_GetClassProto(ctx, class_id(0)); ready = JS_IsObject(p); JS_FreeValue(ctx, p);
+    if (ready) return 0;
+    o = temporal_make(ctx);
+    if (JS_IsException(o)) return -1;
+    JS_FreeValue(ctx, o);
+    return 0;
+}
+
+int JS_AddIntrinsicTemporal(JSContext *ctx, const JSTemporalHost *host)
+{
+    JSRuntime *rt = JS_GetRuntime(ctx); JSValue g, d, p;
+    JS_SetTemporalHostOpaque(rt, host);
+    for (int i = 0; i < T_COUNT; i++) {
+        JSClassDef def = { classes[i].cls, .finalizer = finalize };
+        if (!JS_IsRegisteredClass(rt, class_id(i)) && JS_NewClass(rt, class_id(i), &def)) return -1;
+    }
+    g = JS_GetGlobalObject(ctx);
+    if (JS_DefinePropertyLazy(ctx, g, "Temporal", temporal_make, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE)) { JS_FreeValue(ctx, g); return -1; }
     d = JS_GetPropertyStr(ctx, g, "Date"); p = JS_GetPropertyStr(ctx, d, "prototype"); if (JS_IsObject(p)) JS_SetPropertyFunctionList(ctx, p, date_funcs, countof(date_funcs));
     JS_FreeValue(ctx, p); JS_FreeValue(ctx, d); JS_FreeValue(ctx, g); return 0;
 }

@@ -1,8 +1,8 @@
 // Runs Wirch's test suites, in the order a change is checked, and writes one log for them all.
 // `zig build test` builds what the suites need, downloads their data to output/tmp/, and runs
-// this file with qjtx:
+// this file with wirch:
 //
-//   output/bin/qjtx suites/run.js --zig ZIG [step...]
+//   output/bin/wirch suites/run.js --zig ZIG [step...]
 //
 // Steps: cli, typescript, engine, static, test262 (the default: all five), and bench, which runs
 // only when asked. Every step runs even when an earlier one fails. The log,
@@ -119,8 +119,9 @@ function capture(argv) {
 // suites/bench/run.js in the same rounds.
 function bench() {
   const base = std.getenv("WIRCH_BENCH_BASE") ?? "origin/main", dir = join(tmp, "bench-base");
-  // a base from before the move to output/ has its executables in binary/, and qjs for qjts
-  const baseExe = () => [join(dir, "output", "bin", "qjts" + EXE), join(dir, "binary", "qjs" + EXE)].find(exists);
+  // a base from before the one executable has qjts, and one from before the move to output/ has
+  // its executables in binary/, with qjs for qjts
+  const baseExe = () => [join(dir, "output", "bin", "wirch" + EXE), join(dir, "output", "bin", "qjts" + EXE), join(dir, "binary", "qjs" + EXE)].find(exists);
   const built = step("bench-build", null, () => {
     let out = "";
     const run = (argv, cwd) => {
@@ -137,7 +138,7 @@ function bench() {
   });
   if (!built) return;
   const exe = baseExe(), embed = join(exe.slice(0, exe.lastIndexOf(sep)), "bench-embed" + EXE);
-  const args = [tool("qjts"), join(root, "suites", "bench", "run.js"), "--base", exe];
+  const args = [tool("wirch"), join(root, "suites", "bench", "run.js"), "--base", exe];
   if (exists(embed)) args.push("--base-embed", embed);
   args.push("--save", join(logs, `bench-${OS}.json`));
   step("bench", null, args);
@@ -160,8 +161,8 @@ function withData(name, argv, cwd) {
 const started = Date.now();
 for (const s of steps.length ? steps : DEFAULT) {
   switch (s) {
-    case "cli": step("cli", null, [tool("qjtx"), join(root, "suites", "cli", "run.js")]); break;
-    case "typescript": step("typescript", null, withData("typescript", [tool("qjtx"), join(root, "suites", "typescript", "run.js")])); break;
+    case "cli": step("cli", null, [tool("wirch"), join(root, "suites", "cli", "run.js")]); break;
+    case "typescript": step("typescript", null, withData("typescript", [tool("wirch"), join(root, "suites", "typescript", "run.js")])); break;
     case "engine":
       step("api-test", null, [tool("api-test")]);
       step("engine", checkEngine, [tool("run-test262-core"), "-c", join(root, "suites", "engine", "tests.conf")]);
