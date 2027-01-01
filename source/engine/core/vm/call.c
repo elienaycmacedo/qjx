@@ -24,7 +24,7 @@ typedef struct JSWrappedFunction {
     JSContext *realm;
 } JSWrappedFunction;
 
-static JSContext *JS_GetFunctionRealm(JSContext *ctx, JSValueConst func_obj)
+JSContext *JS_GetFunctionRealm(JSContext *ctx, JSValueConst func_obj)
 {
     JSObject *p;
     JSContext *realm;

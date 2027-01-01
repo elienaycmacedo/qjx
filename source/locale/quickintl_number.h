@@ -282,7 +282,7 @@ fail:
 /* A new service: allocates the structure and initializes it; on error the finalizer cleans up. */
 static JSValue service_new(JSContext *ctx, JSValueConst target, int kind, size_t size, int (*init)(JSContext *, void *, JSValueConst, JSValueConst), int argc, JSValueConst *a)
 {
-    JSValue o = JS_NewObjectFromCtor(ctx, target, intl_id(kind)); void *p;
+    JSValue o = intl_object(ctx, target, intl_id(kind)); void *p;
     if (JS_IsException(o)) return o;
     if (!(p = js_mallocz(ctx, size))) { JS_FreeValue(ctx, o); return JS_EXCEPTION; }
     JS_SetOpaque(o, p);

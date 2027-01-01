@@ -1166,6 +1166,8 @@ JS_EXTERN void JS_FreeCStringRT_UTF16(JSRuntime *rt, const uint16_t *ptr);
 /* For native classes outside the engine. */
 /* An object whose prototype comes from new.target (or from its realm); JS_UNDEFINED uses the context's. */
 JS_EXTERN JSValue JS_NewObjectFromCtor(JSContext *ctx, JSValueConst new_target, JSClassID class_id);
+/* The realm of a function (GetFunctionRealm): its own context, through bound functions and proxies; NULL with an exception for a revoked proxy. */
+JS_EXTERN JSContext *JS_GetFunctionRealm(JSContext *ctx, JSValueConst func_obj);
 /* The primitive held by a Number, BigInt, String, Boolean, Symbol or Date (the time); the value itself if it is already a primitive; otherwise undefined. */
 JS_EXTERN JSValue JS_GetPrimitiveValue(JSContext *ctx, JSValueConst val);
 JS_EXTERN JSValue JS_ToPrimitiveNumber(JSContext *ctx, JSValueConst val);

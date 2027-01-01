@@ -142,5 +142,6 @@ static int temporal_year(JSContext *ctx, int cal, int64_t year, TCalYear *out)
 }
 static const Temporal *temporal_of(JSValueConst v) { int id = (int)JS_GetClassID(v) - (int)JS_GetTemporalClassID(); return id >= 0 && id < T_COUNT ? JS_GetOpaque(v, JS_GetTemporalClassID() + id) : NULL; }
 static JSValue temporal_locale_string(JSContext *ctx, JSValueConst this_, int argc, JSValueConst *a);
-static const JSTemporalHost temporal_host = { temporal_find, temporal_same, temporal_offset, temporal_transition, temporal_default, temporal_year, temporal_locale_string };
+static JSValue temporal_locale_lazy(JSContext *ctx, JSValueConst this_, int argc, JSValueConst *a);   /* quickintl.c: Intl made first */
+static const JSTemporalHost temporal_host = { temporal_find, temporal_same, temporal_offset, temporal_transition, temporal_default, temporal_year, temporal_locale_lazy };
 const JSTemporalHost *JS_GetIntlTemporalHost(void) { return &temporal_host; }

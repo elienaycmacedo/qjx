@@ -359,10 +359,18 @@ static int hidden_class(JSContext *ctx, int kind, const char *name, JSClassFinal
     if (!JS_IsRegisteredClass(rt, intl_id(kind)) && JS_NewClass(rt, intl_id(kind), &def)) return -1;
     JS_SetPropertyFunctionList(ctx, proto, list, n); JS_SetClassProto(ctx, intl_id(kind), proto); return 0;
 }
-static int segment_classes(JSContext *ctx, JSValueConst global)
+/* Symbol.iterator and %IteratorPrototype%, read from the globals when the context starts, before
+   a program can replace them: the classes of the segments are made later, with Intl */
+static void segment_intrinsics(JSContext *ctx, JSValueConst global)
 {
-    JSValue it = JS_GetPropertyStr(ctx, global, "Iterator"), base = JS_GetPropertyStr(ctx, it, "prototype"), sym = JS_GetPropertyStr(ctx, global, "Symbol"); int r;
+    JSValue it = JS_GetPropertyStr(ctx, global, "Iterator"), sym = JS_GetPropertyStr(ctx, global, "Symbol");
     JS_SetClassProto(ctx, intl_id(I_ITERATOR), JS_GetPropertyStr(ctx, sym, "iterator"));
+    JS_SetClassProto(ctx, intl_id(I_SEGMENT_ITER), JS_GetPropertyStr(ctx, it, "prototype"));   /* until the class has its own */
+    JS_FreeValue(ctx, it); JS_FreeValue(ctx, sym);
+}
+static int segment_classes(JSContext *ctx)
+{
+    JSValue base = JS_GetClassProto(ctx, intl_id(I_SEGMENT_ITER)); int r;
     r = hidden_class(ctx, I_SEGMENTS, "Segments", segments_free, NULL, JS_NewObject(ctx), segments_proto, countof(segments_proto)) || hidden_class(ctx, I_SEGMENT_ITER, "Segment String Iterator", segment_iter_free, segment_iter_mark, JS_NewObjectProto(ctx, base), segment_iter_proto, countof(segment_iter_proto));
-    JS_FreeValue(ctx, it); JS_FreeValue(ctx, base); JS_FreeValue(ctx, sym); return r;
+    JS_FreeValue(ctx, base); return r;
 }

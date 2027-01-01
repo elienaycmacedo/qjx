@@ -28,6 +28,15 @@
 #define countof(x) (sizeof(x) / sizeof((x)[0]))
 enum { I_COLLATOR, I_NUMBER, I_PLURAL, I_DATE, I_RELATIVE, I_LIST, I_NAMES, I_SEGMENTER, I_DURATION, I_LOCALE, I_SEGMENTS, I_SEGMENT_ITER, I_COUNT, I_CACHE, I_ITERATOR };   /* the last three are not classes: the legacy symbol, the cached formatters and Symbol.iterator */
 static JSClassID intl_id(int kind) { return JS_GetIntlClassID() + kind; }
+static int intl_ready(JSContext *ctx);
+/* an object of an Intl class for new.target: its prototype may come from the realm of new.target,
+   whose Intl may not be made yet */
+static JSValue intl_object(JSContext *ctx, JSValueConst target, JSClassID id)
+{
+    JSContext *realm = JS_GetFunctionRealm(ctx, target);
+    if (!realm || (realm != ctx && intl_ready(realm))) return JS_EXCEPTION;
+    return JS_NewObjectFromCtor(ctx, target, id);
+}
 int quickintl_canonicalize(const char *tag, char *out, int size);
 void quickintl_chinese_format(UDateFormat *f);   /* the Chinese calendar of Temporal for a formatter (quickintl_icu.cpp) */
 
@@ -151,33 +160,72 @@ static const struct { const char *owner, *name; JSCFunctionMagic *f; uint8_t len
     { "Date", "toLocaleString", date_locale_string, 0, 0 }, { "Date", "toLocaleDateString", date_locale_string, 0, 1 }, { "Date", "toLocaleTimeString", date_locale_string, 0, 2 },
     { "String", "localeCompare", locale_compare, 1, 0 }, { "String", "toLocaleLowerCase", locale_case, 0, 0 }, { "String", "toLocaleUpperCase", locale_case, 0, 1 }, { "String", "normalize", text_normalize, 0, 0 },
 };
+/* each method checks that Intl is made, since it makes objects of the Intl classes */
+static JSValue locale_method(JSContext *ctx, JSValueConst this_, int argc, JSValueConst *a, int i)
+{
+    return intl_ready(ctx) ? JS_EXCEPTION : methods[i].f(ctx, this_, argc, a, methods[i].magic);
+}
+static JSValue temporal_locale_lazy(JSContext *ctx, JSValueConst this_, int argc, JSValueConst *a)
+{
+    return intl_ready(ctx) ? JS_EXCEPTION : temporal_locale_string(ctx, this_, argc, a);
+}
 static void replace_methods(JSContext *ctx)
 {
     JSValue g = JS_GetGlobalObject(ctx);
     for (int i = 0; i < (int)countof(methods); i++) {
         JSValue c = JS_GetPropertyStr(ctx, g, methods[i].owner), p = JS_GetPropertyStr(ctx, c, "prototype");
-        JS_DefinePropertyValueStr(ctx, p, methods[i].name, JS_NewCFunctionMagic(ctx, methods[i].f, methods[i].name, methods[i].len, JS_CFUNC_generic_magic, methods[i].magic), JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+        JS_DefinePropertyValueStr(ctx, p, methods[i].name, JS_NewCFunctionMagic(ctx, locale_method, methods[i].name, methods[i].len, JS_CFUNC_generic_magic, i), JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
         JS_FreeValue(ctx, p); JS_FreeValue(ctx, c);
     }
     JS_FreeValue(ctx, g);
 }
-int JS_AddIntrinsicIntl(JSContext *ctx)
+
+/* the Intl object, its constructors and the prototypes of its classes, for the context: made at
+   the first use of the global Intl (JS_DefinePropertyLazy) or of a method that formats, since
+   most programs never use them and they are a good part of the time that a context takes to start */
+static JSValue intl_make(JSContext *ctx)
 {
-    JSRuntime *rt = JS_GetRuntime(ctx); JSValue intl = JS_NewObject(ctx), g;
-    if (JS_IsException(intl)) return -1;
+    JSRuntime *rt = JS_GetRuntime(ctx); JSValue intl = JS_NewObject(ctx);
+    if (JS_IsException(intl)) return intl;
     JS_SetPropertyFunctionList(ctx, intl, intl_funcs, countof(intl_funcs));
-    JS_SetClassProto(ctx, intl_id(I_COUNT), JS_NewSymbol(ctx, "IntlLegacyConstructedSymbol", false)); JS_SetHasIntl(ctx, true);
     for (int i = 0; i < (int)countof(order); i++) {
         const Service *s = &services[order[i]]; JSClassID id = intl_id(order[i]); JSValue f, p; const JSClassDef def = { s->name, .finalizer = s->fin, .gc_mark = s->mark };
         if (!s->name) continue;
-        if (!JS_IsRegisteredClass(rt, id) && JS_NewClass(rt, id, &def)) return -1;
+        if (!JS_IsRegisteredClass(rt, id) && JS_NewClass(rt, id, &def)) { JS_FreeValue(ctx, intl); return JS_EXCEPTION; }
         p = JS_NewObject(ctx); f = JS_NewCFunction2(ctx, s->ctor, s->name, s->len, s->call ? JS_CFUNC_generic : JS_CFUNC_constructor, 0);
         JS_SetPropertyFunctionList(ctx, p, s->proto, s->nproto);
         if (s->statics) JS_SetPropertyFunctionList(ctx, f, s->statics, s->nstatics);
-        JS_SetConstructorBit(ctx, f, true); JS_SetConstructor(ctx, f, p); 
+        JS_SetConstructorBit(ctx, f, true); JS_SetConstructor(ctx, f, p);
         JS_SetClassProto(ctx, id, p); JS_DefinePropertyValueStr(ctx, intl, s->name, f, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
     }
-    replace_methods(ctx); use_local_zone(rt);
-    g = JS_GetGlobalObject(ctx); if (segment_classes(ctx, g)) { JS_FreeValue(ctx, g); JS_FreeValue(ctx, intl); return -1; }
-    JS_DefinePropertyValueStr(ctx, g, "Intl", intl, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE); JS_FreeValue(ctx, g); return 0;
+    if (segment_classes(ctx)) { JS_FreeValue(ctx, intl); return JS_EXCEPTION; }
+    JS_SetClassProto(ctx, intl_id(I_COUNT), JS_NewSymbol(ctx, "IntlLegacyConstructedSymbol", false));   /* last: the sign that Intl is made (the slot holds null before) */
+    return intl;
+}
+
+/* before Intl code runs without the global Intl: the classes, through the global Intl if it is
+   still there and was never used, or made alone if the program deleted it first */
+static int intl_ready(JSContext *ctx)
+{
+    JSValue v = JS_GetClassProto(ctx, intl_id(I_COUNT)), g, o;
+    bool ready = JS_IsSymbol(v);
+    JS_FreeValue(ctx, v);
+    if (ready) return 0;
+    g = JS_GetGlobalObject(ctx); o = JS_GetPropertyStr(ctx, g, "Intl"); JS_FreeValue(ctx, g);
+    if (JS_IsException(o)) return -1;
+    JS_FreeValue(ctx, o);
+    v = JS_GetClassProto(ctx, intl_id(I_COUNT)); ready = JS_IsSymbol(v); JS_FreeValue(ctx, v);
+    if (ready) return 0;
+    o = intl_make(ctx);
+    if (JS_IsException(o)) return -1;
+    JS_FreeValue(ctx, o);
+    return 0;
+}
+
+int JS_AddIntrinsicIntl(JSContext *ctx)
+{
+    JSValue g = JS_GetGlobalObject(ctx); int r;
+    JS_SetHasIntl(ctx, true); replace_methods(ctx); use_local_zone(JS_GetRuntime(ctx)); segment_intrinsics(ctx, g);
+    r = JS_DefinePropertyLazy(ctx, g, "Intl", intl_make, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+    JS_FreeValue(ctx, g); return r;
 }
