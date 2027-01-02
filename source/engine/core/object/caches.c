@@ -266,6 +266,30 @@ static JSValue JS_GetPropertyInternal(JSContext *ctx, JSValueConst obj,
                                       JSAtom prop, JSValueConst this_obj,
                                       bool throw_ref_error);
 
+/* a getter that a field read can call itself: an accessor, but not the legacy caller
+   and arguments of sloppy functions, which JS_GetPropertyInternal handles */
+static inline bool js_prop_is_plain_getter(const JSShapeProperty *prs, JSAtom atom)
+{
+    return (prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET &&
+        atom != JS_ATOM_caller && atom != JS_ATOM_arguments;
+}
+
+/* the value of a getter property read on this_obj */
+static inline JSValue js_call_prop_getter(JSContext *ctx, JSProperty *pr, JSValueConst this_obj)
+{
+    if (!pr->u.getset.getter)
+        return JS_UNDEFINED;
+    /* the getter may remove the property: hold the function */
+    return JS_CallFree(ctx, js_dup(JS_MKPTR(JS_TAG_OBJECT, pr->u.getset.getter)),
+                       this_obj, 0, NULL);
+}
+
+/* what a prototype cache entry may hold: a data property or a getter */
+static inline bool js_prop_pic_cacheable(const JSShapeProperty *prs)
+{
+    return (prs->flags & JS_PROP_TMASK) == 0 || (prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET;
+}
+
 /* get_field of obj at the site that ends at pc, when its inline cache missed: what the
    handler of OP_get_field does after its first lookup */
 static no_inline JSValue get_field_fallback(JSContext *ctx, JSFunctionBytecode *b,
@@ -281,8 +305,11 @@ static no_inline JSValue get_field_fallback(JSContext *ctx, JSFunctionBytecode *
         prs = find_own_property(&pr, p, atom);
         for(;;) {
             if (prs) {
-                if (unlikely(prs->flags & JS_PROP_TMASK))
+                if (unlikely(prs->flags & JS_PROP_TMASK)) {
+                    if (js_prop_is_plain_getter(prs, atom))
+                        return js_call_prop_getter(ctx, pr, obj);
                     break;
+                }
                 return js_dup(pr->u.value);
             }
             if (unlikely(p->is_exotic)) {
@@ -293,7 +320,7 @@ static no_inline JSValue get_field_fallback(JSContext *ctx, JSFunctionBytecode *
             if (!p)
                 return JS_UNDEFINED;
             prs = find_own_property(&pr, p, atom);
-            if (prs && !(prs->flags & JS_PROP_TMASK))
+            if (prs && js_prop_pic_cacheable(prs))
                 get_field_pic_record(ctx, b, pc, JS_VALUE_GET_OBJ(obj), p, prs);
         }
     }

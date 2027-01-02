@@ -2128,7 +2128,7 @@ static __attribute__((noinline)) JS_OP_FN(jsop_get_var_undef_full)
             sf->cur_pc = pc;
 
             if (likely(b->ic) &&
-                get_global_var_ic(ctx, b->ic[pc - b->byte_code_buf], atom, &val)) {
+                get_global_var_ic(ctx, b->ic + (pc - b->byte_code_buf), atom, &val)) {
                 *sp++ = val;
                 BREAK;
             }
@@ -2147,7 +2147,7 @@ static JS_OP_FN(jsop_get_var_undef)
     JSValue val;
 
     if (likely(b->ic) &&
-        get_global_var_ic(ctx, b->ic[pc + 4 - b->byte_code_buf], get_u32(pc), &val)) {
+        get_global_var_ic(ctx, b->ic + (pc + 4 - b->byte_code_buf), get_u32(pc), &val)) {
         *sp++ = val;
         pc += 4;
         BREAK;
@@ -2205,13 +2205,28 @@ static JS_OP_FN(jsop_put_var)
     JSFunctionBytecode *b = f->b;
 
     if (likely(b->ic && pc[-1] == OP_put_var && ctx->rt->lhs_frame != f->sf)) {
-        unsigned g = b->ic[pc + 4 - b->byte_code_buf];
+        uint32_t off = pc + 4 - b->byte_code_buf;
+        unsigned g = b->ic[off];
         JSAtom atom = get_u32(pc);
         JSObject *p = JS_VALUE_GET_OBJ(ctx->global_obj);
         JSShape *sh = p->shape;
         JSObject *lex = JS_VALUE_GET_OBJ(ctx->global_var_obj);
         JSProperty *pr;
-        if (g - 1 < (unsigned)sh->prop_count) {
+        if (g == 0) {
+            /* a global lexical variable: a let that is initialized */
+            JSShape *lsh = lex->shape;
+            g = global_lex_ic(b->ic + off);
+            if (g - 1 < (unsigned)lsh->prop_count) {
+                JSShapeProperty *prs = &get_shape_prop(lsh)[g - 1];
+                if (prs->atom == atom && (prs->flags & JS_PROP_WRITABLE) &&
+                    !JS_IsUninitialized(lex->prop[g - 1].u.value)) {
+                    jsop_set_value(ctx, &lex->prop[g - 1].u.value, sp[-1]);
+                    sp--;
+                    pc += 4;
+                    BREAK;
+                }
+            }
+        } else if (g - 1 < (unsigned)sh->prop_count) {
             JSShapeProperty *prs = &get_shape_prop(sh)[g - 1];
             if (prs->atom == atom &&
                 (prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE | JS_PROP_LENGTH)) == JS_PROP_WRITABLE &&
@@ -5023,8 +5038,16 @@ static __attribute__((noinline)) JS_OP_FN(jsop_get_field_full)
                 for(;;) {
                     if (prs) {
                         /* found */
-                        if (unlikely(prs->flags & JS_PROP_TMASK))
-                            goto get_field_slow_path;
+                        if (unlikely(prs->flags & JS_PROP_TMASK)) {
+                            /* a getter: called with no second lookup */
+                            if (!js_prop_is_plain_getter(prs, atom))
+                                goto get_field_slow_path;
+                            sf->cur_pc = pc;
+                            val = js_call_prop_getter(ctx, pr, sp[-1]);
+                            if (unlikely(JS_IsException(val)))
+                                JS_THROW();
+                            break;
+                        }
                         val = js_dup(pr->u.value);
                         break;
                     }
@@ -5041,7 +5064,7 @@ static __attribute__((noinline)) JS_OP_FN(jsop_get_field_full)
                         break;
                     }
                     prs = find_own_property(&pr, p, atom);
-                    if (prs && !(prs->flags & JS_PROP_TMASK))
+                    if (prs && js_prop_pic_cacheable(prs))
                         get_field_pic_record(ctx, b, pc, JS_VALUE_GET_OBJ(obj), p, prs);
                 }
             } else {
@@ -5071,8 +5094,7 @@ static JS_OP_FN(jsop_get_field)
             pc += 4;
             BREAK;
         }
-        if (prs)
-            __attribute__((musttail)) return jsop_get_field_slow(ctx, sp, pc, f, var_buf);
+        /* an accessor: the full path calls a getter itself */
     } else {
         __attribute__((musttail)) return jsop_get_field_slow(ctx, sp, pc, f, var_buf);
     }
@@ -5179,8 +5201,16 @@ static __attribute__((noinline)) JS_OP_FN(jsop_get_field2_full)
                 for(;;) {
                     if (prs) {
                         /* found */
-                        if (unlikely(prs->flags & JS_PROP_TMASK))
-                            goto get_field2_slow_path;
+                        if (unlikely(prs->flags & JS_PROP_TMASK)) {
+                            /* a getter: called with no second lookup */
+                            if (!js_prop_is_plain_getter(prs, atom))
+                                goto get_field2_slow_path;
+                            sf->cur_pc = pc;
+                            val = js_call_prop_getter(ctx, pr, sp[-1]);
+                            if (unlikely(JS_IsException(val)))
+                                JS_THROW();
+                            break;
+                        }
                         val = js_dup(pr->u.value);
                         break;
                     }
@@ -5197,7 +5227,7 @@ static __attribute__((noinline)) JS_OP_FN(jsop_get_field2_full)
                         break;
                     }
                     prs = find_own_property(&pr, p, atom);
-                    if (prs && !(prs->flags & JS_PROP_TMASK))
+                    if (prs && js_prop_pic_cacheable(prs))
                         get_field_pic_record(ctx, b, pc, JS_VALUE_GET_OBJ(obj), p, prs);
                 }
             } else {
@@ -5225,8 +5255,7 @@ static JS_OP_FN(jsop_get_field2)
             pc += 4;
             BREAK;
         }
-        if (prs)
-            __attribute__((musttail)) return jsop_get_field2_slow(ctx, sp, pc, f, var_buf);
+        /* an accessor: the full path calls a getter itself */
     } else {
         __attribute__((musttail)) return jsop_get_field2_slow(ctx, sp, pc, f, var_buf);
     }
@@ -6354,6 +6383,12 @@ static __attribute__((noinline)) JS_OP_FN(jsop_add_loc_full)
                 op1 = JS_ToPrimitiveFree(ctx, op1, HINT_NONE);
                 if (JS_IsException(op1))
                     JS_THROW();
+                /* the local holds the only reference: append in place */
+                if (JS_VALUE_GET_TAG(*pv) == JS_TAG_STRING &&
+                    js_concat_string_in_place(ctx, JS_VALUE_GET_STRING(*pv), op1)) {
+                    JS_FreeValue(ctx, op1);
+                    BREAK;
+                }
                 op1 = JS_ConcatString(ctx, js_dup(*pv), op1);
                 if (JS_IsException(op1))
                     JS_THROW();
@@ -6386,6 +6421,13 @@ static JS_OP_FN(jsop_add_loc)
             pc += 1;
             BREAK;
         }
+    } else if (JS_VALUE_GET_TAG(*pv) == JS_TAG_STRING &&
+               js_concat_string_in_place(ctx, JS_VALUE_GET_STRING(*pv), sp[-1])) {
+        /* the local holds the only reference: append in place */
+        JS_FreeValue(ctx, sp[-1]);
+        sp--;
+        pc += 1;
+        BREAK;
     }
     JS_FULL(jsop_add_loc);
 }

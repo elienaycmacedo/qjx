@@ -303,6 +303,13 @@ Wirch has three references:
   its ICU locale itself, since ICU's first reading of a `-u-` extension loads every key and type of
   CLDR. The first `getHours()` of a program costs a tenth of what it did, and the first
   DateTimeFormat a quarter.
+- `s += x` on a local string that nothing else holds appends in the space left at the end of
+  its buffer, instead of making a new string for each addition.
+- A read or write of a global `let`, `const` or `class` from a function is cached at its site,
+  as one of a property of the global object is. `i++` on a `let` whose value is not used needs no
+  copy of the old value, as on a `var`.
+- A getter is called from the field read itself, with no second lookup, and a getter on a
+  prototype goes in the site's prototype cache, as a method does.
 - `wirch` ends without freeing the runtime object by object, since the system takes back all of
   a process's memory at once; this is about a quarter of the time of `wirch -q`. `-d`, `-T` and
   the variable `WIRCH_FREE_AT_EXIT` keep the full teardown, and the cli suite sets that variable
