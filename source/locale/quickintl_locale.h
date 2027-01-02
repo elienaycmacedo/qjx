@@ -200,12 +200,27 @@ static int numbering_ok(const char *s)
     return ok;
 }
 /* The values of a key in ICU, already with BCP 47 names. common: only those used in the locale. */
+/* The BCP 47 name of an ICU calendar or collation (the types of "ca" and "co" in CLDR's bcp47
+   data), for the names that ICU gives. uloc_toUnicodeLocaleType gives the same, but its first call
+   reads every key and type of CLDR, time zones included: tens of millions of instructions at the
+   first DateTimeFormat. It is left for a name that is not here. */
+static const char *unicode_type(const char *key, const char *s)
+{
+    static const char calendars[] = "buddhist|chinese|coptic|dangi|ethiopic|hebrew|indian|islamic|islamic-civil|islamic-rgsa|islamic-tbla|islamic-umalqura|iso8601|japanese|persian|roc";
+    static const char collations[] = "big5han|compat|direct|ducet|emoji|eor|phonetic|pinyin|reformed|search|searchjl|standard|stroke|unihan|zhuyin";
+    static const char *const renamed[][3] = { { "ca", "gregorian", "gregory" }, { "ca", "ethiopic-amete-alem", "ethioaa" }, { "co", "dictionary", "dict" },
+        { "co", "gb2312han", "gb2312" }, { "co", "phonebook", "phonebk" }, { "co", "traditional", "trad" } };
+    const char *r = NULL;
+    for (size_t i = 0; i < countof(renamed); i++) if (!strcmp(key, renamed[i][0]) && !strcmp(s, renamed[i][1])) r = renamed[i][2];
+    if (!r && enum_find(!strcmp(key, "ca") ? calendars : collations, s, strlen(s)) >= 0) r = s;
+    return r ? r : uloc_toUnicodeLocaleType(key, s);
+}
 static void keyword_values(Texts *t, const char *key, const char *id, int common)
 {
     UErrorCode e = U_ZERO_ERROR; const char *s; UEnumeration *u;
     u = !strcmp(key, "ca") ? ucal_getKeywordValuesForLocale("calendar", id, common, &e) : ucol_getKeywordValuesForLocale("collation", id, common, &e);
     while (U_SUCCESS(e) && (s = uenum_next(u, NULL, &e))) {
-        const char *b = uloc_toUnicodeLocaleType(key, s);
+        const char *b = unicode_type(key, s);
         if (b && strcmp(b, "standard") && strcmp(b, "search") && strcmp(b, "unknown") && (common || (strcmp(b, "islamic") && strcmp(b, "islamic-rgsa")))) texts_add(t, b);
     }
     if (u) uenum_close(u);

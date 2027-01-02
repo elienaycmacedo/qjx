@@ -298,6 +298,11 @@ Wirch has three references:
   first runs. To tell a script from a module, `wirch` compiles the source as a script in its own
   context, and only a source that fails as one goes to `JS_DetectModule`, which makes a runtime
   of its own.
+- Date reads the local time zone from an ICU time zone alone, without an ICU calendar, whose
+  first use loads the week data and the likely subtags of the default locale. DateTimeFormat names
+  its ICU locale itself, since ICU's first reading of a `-u-` extension loads every key and type of
+  CLDR. The first `getHours()` of a program costs a tenth of what it did, and the first
+  DateTimeFormat a quarter.
 - `wirch` ends without freeing the runtime object by object, since the system takes back all of
   a process's memory at once; this is about a quarter of the time of `wirch -q`. `-d`, `-T` and
   the variable `WIRCH_FREE_AT_EXIT` keep the full teardown, and the cli suite sets that variable
