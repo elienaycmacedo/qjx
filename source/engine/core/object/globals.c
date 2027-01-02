@@ -177,53 +177,105 @@ static JSValue JS_GetGlobalVar(JSContext *ctx, JSAtom prop,
                                  ctx->global_obj, throw_ref_error);
 }
 
-/* OP_get_var of a property of the global object: g is the site's inline cache byte, 1 + the
-   index of the property in the global object, or 0. True, with *pval, if the guess holds and
-   no global lexical variable shadows the property. */
-static inline bool get_global_var_ic(JSContext *ctx, unsigned g, JSAtom atom, JSValue *pval)
+/* The inline cache of a get_var, get_var_undef or put_var site, at off, the offset of
+   the byte after the instruction: either b->ic[off] is 1 + the index of a property of
+   the global object, or it is 0 and the two bytes of the operand, b->ic[off - 4] and
+   b->ic[off - 3], hold 1 + the index of a global lexical variable (let, const, class),
+   little endian, or 0. Properties of global_var_obj are never deleted, so an index
+   stays valid once its atom matches. */
+static inline unsigned global_lex_ic(const uint8_t *ic)
 {
+    return ic[-4] | (ic[-3] << 8);
+}
+
+/* get_global_var_ic() for a global lexical variable: ic[0] is 0 */
+static inline __attribute__((always_inline)) bool
+get_global_lex_ic(JSContext *ctx, const uint8_t *ic, JSAtom atom, JSValue *pval)
+{
+    JSObject *lex = JS_VALUE_GET_OBJ(ctx->global_var_obj);
+    JSShape *sh = lex->shape;
+    unsigned g = global_lex_ic(ic);
+
+    if (g - 1 >= (unsigned)sh->prop_count)
+        return false;
+    if (get_shape_prop(sh)[g - 1].atom != atom)
+        return false;
+    if (unlikely(JS_IsUninitialized(lex->prop[g - 1].u.value)))
+        return false;
+    *pval = js_dup(lex->prop[g - 1].u.value);
+    return true;
+}
+
+/* the value of the global variable that the site's cache names, if the guess holds:
+   a data property of the global object that no global lexical variable hides, or an
+   initialized global lexical variable */
+static inline __attribute__((always_inline)) bool
+get_global_var_ic(JSContext *ctx, const uint8_t *ic, JSAtom atom, JSValue *pval)
+{
+    unsigned g = ic[0];
     JSObject *p = JS_VALUE_GET_OBJ(ctx->global_obj);
     JSShape *sh = p->shape;
     JSObject *lex;
     JSShapeProperty *prs;
     JSProperty *pr;
 
-    if (g - 1 >= (unsigned)sh->prop_count)
-        return false;
-    prs = &get_shape_prop(sh)[g - 1];
-    if (prs->atom != atom || (prs->flags & JS_PROP_TMASK))
-        return false;
-    lex = JS_VALUE_GET_OBJ(ctx->global_var_obj);
-    if (lex->shape->prop_count != 0 && find_own_property(&pr, lex, atom))
-        return false;
-    *pval = js_dup(p->prop[g - 1].u.value);
-    return true;
+    if (likely(g - 1 < (unsigned)sh->prop_count)) {
+        prs = &get_shape_prop(sh)[g - 1];
+        if (prs->atom != atom || (prs->flags & JS_PROP_TMASK))
+            return false;
+        lex = JS_VALUE_GET_OBJ(ctx->global_var_obj);
+        if (lex->shape->prop_count != 0 && find_own_property(&pr, lex, atom))
+            return false;
+        *pval = js_dup(p->prop[g - 1].u.value);
+        return true;
+    }
+    if (g == 0)
+        return get_global_lex_ic(ctx, ic, atom, pval);
+    return false;
 }
 
-/* records in the site's inline cache byte where the global object has the property that
-   OP_get_var just read */
+/* records in the site's inline cache where OP_get_var or OP_put_var just found the
+   variable (see get_global_var_ic()); pc is just after the instruction */
 static no_inline void get_global_var_ic_record(JSContext *ctx, JSFunctionBytecode *b,
                                                const uint8_t *pc, JSAtom atom)
 {
     JSObject *p = JS_VALUE_GET_OBJ(ctx->global_obj);
+    JSObject *lex = JS_VALUE_GET_OBJ(ctx->global_var_obj);
     JSShapeProperty *prs;
     JSProperty *pr;
-    uint32_t idx;
+    uint32_t idx, off = pc - b->byte_code_buf;
+    bool is_lex;
 
-    if (p->is_exotic)
-        return;
-    prs = find_own_property(&pr, p, atom);
-    if (!prs || (prs->flags & JS_PROP_TMASK))
-        return;
-    idx = prs - get_shape_prop(p->shape);
-    if (idx >= 254)
-        return;
+    prs = NULL;
+    if (lex->shape->prop_count != 0)
+        prs = find_own_property(&pr, lex, atom);
+    is_lex = prs != NULL;
+    if (is_lex) {
+        idx = prs - get_shape_prop(lex->shape);
+        if (idx >= 0xffff)
+            return;
+    } else {
+        if (p->is_exotic)
+            return;
+        prs = find_own_property(&pr, p, atom);
+        if (!prs || (prs->flags & JS_PROP_TMASK))
+            return;
+        idx = prs - get_shape_prop(p->shape);
+        if (idx >= 254)
+            return;
+    }
     if (!b->ic) {
         b->ic = js_mallocz_rt(ctx->rt, b->byte_code_len + 1);
         if (!b->ic)
             return;
     }
-    b->ic[pc - b->byte_code_buf] = idx + 1;
+    if (is_lex) {
+        b->ic[off] = 0;
+        b->ic[off - 4] = idx + 1;
+        b->ic[off - 3] = (idx + 1) >> 8;
+    } else {
+        b->ic[off] = idx + 1;
+    }
 }
 
 /* construct a reference to a global variable */

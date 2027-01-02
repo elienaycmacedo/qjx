@@ -741,19 +741,20 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
         case OP_post_dec:
             {
                 /* transformation:
-                   post_inc put_x drop -> inc put_x
+                   post_inc put_x drop -> inc put_x (put_loc_check too)
                    post_inc perm3 put_field drop -> inc put_field
                    post_inc perm3 put_var_strict drop -> inc put_var_strict
                    post_inc perm4 put_array_el drop -> inc put_array_el
                  */
                 int op1, idx;
-                if (code_match(&cc, pos_next, M3(OP_put_loc, OP_put_arg, OP_put_var_ref), -1, OP_drop, -1)) {
+                if (code_match(&cc, pos_next, M4(OP_put_loc, OP_put_arg, OP_put_var_ref, OP_put_loc_check), -1, OP_drop, -1)) {
                     if (cc.line_num >= 0) line_num = cc.line_num;
                     if (cc.col_num >= 0) col_num = cc.col_num;
                     op1 = cc.op;
                     idx = cc.idx;
                     pos_next = cc.pos;
-                    if (code_match(&cc, cc.pos, op1 - 1, idx, -1)) {
+                    /* there is no set_loc_check */
+                    if (op1 != OP_put_loc_check && code_match(&cc, cc.pos, op1 - 1, idx, -1)) {
                         if (cc.line_num >= 0) line_num = cc.line_num;
                         if (cc.col_num >= 0) col_num = cc.col_num;
                         op1 += 1;   /* put_x(n) get_x(n) -> set_x(n) */

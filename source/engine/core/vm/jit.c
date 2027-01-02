@@ -517,7 +517,7 @@ static int64_t js_jit_op_get_var(JSContext *ctx, JSInterpFrame *f, JSValue *sp, 
     JSValue val;
 
     f->sf->cur_pc = pc;
-    if (likely(b->ic) && get_global_var_ic(ctx, b->ic[pc - b->byte_code_buf], atom, &val)) {
+    if (likely(b->ic) && get_global_var_ic(ctx, b->ic + (pc - b->byte_code_buf), atom, &val)) {
         sp[0] = val;
         return 0;
     }

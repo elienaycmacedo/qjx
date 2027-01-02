@@ -153,6 +153,61 @@ static JSValue JS_ConcatString1(JSContext *ctx, JSString *p1, JSString *p2)
     return JS_MKPTR(JS_TAG_STRING, p);
 }
 
+/* append op2 to p1 in the space left at the end of p1's allocation, when p1
+   is a plain string with no other reference and is not an atom (the atom
+   table finds atoms by their characters). Returns true when done; op2 is
+   not freed. */
+static inline bool js_concat_string_in_place(JSContext *ctx, JSString *p1,
+                                             JSValueConst op2)
+{
+    JSString *p2;
+    uint32_t len1, len2, i;
+    size_t need;
+
+    if (JS_VALUE_GET_TAG(op2) != JS_TAG_STRING)
+        return false;
+    p2 = JS_VALUE_GET_STRING(op2);
+    len2 = p2->len;
+    if (len2 == 0)
+        return true;
+    if (JS_REF_COUNT(p1) != 1 || p1->atom_type != 0 ||
+        p1->kind != JS_STRING_KIND_NORMAL)
+        return false;
+    len1 = p1->len;
+    if (len1 + len2 > JS_STRING_LEN_MAX)
+        return false;
+    if (p1->is_wide_char) {
+        uint16_t *d = (uint16_t *)&p1[1] + len1;
+        need = sizeof(*p1) + ((size_t)(len1 + len2) << 1);
+        if (js_malloc_usable_size(ctx, p1) < need)
+            return false;
+        if (p2->is_wide_char) {
+            memcpy(d, str16(p2), len2 << 1);
+        } else {
+            const uint8_t *s = str8(p2);
+            for (i = 0; i < len2; i++)
+                d[i] = s[i];
+        }
+    } else {
+        uint8_t *d = (uint8_t *)&p1[1] + len1;
+        const uint8_t *s;
+        if (p2->is_wide_char)
+            return false;
+        need = sizeof(*p1) + len1 + len2 + 1;
+        if (js_malloc_usable_size(ctx, p1) < need)
+            return false;
+        s = str8(p2);
+        if (len2 == 1)
+            d[0] = s[0];
+        else
+            memcpy(d, s, len2);
+        d[len2] = '\0';
+    }
+    p1->len = len1 + len2;
+    p1->hash = 0; // see js_string_hash()
+    return true;
+}
+
 /* flat string concatenation - op1 and op2 must be JS_TAG_STRING */
 static JSValue JS_ConcatString2(JSContext *ctx, JSValue op1, JSValue op2)
 {
@@ -166,20 +221,7 @@ static JSValue JS_ConcatString2(JSContext *ctx, JSValue op1, JSValue op2)
     if (p2->len == 0) {
         goto ret_op1;
     }
-    // not if p1 is an atom: the atom table finds it by its characters
-    if (JS_REF_COUNT(p1) == 1 && p1->atom_type == 0
-    &&  p1->is_wide_char == p2->is_wide_char
-    &&  js_malloc_usable_size(ctx, p1) >= sizeof(*p1) + ((p1->len + p2->len) << p2->is_wide_char) + 1 - p1->is_wide_char) {
-        /* Concatenate in place in available space at the end of p1 */
-        p1->hash = 0; // see js_string_hash()
-        if (p1->is_wide_char) {
-            memcpy(str16(p1) + p1->len, str16(p2), p2->len << 1);
-            p1->len += p2->len;
-        } else {
-            memcpy(str8(p1) + p1->len, str8(p2), p2->len);
-            p1->len += p2->len;
-            str8(p1)[p1->len] = '\0';
-        }
+    if (js_concat_string_in_place(ctx, p1, op2)) {
     ret_op1:
         JS_FreeValue(ctx, op2);
         return op1;
