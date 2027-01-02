@@ -343,6 +343,8 @@ typedef struct JSTailCall {
     int count, size;
 } JSTailCall;
 
+static void js_free_int_str(JSRuntime *rt);
+
 struct JSRuntime {
     const void *temporal_host;
 #ifdef WIRCH_JIT
@@ -353,6 +355,10 @@ struct JSRuntime {
     JSMallocState malloc_state;
     JSArenaState arena_state;
     const char *rt_info;
+
+    /* the strings of the integers 0 to JS_INT_STR_CACHE - 1, made at their first use as a
+       property key (for-in over arrays, Object.keys), or NULL */
+    JSString **int_str;
 
     int atom_hash_size; /* power of two */
     int atom_count;

@@ -139,7 +139,11 @@ static inline bool js_value_is_number(JSValueConst v)
 
 static inline double js_number_to_double(JSValueConst v)
 {
-    return JS_VALUE_GET_TAG(v) == JS_TAG_INT ? JS_VALUE_GET_INT(v) : JS_VALUE_GET_FLOAT64(v);
+    /* the float test first, as a branch: written as a select, the compiler computes
+       both conversions and the comparisons that use this run about 3x slower */
+    if (JS_TAG_IS_FLOAT64(JS_VALUE_GET_TAG(v)))
+        return JS_VALUE_GET_FLOAT64(v);
+    return JS_VALUE_GET_INT(v);
 }
 
 static JSValue js_call_frame(JSContext *caller_ctx, JSValueConst func_obj,
@@ -6421,6 +6425,13 @@ static JS_OP_FN(jsop_add_loc)
             pc += 1;
             BREAK;
         }
+    } else if (JS_VALUE_IS_BOTH_FLOAT(*pv, sp[-1])) {
+        JS_X87_FPCW_SAVE_AND_ADJUST(fpcw);
+        *pv = js_float64(JS_VALUE_GET_FLOAT64(*pv) + JS_VALUE_GET_FLOAT64(sp[-1]));
+        JS_X87_FPCW_RESTORE(fpcw);
+        sp--;
+        pc += 1;
+        BREAK;
     } else if (JS_VALUE_GET_TAG(*pv) == JS_TAG_STRING &&
                js_concat_string_in_place(ctx, JS_VALUE_GET_STRING(*pv), sp[-1])) {
         /* the local holds the only reference: append in place */

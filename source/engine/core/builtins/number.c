@@ -152,6 +152,8 @@ static JSValue js_number_toString(JSContext *ctx, JSValueConst this_val,
     if (JS_VALUE_GET_TAG(val) == JS_TAG_INT) {
         char buf1[70];
         int len;
+        if (base == 10 && (uint32_t)JS_VALUE_GET_INT(val) < JS_INT_STR_CACHE)
+            return js_int_str_cached(ctx, JS_VALUE_GET_INT(val));
         len = i64toa_radix(buf1, JS_VALUE_GET_INT(val), base);
         return js_new_string8_len(ctx, buf1, len);
     }
