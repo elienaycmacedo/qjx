@@ -835,12 +835,56 @@ static const char *JS_AtomGetStr(JSContext *ctx, char *buf, int buf_size, JSAtom
     return JS_AtomGetStrRT(ctx->rt, buf, buf_size, atom);
 }
 
+#define JS_INT_STR_CACHE 1024
+
+/* the string of a small integer key, shared: a for-in over an array, or Object.keys,
+   makes the same few strings again and again */
+static no_inline JSValue js_int_str_cached(JSContext *ctx, uint32_t n)
+{
+    JSRuntime *rt = ctx->rt;
+    char buf[ATOM_GET_STR_BUF_SIZE];
+    JSValue val;
+    size_t len;
+
+    if (!rt->int_str) {
+        rt->int_str = js_mallocz_rt(rt, sizeof(rt->int_str[0]) * JS_INT_STR_CACHE);
+        if (!rt->int_str)
+            goto plain;
+    }
+    if (rt->int_str[n])
+        return js_dup(JS_MKPTR(JS_TAG_STRING, rt->int_str[n]));
+ plain:
+    len = u32toa(buf, n);
+    val = js_new_string8_len(ctx, buf, len);
+    if (rt->int_str && !JS_IsException(val))
+        rt->int_str[n] = JS_VALUE_GET_STRING(js_dup(val));
+    return val;
+}
+
+static void js_free_int_str(JSRuntime *rt)
+{
+    int i;
+
+    if (!rt->int_str)
+        return;
+    for (i = 0; i < JS_INT_STR_CACHE; i++) {
+        if (rt->int_str[i])
+            JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_STRING, rt->int_str[i]));
+    }
+    js_free_rt(rt, rt->int_str);
+    rt->int_str = NULL;
+}
+
 static JSValue __JS_AtomToValue(JSContext *ctx, JSAtom atom, bool force_string)
 {
     char buf[ATOM_GET_STR_BUF_SIZE];
 
     if (__JS_AtomIsTaggedInt(atom)) {
-        size_t len = u32toa(buf, __JS_AtomToUInt32(atom));
+        uint32_t n = __JS_AtomToUInt32(atom);
+        size_t len;
+        if (n < JS_INT_STR_CACHE)
+            return js_int_str_cached(ctx, n);
+        len = u32toa(buf, n);
         return js_new_string8_len(ctx, buf, len);
     } else {
         JSRuntime *rt = ctx->rt;

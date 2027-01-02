@@ -445,6 +445,7 @@ void JS_FreeRuntime(JSRuntime *rt)
     init_list_head(&rt->async_notified);
 
     JS_RunGC(rt);
+    js_free_int_str(rt);
 
 #ifdef ENABLE_DUMPS // JS_DUMP_LEAKS
     /* leaking objects */

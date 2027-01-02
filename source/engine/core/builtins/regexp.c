@@ -930,7 +930,10 @@ fail:
 }
 
 /* delete portions of a string that match a given regex */
-static JSValue JS_RegExpDelete(JSContext *ctx, JSValueConst this_val, JSValue arg)
+/* RegExp.prototype[Symbol.replace] of a plain global regexp with a replacement string that
+   holds no '$': each match is replaced by rep, which may be empty */
+static JSValue JS_RegExpReplaceString(JSContext *ctx, JSValueConst this_val, JSValue arg,
+                                      JSString *rep, bool full_unicode)
 {
     JSRegExp *re = js_get_regexp(ctx, this_val, true);
     JSString *str;
@@ -1010,6 +1013,8 @@ static JSValue JS_RegExpDelete(JSContext *ctx, JSValueConst this_val, JSValue ar
             if (string_buffer_concat(b, str, next_src_pos, start))
                 goto fail;
         }
+        if (rep->len != 0 && string_buffer_concat(b, rep, 0, rep->len))
+            goto fail;
         next_src_pos = end;
         if (!(re_flags & LRE_FLAG_GLOBAL)) {
             if (JS_SetProperty(ctx, this_val, JS_ATOM_lastIndex,
@@ -1018,7 +1023,9 @@ static JSValue JS_RegExpDelete(JSContext *ctx, JSValueConst this_val, JSValue ar
             break;
         }
         if (end == start) {
-            if (!(re_flags & (LRE_FLAG_UNICODE | LRE_FLAG_UNICODE_SETS)) || (unsigned)end >= str->len || !str->is_wide_char) {
+            /* the advance after an empty match follows the flags that the caller read
+               (the unicode property), as AdvanceStringIndex does */
+            if (!full_unicode || (unsigned)end >= str->len || !str->is_wide_char) {
                 end++;
             } else {
                 string_getc(str, &end);
@@ -1446,10 +1453,21 @@ static JSValue js_regexp_Symbol_replace(JSContext *ctx, JSValueConst this_val,
             goto exception;
     }
 
-    if (rp && rp->len == 0 && is_global && js_is_standard_regexp(ctx, rx)) {
-        /* use faster version for simple cases */
-        res = JS_RegExpDelete(ctx, rx, str);
-        goto done;
+    if (rp && is_global && string_indexof_char(rp, '$', 0) < 0) {
+        int std = js_is_standard_regexp(ctx, rx);
+        if (std < 0)
+            goto exception;
+        /* the regexp itself must be global too, since its exec follows its own flags */
+        if (std) {
+            JSRegExp *re = js_get_regexp(ctx, rx, false);
+            std = re && (lre_get_flags(str8(re->bytecode)) & LRE_FLAG_GLOBAL);
+        }
+        if (std) {
+            /* use faster version for simple cases: no match objects, and the
+               replacement is the string itself */
+            res = JS_RegExpReplaceString(ctx, rx, str, rp, fullUnicode);
+            goto done;
+        }
     }
     for(;;) {
         JSValue result;

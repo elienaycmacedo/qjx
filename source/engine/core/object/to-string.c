@@ -46,6 +46,8 @@ static JSValue JS_ToStringInternal(JSContext *ctx, JSValueConst val,
     case JS_TAG_STRING_ROPE:
         return js_linearize_string_rope(ctx, val);
     case JS_TAG_INT:
+        if ((uint32_t)JS_VALUE_GET_INT(val) < JS_INT_STR_CACHE)
+            return js_int_str_cached(ctx, JS_VALUE_GET_INT(val));
         len = i32toa(buf, JS_VALUE_GET_INT(val));
         return js_new_string8_len(ctx, buf, len);
     case JS_TAG_BOOL:

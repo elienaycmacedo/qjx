@@ -150,10 +150,19 @@ static __exception int js_for_in_next(JSContext *ctx, JSValue *sp)
 
     for(;;) {
         if (it->is_array) {
+            JSValueConst obj = it->obj;
             if (it->idx >= it->array_length)
                 goto done;
             prop = __JS_AtomFromUInt32(it->idx);
             it->idx++;
+            /* an element of a fast array is still there while the index is below its
+               count: no lookup */
+            if (JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT) {
+                JSObject *po = JS_VALUE_GET_OBJ(obj);
+                if (po->class_id == JS_CLASS_ARRAY && po->fast_array &&
+                    it->idx - 1 < po->u.array.count)
+                    break;
+            }
         } else {
             JSShape *sh = p->shape;
             JSShapeProperty *prs;

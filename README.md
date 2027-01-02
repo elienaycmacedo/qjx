@@ -310,6 +310,14 @@ Wirch has three references:
   copy of the old value, as on a `var`.
 - A getter is called from the field read itself, with no second lookup, and a getter on a
   prototype goes in the site's prototype cache, as a method does.
+- The strings of the integers 0 to 1023 are made once per runtime and shared, as the keys of a
+  for-in over an array, of `Object.keys`, and as the result of `String(n)`, `n + ""` and
+  `n.toString()`. A for-in over a plain array skips the lookup of an element that its index
+  shows to be there.
+- A comparison of an integer with a float converts each side with a branch on its tag: written as
+  a select, the compiler made both conversions and the comparison ran about three times slower.
+- `replace` and `replaceAll` with a plain global regexp and a replacement string that holds no
+  `$` build the result from the matches directly, with no match object for each one.
 - `wirch` ends without freeing the runtime object by object, since the system takes back all of
   a process's memory at once; this is about a quarter of the time of `wirch -q`. `-d`, `-T` and
   the variable `WIRCH_FREE_AT_EXIT` keep the full teardown, and the cli suite sets that variable
