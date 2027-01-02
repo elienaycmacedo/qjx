@@ -68,3 +68,38 @@ extern "C" void quickintl_chinese_format(UDateFormat *f)
     c.setTimeZone(old->getTimeZone()); c.setLenient(old->isLenient()); c.setFirstDayOfWeek(old->getFirstDayOfWeek(e)); c.setMinimalDaysInFirstWeek(old->getMinimalDaysInFirstWeek());
     if (U_SUCCESS(e)) df->setCalendar(c);
 }
+
+/* The local time zone of Date, as an ICU time zone alone: through a UCalendar, the first offset
+   also loaded the week data of the default locale and ICU's likely subtags, tens of millions of
+   instructions that a program using Date pays for nothing. */
+#include "unicode/basictz.h"
+#include "unicode/tztrans.h"
+#include "unicode/ucal.h"
+extern "C" void *quickintl_zone_open(const UChar *id)   /* NULL: the system's zone */
+{
+    return id ? icu::TimeZone::createTimeZone(icu::UnicodeString(id)) : icu::TimeZone::createDefault();
+}
+extern "C" void quickintl_zone_close(void *z) { delete (icu::TimeZone *)z; }
+/* raw and DST offsets at the UTC time t, or at the local time t with both options UCAL_TZ_LOCAL_FORMER; 0, or -1 */
+extern "C" int quickintl_zone_offset(void *z, double t, int local, int32_t *raw, int32_t *dst)
+{
+    UErrorCode e = U_ZERO_ERROR; const icu::TimeZone *tz = (const icu::TimeZone *)z;
+    if (!local) { tz->getOffset(t, false, *raw, *dst, e); return U_FAILURE(e) ? -1 : 0; }
+    const icu::BasicTimeZone *b = dynamic_cast<const icu::BasicTimeZone *>(tz);
+    if (!b) return -1;
+    b->getOffsetFromLocal(t, UCAL_TZ_LOCAL_FORMER, UCAL_TZ_LOCAL_FORMER, *raw, *dst, e); return U_FAILURE(e) ? -1 : 0;
+}
+/* the change of offset at or before t (next 0), or after t (next 1); 1 with *out, or 0 */
+extern "C" int quickintl_zone_transition(void *z, double t, int next, double *out)
+{
+    const icu::BasicTimeZone *b = dynamic_cast<const icu::BasicTimeZone *>((const icu::TimeZone *)z); icu::TimeZoneTransition tzt;
+    if (!b || !(next ? b->getNextTransition(t, false, tzt) : b->getPreviousTransition(t, true, tzt))) return 0;
+    *out = tzt.getTime(); return 1;
+}
+/* the long name of the zone, standard or daylight, in the locale; its length, or -1 */
+extern "C" int quickintl_zone_name(void *z, int daylight, const char *locale, UChar *out, int size)
+{
+    UErrorCode e = U_ZERO_ERROR; icu::UnicodeString s;
+    ((const icu::TimeZone *)z)->getDisplayName(daylight != 0, icu::TimeZone::LONG, icu::Locale(locale), s);
+    return s.extract(out, size, e) >= size || U_FAILURE(e) ? -1 : s.length();
+}

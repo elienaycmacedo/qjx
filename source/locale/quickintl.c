@@ -38,7 +38,12 @@ static JSValue intl_object(JSContext *ctx, JSValueConst target, JSClassID id)
     return JS_NewObjectFromCtor(ctx, target, id);
 }
 int quickintl_canonicalize(const char *tag, char *out, int size);
-void quickintl_chinese_format(UDateFormat *f);   /* the Chinese calendar of Temporal for a formatter (quickintl_icu.cpp) */
+void quickintl_chinese_format(UDateFormat *f);
+void *quickintl_zone_open(const UChar *id);   /* the local time zone of Date, without a calendar (quickintl_icu.cpp) */
+void quickintl_zone_close(void *z);
+int quickintl_zone_offset(void *z, double t, int local, int32_t *raw, int32_t *dst);
+int quickintl_zone_transition(void *z, double t, int next, double *out);
+int quickintl_zone_name(void *z, int daylight, const char *locale, UChar *out, int size);   /* the Chinese calendar of Temporal for a formatter (quickintl_icu.cpp) */
 
 /* ---------- values and options ---------- */
 #define TAG_MAX 1024   /* the whole tag, with extensions */

@@ -39,7 +39,7 @@ static void zone_default(JSContext *ctx, char *out, char *icu)
 
 /* ---------- the local time zone of Date ---------- */
 /* One per runtime. Between two clock changes the offset is the same: the last span is kept. */
-typedef struct { UCalendar *c; char own[64]; uint32_t seen; double from, to; int offset, dst, failed; struct { char id[TAG_MAX]; UDateTimePatternGenerator *g; } pg[4]; unsigned next; TemporalData temporal; } LocalZone;   /* pg: opening a pattern generator costs hundreds of microseconds */
+typedef struct { void *c; char own[64]; uint32_t seen; double from, to; int offset, dst, failed; struct { char id[TAG_MAX]; UDateTimePatternGenerator *g; } pg[4]; unsigned next; TemporalData temporal; } LocalZone;   /* pg: opening a pattern generator costs hundreds of microseconds */
 // The requested zone applies to the whole process, like the TZ variable: empty is the system's. Each runtime keeps a copy
 // (own) and renews it when zone_change moves.
 static char zone_asked[64]; static _Atomic(uint32_t) zone_change; static _Atomic(int) zone_busy;
@@ -69,34 +69,34 @@ static void zone_ask(LocalZone *z)   /* before using z */
     }
     if (z->seen == now) return;
     zone_lock(); strcpy(z->own, zone_asked); z->seen = atomic_load(&zone_change); zone_unlock();
-    if (z->c) ucal_close(z->c); z->c = NULL; z->failed = 0; z->from = z->to = 0;
+    if (z->c) quickintl_zone_close(z->c); z->c = NULL; z->failed = 0; z->from = z->to = 0;
 }
 static int local_zone(LocalZone *z, double t)   /* prepares the span of t, in UTC */
 {
-    UErrorCode e = U_ZERO_ERROR; UDate d;
+    double d; int32_t raw, dst;
     zone_ask(z); if (t >= z->from && t < z->to) return 1;
-    if (!z->c && !z->failed) { UChar u[64]; u_charsToUChars(z->own, u, (int)strlen(z->own) + 1); z->c = ucal_open(*z->own ? u : NULL, -1, NULL, UCAL_GREGORIAN, &e); z->failed = U_FAILURE(e); }
+    if (!z->c && !z->failed) { UChar u[64]; u_charsToUChars(z->own, u, (int)strlen(z->own) + 1); z->c = quickintl_zone_open(*z->own ? u : NULL); z->failed = !z->c; }
     if (z->failed) return 0;
-    ucal_setMillis(z->c, t, &e); z->dst = ucal_get(z->c, UCAL_DST_OFFSET, &e); z->offset = ucal_get(z->c, UCAL_ZONE_OFFSET, &e) + z->dst;
-    z->from = ucal_getTimeZoneTransitionDate(z->c, UCAL_TZ_TRANSITION_PREVIOUS_INCLUSIVE, &d, &e) ? d : -1e17; z->to = ucal_getTimeZoneTransitionDate(z->c, UCAL_TZ_TRANSITION_NEXT, &d, &e) ? d : 1e17;
-    if (U_FAILURE(e)) { z->from = z->to = 0; return 0; }
+    if (quickintl_zone_offset(z->c, t, 0, &raw, &dst)) { z->from = z->to = 0; return 0; }
+    z->dst = dst; z->offset = raw + dst;
+    z->from = quickintl_zone_transition(z->c, t, 0, &d) ? d : -1e17; z->to = quickintl_zone_transition(z->c, t, 1, &d) ? d : 1e17;
     return 1;
 }
 static int64_t zone_offset(void *p, int64_t ms, bool local)
 {
-    LocalZone *z = p; double t = ms > 8650000000000000 ? 8.65e15 : ms < -8650000000000000 ? -8.65e15 : (double)ms; UErrorCode e = U_ZERO_ERROR; int32_t raw, dst;
+    LocalZone *z = p; double t = ms > 8650000000000000 ? 8.65e15 : ms < -8650000000000000 ? -8.65e15 : (double)ms; int32_t raw, dst;
     if (!local) return local_zone(z, t) ? z->offset : 0;
     zone_ask(z); if (z->to > z->from && t - z->offset >= z->from + 864e5 && t - z->offset < z->to - 864e5) return z->offset;   /* far from the changes */
     if (!local_zone(z, t)) return 0;
-    ucal_setMillis(z->c, t, &e); ucal_getTimeZoneOffsetFromLocal(z->c, UCAL_TZ_LOCAL_FORMER, UCAL_TZ_LOCAL_FORMER, &raw, &dst, &e); return U_FAILURE(e) ? 0 : raw + dst;
+    return quickintl_zone_offset(z->c, t, 1, &raw, &dst) ? 0 : raw + dst;
 }
 static int zone_text(void *p, int64_t ms, uint16_t *out, int size)
 {
-    LocalZone *z = p; UErrorCode e = U_ZERO_ERROR; int n;
+    LocalZone *z = p; int n;
     if (!local_zone(z, (double)ms)) return 0;
-    n = ucal_getTimeZoneDisplayName(z->c, z->dst ? UCAL_DST : UCAL_STANDARD, uloc_getDefault(), (UChar *)out, size, &e); return U_FAILURE(e) || n >= size ? 0 : n;
+    n = quickintl_zone_name(z->c, z->dst != 0, uloc_getDefault(), (UChar *)out, size); return n < 0 || n >= size ? 0 : n;
 }
-static void zone_free(void *p) { LocalZone *z = p; if (z->c) ucal_close(z->c); for (int i = 0; i < 4; i++) if (z->pg[i].g) udatpg_close(z->pg[i].g); temporal_free(&z->temporal); free(z); }
+static void zone_free(void *p) { LocalZone *z = p; if (z->c) quickintl_zone_close(z->c); for (int i = 0; i < 4; i++) if (z->pg[i].g) udatpg_close(z->pg[i].g); temporal_free(&z->temporal); free(z); }
 static UDateTimePatternGenerator *patterns(JSContext *ctx, const char *id, UErrorCode *e)   /* belongs to the runtime */
 {
     LocalZone *z = JS_GetTimeZoneOpaque(JS_GetRuntime(ctx)); int i;
@@ -111,6 +111,17 @@ static const JSTimeZone local_time = { zone_offset, zone_text, zone_free };
 static void use_local_zone(JSRuntime *rt) { LocalZone *z = calloc(1, sizeof *z); if (z && !JS_SetTimeZone(rt, &local_time, z)) free(z); }
 
 /* ---------- components ---------- */
+/* The ICU name of a locale with its calendar and numbering system: what uloc_forLanguageTag gives
+   for "<base>-u-ca-<cal>-nu-<nu>", made here because its first call with a -u- extension reads every
+   key and type of CLDR (uloc_keytype.cpp), tens of millions of instructions. Only the names of
+   gregory and ethioaa differ between BCP 47 and ICU; numbering systems have the same names. */
+static void date_icu_id(const char *locale, const char *cal, const char *nu, char *id, int size)
+{
+    char b[LOC_MAX + 96]; int n = tag_base(locale); const char *legacy = !strcmp(cal, "gregory") ? "gregorian" : !strcmp(cal, "ethioaa") ? "ethiopic-amete-alem" : cal;
+    snprintf(b, sizeof b, "%.*s", n, locale); tag_to_icu(b, id, size);
+    if (*id && !strchr(id, '@') && (int)(strlen(id) + strlen(legacy) + strlen(nu) + 20) < size) { strcat(id, "@calendar="); strcat(id, legacy); strcat(id, ";numbers="); strcat(id, nu); }
+    else { snprintf(b, sizeof b, "%.*s-u-ca-%s-nu-%s", n, locale, cal, nu); tag_to_icu(b, id, size); }
+}
 static const char hour_cycles[] = "h11|h12|h23|h24", date_styles[] = "full|long|medium|short";
 enum { D_WEEKDAY, D_ERA, D_YEAR, D_MONTH, D_DAY, D_PERIOD, D_HOUR, D_MINUTE, D_SECOND, D_FRACTION, D_ZONE, D_COUNT };
 static const struct { const char *name, *list, *skeleton; } comps[D_COUNT] = {
@@ -210,7 +221,7 @@ static int date_options(JSContext *ctx, DateFormat *f, JSValueConst locales, JSV
     hc = hour12 < 0 && *key[2].val ? enum_find(hour_cycles, key[2].val, 3) : NONE;
     if (*key[0].val) strcpy(f->cal, key[0].val); else { Texts c = { 0 }; keyword_values(&c, "ca", f->id, 1); snprintf(f->cal, sizeof f->cal, "%s", c.n ? c.s[0] : "gregory"); texts_free(&c); }
     if (*key[1].val) strcpy(f->nu, key[1].val); else default_numbering(f->id, f->nu);
-    snprintf(b, sizeof b, "%.*s-u-ca-%s-nu-%s", tag_base(f->locale), f->locale, f->cal, f->nu); tag_to_icu(b, f->id, sizeof f->id);
+    date_icu_id(f->locale, f->cal, f->nu, f->id, sizeof f->id);
     s = opt_text(ctx, o, "timeZone", &err); if (err) goto fail;
     if (s && *zoned) { JS_FreeCString(ctx, s); JS_ThrowTypeError(ctx, "timeZone cannot be used with a Temporal.ZonedDateTime"); goto fail; }
     if (s) { if (!zone_find(s, f->zone, f->tz)) { JS_ThrowRangeError(ctx, "invalid time zone: %s", s); JS_FreeCString(ctx, s); goto fail; } JS_FreeCString(ctx, s); } else if (*zoned) zone_find(zoned, f->zone, f->tz); else zone_default(ctx, f->zone, f->tz);
